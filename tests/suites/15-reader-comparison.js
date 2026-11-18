@@ -422,6 +422,146 @@ module.exports = function(env) {
     assert.equal(c.readerComparisonBindings.size, 0);
   }
 
+  function alignScientificSentencesWithoutGuessingAfterSentenceCountChanges() {
+    const script = fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8");
+    for (const intl of [Intl, {}]) {
+      const scope = { LitMTrans: {}, Intl: intl };
+      vm.runInNewContext(script, scope);
+      const { pairs } = scope.LitMTrans.SentenceHighlight;
+      const source = "See Fig. 2 for details. The ratio was 1.5.";
+      const translation = "详情见图 2。比值为 1.5。";
+      const aligned = pairs(source, translation);
+      assert.equal(aligned.length, 2);
+      assert.equal(aligned[0].text, "See Fig. 2 for details.");
+      assert.equal(translation.slice(aligned[1].start, aligned[1].end), "比值为 1.5。");
+      assert.equal(pairs(source, "图 2 显示比值为 1.5。")[0].text, source);
+      assert.equal(pairs(source, "比值为 1.5。详情见图 2。").length, 1);
+
+      const regimes = "The ratio was 1.5. There are three regimes. (1) The shock accelerates. (2) The shock slows. The limit is 10%.";
+      const compact = "比值为 1.5。共有三个区间：（1）激波加速。（2）激波减速。上限为 10%。";
+      const merged = pairs(regimes, compact);
+      assert.equal(merged.length, 4);
+      assert.equal(merged[1].text, "There are three regimes. (1) The shock accelerates.");
+      assert.equal(compact.slice(merged[2].start, merged[2].end), "（2）激波减速。");
+      const split = pairs(compact, regimes);
+      assert.equal(split.length, 4);
+      assert.equal(regimes.slice(split[1].start, split[1].end), merged[1].text);
+      assert.equal(pairs("First. Second. Third.", "甲。乙。").length, 1);
+    }
+  }
+
+  function detailsTakePrecedenceOverSentenceHighlighting() {
+    const { document, Event } = require("linkedom").parseHTML(`
+      <div id="translation-layout">
+        <div class="layout-page-wrap" data-page="1"><div class="layout-page">
+          <div class="layout-table-translation-host" data-sentence-highlight-excluded><table><tr><td>1630</td></tr></table></div>
+          <div class="layout-formula-target" data-sentence-highlight-excluded><span>x</span></div>
+          <p class="layout-caption">表 1</p>
+        </div></div>
+      </div>`);
+    const ast = ts.createSourceFile("workbench.js", fs.readFileSync(path.join(root, "src/workbench.js"), "utf8"), ts.ScriptTarget.Latest, true);
+    const wanted = new Set(["bindLayoutInteractions", "layoutFormulaTarget", "highlightSentenceFromPDF", "sentenceSourceBox"]);
+    const functions = [];
+    ts.forEachChild(ast.statements[0], function visit(node) {
+      if (ts.isFunctionDeclaration(node) && wanted.has(node.name?.text)) functions.push(node.getText(ast));
+      ts.forEachChild(node, visit);
+    });
+    const events = [];
+    const scope = {
+      document, state: { settings: {} }, sentenceHighlightEnabled: true,
+      clearSentenceHighlight: () => events.push("clear"),
+      openLayoutTableViewer: () => events.push("table"), openLayoutFormulaViewer: () => events.push("formula"),
+      highlightSentenceFromTranslation: () => { events.push("highlight"); return true; },
+      readerPaneForTarget: () => document.getElementById("translation-layout"),
+      els: { "translation-layout": document.getElementById("translation-layout") },
+      layoutPageSourceSize: () => ({ width: 100, height: 100 }),
+      SentenceHighlight: { contains: ([x1, y1, x2, y2], { x, y }) => x1 <= x && x <= x2 && y1 <= y && y <= y2 }
+    };
+    vm.runInNewContext(functions.join("\n") + "\nbindLayoutInteractions();", scope);
+    const click = selector => document.querySelector(selector).dispatchEvent(Object.assign(new Event("click", { bubbles: true }), { button: 0, detail: 1 }));
+    click("td");
+    click(".layout-formula-target span");
+    click(".layout-caption");
+    assert.deepEqual(events, ["clear", "table", "clear", "formula", "highlight"]);
+
+    document.querySelector(".layout-table-translation-host").litmtransSentenceExcludedBox = [10, 10, 30, 20];
+    document.querySelector(".layout-formula-target").litmtransSentenceExcludedBox = [10, 30, 30, 40];
+    events.length = 0;
+    scope.highlightSentenceFromPDF(1, { x: .2, y: .15 });
+    scope.highlightSentenceFromPDF(1, { x: .2, y: .35 });
+    assert.deepEqual(events, ["clear", "clear"]);
+  }
+
+  function sentenceMarksFollowPaperThemesAndLineGeometry() {
+    const { document } = require("linkedom").parseHTML("<div id='page'></div>");
+    const scope = { LitMTrans: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8"), scope);
+    const { paint, retheme } = scope.LitMTrans.SentenceHighlight;
+    const page = document.getElementById("page");
+    Object.defineProperties(page, { clientHeight: { value: 800 }, clientWidth: { value: 600 } });
+    const themes = [
+      { background: "#ffffff", foreground: "#121212" },
+      { background: "#2e3440", foreground: "#d8dee9" },
+      { background: "#000", foreground: "#fff" },
+      { background: "#eceff4", foreground: "#3b4252" },
+      { background: "#f4ecd8", foreground: "#5b4636" },
+      { background: "#26231c", foreground: "#f5daa8" },
+      { background: "#548c85", foreground: "#222222" }
+    ];
+    const rects = [[.10, .1, .25, .12], [.252, .101, .39, .119], [.10, .123, .32, .143]];
+    paint(page, rects, { layer: "paper", theme: themes[0] });
+    const overlay = page.firstElementChild;
+    assert.equal(overlay.childElementCount, 2);
+    assert.equal(overlay.style.zIndex, "2");
+    const colors = themes.map(theme => {
+      retheme(document, theme);
+      assert.equal(page.firstElementChild, overlay);
+      return overlay.style.getPropertyValue("--sentence-mark-color");
+    });
+    assert.equal(new Set(colors).size, themes.length);
+    assert.notEqual(colors.at(-1), "rgb(84,140,133)", "自定义纸面接近标记色时仍应可见");
+
+    paint(page, rects, { region: true, theme: themes[2] });
+    assert.equal(page.firstElementChild.dataset.highlightScope, "region");
+    assert.equal(page.firstElementChild.childElementCount, 1);
+    assert.equal(page.firstElementChild.firstElementChild.style.width, "3px");
+
+    paint(page, rects, { layer: "paper", theme: themes[0] });
+    const translationHeight = Number.parseFloat(page.firstElementChild.firstElementChild.style.height);
+    paint(page, rects, { theme: themes[0] });
+    assert(Number.parseFloat(page.firstElementChild.firstElementChild.style.height) > translationHeight);
+    assert.equal(page.firstElementChild.style.getPropertyValue("--sentence-mark-color"), "rgb(207,223,221)");
+
+    paint(page, rects, { theme: themes[1] });
+    assert.equal(page.firstElementChild.style.mixBlendMode, "screen");
+    retheme(document, themes[4]);
+    assert.equal(page.firstElementChild.style.mixBlendMode, "multiply");
+  }
+
+  function pdfHighlightsMatchEnglishSpellingVariantsWithinTheBlock() {
+    const { document } = require("linkedom").parseHTML("<div id='layer'>We sought to characterise the expression patterns of CXCR4, SDF-1 and CXCR7 at different stages of pituitary gland development.</div>");
+    const layer = document.getElementById("layer");
+    document.createRange = () => ({
+      setStart(node, offset) { assert.equal(node, layer.firstChild); assert.equal(offset, 0); },
+      setEnd(node, offset) { assert.equal(node, layer.firstChild); assert.equal(offset, node.textContent.length - 1); },
+      getClientRects() {
+        return [
+          { left: 90, top: 40, right: 160, bottom: 50, width: 70, height: 10 },
+          { left: 20, top: 54, right: 110, bottom: 64, width: 90, height: 10 }
+        ];
+      }
+    });
+    const scope = { LitMTrans: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8"), scope);
+    const { pdfTextIndex, pdfMatches } = scope.LitMTrans.SentenceHighlight;
+    const index = pdfTextIndex(layer);
+    const cachedSentence = layer.textContent.replace("characterise", "characterize");
+    const pageBox = { left: 0, top: 0, width: 200, height: 200 };
+    assert.equal(pdfMatches(index, cachedSentence, [.05, .17, .9, .4], pageBox)[0].length, 2);
+    assert.equal(pdfMatches(index, cachedSentence, [.5, .5, .9, .9], pageBox).length, 0);
+    assert.equal(pdfMatches(index, cachedSentence.replace("CXCR7", "CXCR8"), [.05, .17, .9, .4], pageBox).length, 0);
+  }
+
   return { onlyRegisteredComparisonReadersAreAttached, backgroundDrawPreservesBookkeepingAndDrawingChain,
     uncertainImagesAndHostModesKeepOriginalBehavior, grayscaleFastPathPreservesEveryShadeAndAlpha,
     protectedPixelBufferDoesNotDisableThemeConversion, pixelLoopUsesTheReaderWindowTransformer,
@@ -430,5 +570,7 @@ module.exports = function(env) {
     legacyVectorAttachmentsUseOnlyTopLevelTranslationForm,
     textContrastChangesOnlyOverConfirmedDarkBackground,
     onlyOpaqueFullTranslationPaperFillsAreThemed, graphPathsTransparencyAndOriginalSideKeepNativeFills,
-    renderLifecyclePreservesCallbacksAndReleasesHooks, pendingReaderCannotAttachAfterDisposal };
+    renderLifecyclePreservesCallbacksAndReleasesHooks, pendingReaderCannotAttachAfterDisposal,
+    alignScientificSentencesWithoutGuessingAfterSentenceCountChanges, detailsTakePrecedenceOverSentenceHighlighting,
+    sentenceMarksFollowPaperThemesAndLineGeometry, pdfHighlightsMatchEnglishSpellingVariantsWithinTheBlock };
 };

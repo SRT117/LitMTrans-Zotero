@@ -510,6 +510,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .layout-image-cleaned { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .layout-image-label { position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0; line-height: 1; white-space: nowrap; overflow: hidden; text-align: center; pointer-events: none; }
 .layout-image-label[hidden] { display: none !important; }
+#translation-layout[data-sentence-highlight] .layout-image-label { pointer-events: auto; }
 .layout-block.layout-table { overflow: auto; }
 .layout-block .layout-table-wrap { width: 100%; height: 100%; overflow: auto; }
 .layout-table-original, .layout-translated-table { width: 100%; height: 100%; }
@@ -917,6 +918,7 @@ body.layout-translated
 
 
 @media print {
+  .litmtrans-sentence-highlight { display: none !important; }
   :root { color-scheme: light; --ink: #111; --ink-2: #41413d; --muted: #74746d; --line: #d8d8d1; --line-strong: #8b8b82; --surface: #fff; --surface-2: #fafaf8; --surface-3: #ecece7; }
   html, body { width: auto !important; height: auto !important; overflow: visible !important; background: #fff !important; color: #111 !important; }
   body[data-print-pane] .app-shell { display: block !important; width: auto !important; height: auto !important; min-width: 0 !important; }

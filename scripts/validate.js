@@ -7,7 +7,7 @@ const { spawnSync } = require("child_process");
 const root = path.resolve(__dirname, "..");
 const runtimeFiles = [
   "manifest.json", "src/bootstrap.js", "src/prefs.js", "src/controller.js", "src/pipeline.js",
-  "src/workbench.xhtml", "src/workbench.js", "src/workbench.css",
+  "src/workbench.xhtml", "src/workbench.js", "src/workbench.css", "src/sentence-highlight.js",
   "src/preferences.xhtml", "src/preferences.js", "src/preferences.css",
   "src/settings-view-model.js", "src/reader-images.js", "src/reader-image-theme.js",
   "src/ported-core.js", "src/utils.js", "src/storage.js", "src/secrets.js", "src/http.js",

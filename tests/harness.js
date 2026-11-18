@@ -262,6 +262,7 @@ function createTestContext() {
   for (const file of [
     "src/release-notes.js",
     "src/utils.js",
+    "src/sentence-highlight.js",
     "src/diagram-cache.js",
     "src/storage.js",
     "src/secrets.js",

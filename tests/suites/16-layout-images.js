@@ -1333,6 +1333,7 @@ module.exports = function (env) {
     visit(ast);
     const viewState = { settings: { translateImages: true } };
     const bind = vm.runInNewContext(fn + "\nbindLayoutInteractions", { document, state: viewState,
+      highlightSentenceFromTranslation: () => false,
       readerPaneForTarget: () => pane, layoutFormulaTarget: () => null, inferImageMimeType: () => "image/png",
       readerImageQuote: () => null, translatedImagePreviewDataURL: () => "data:image/png;base64,translated", openImagePreview: value => { preview = value; } });
     bind();

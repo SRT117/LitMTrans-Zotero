@@ -6,6 +6,7 @@
   const Mindmap = window.LitMTrans?.Mindmap;
   const Flowchart = window.LitMTrans?.Flowchart;
   const Layout = window.LitMTrans?.LayoutHelpers;
+  const SentenceHighlight = window.LitMTrans.SentenceHighlight;
   const P = window.LitMTrans?.PortedCore || {};
   const pending = new Map();
   let agentStatusTimer = null;
@@ -115,6 +116,8 @@
   let sourcePDFFittedAttachmentID = null;
   let sourcePDFFitFrame = 0;
   let sourcePDFFitRetries = 0;
+  let sentenceHighlightEnabled = false;
+  let sentenceHighlightRequest = 0;
   let initializePromise = null;
   let initializeCompleted = false;
   let bridgeHandshakePromise = null;
@@ -188,7 +191,7 @@
       "manual-translate-button", "translate-button", "stop-button", "export-pdf-button", "clean-reader-button", "clean-reader-ai-button", "settings-button",
       "log-toggle", "log-drawer", "log-content", "log-clear", "log-close", "stream-mode-button", "layout-mode-button",
       "both-panes-button", "source-only-button", "translation-only-button",
-      "sync-scroll-check", "translate-tables-check", "translate-tables-control",
+      "sync-scroll-check", "sentence-highlight-check", "sentence-highlight-control", "translate-tables-check", "translate-tables-control",
       "translate-images-check", "translate-images-control",
       "reader-font-input", "key-points-button", "paper-mindmap-button", "paper-logic-flow-button", "prompt-library-button",
       "copy-source-markdown-button", "supplement-ocr-button", "swap-panes-button", "debug-boxes-control", "debug-boxes-check", "reader-split", "source-pane", "translation-pane", "split-handle", "sidebar-split-handle",
@@ -1039,6 +1042,10 @@
       }
       return;
     }
+    if (type === "native-pdf-sentence-click") {
+      if (sentenceHighlightEnabled) highlightSentenceFromPDF(event.page, event.point);
+      return;
+    }
     if (type === "native-pdf-selection") {
       const text = String(event.text || "").replace(/\s+/g, " ").trim();
       state.nativePDFSelection = text ? {
@@ -1242,6 +1249,7 @@
     root.style.setProperty("--reader-paper", theme.background);
     root.style.setProperty("--reader-ink", theme.foreground);
     root.dataset.readerTheme = "true";
+    SentenceHighlight.retheme(document, theme);
     if (typeof window !== "undefined") window.LitMTrans?.ReaderImages?.setTheme(theme);
   }
 
@@ -1841,6 +1849,15 @@
     node.style.setProperty("--para-gap", `${Math.max(0, Number(stream.paragraphGap || .16))}em`);
     if (isToc) {
       safeSetElementHTML(node, renderLayoutTocRows(tocRows));
+      if (useTranslation) {
+        const originals = sourceTocRows.filter(row => !row.gap);
+        const rows = [...node.querySelectorAll(".toc-row, .toc-unparsed")];
+        if (rows.length === originals.length) rows.forEach((row, index) => {
+          const source = originals[index];
+          const text = source.text || [source.number, source.title, source.page].filter(Boolean).join(" ");
+          rememberSentenceSource(row, stream.bbox, [{ text }], false);
+        });
+      }
     }
     else {
       const paragraphs = (stream.items || []).flatMap(item =>
@@ -1864,6 +1881,13 @@
         safeSetElementHTML(paragraphNode, htmlParts.join(""));
         for (const part of parts) {
           if (part.id) paragraphNode.dataset.blockID ||= part.id;
+        }
+        if (useTranslation && parts.length) {
+          const boxes = parts.map(part => part.bbox).filter(box => box?.length === 4);
+          const bbox = boxes.length ? boxes.reduce((a, b) => [
+            Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])
+          ]) : stream.bbox;
+          rememberSentenceSource(paragraphNode, bbox, parts);
         }
         node.appendChild(paragraphNode);
       }
@@ -1944,6 +1968,23 @@
     if (useTranslation && block.translatedImageLabels?.length) {
       node.classList.add("layout-image-translation-host");
       node.dataset.imageSourceWidth = String(block.bbox[2] - block.bbox[0]);
+    }
+    if (useTranslation && block.translatedImageLabels?.length) {
+      for (const label of node.querySelectorAll(".layout-image-label[data-source-text]")) {
+        const [left, top, right, bottom] = block.bbox;
+        const box = JSON.parse(label.dataset.box).map((value, index) => index % 2
+          ? top + value * (bottom - top) : left + value * (right - left));
+        rememberSentenceSource(label, box, [{ text: label.dataset.sourceText }]);
+      }
+    }
+    if (useTranslation) {
+      if (block.kind === "formula" || block.kind === "table" || block.translatedTableHTML) {
+        node.dataset.sentenceHighlightExcluded = "";
+        node.litmtransSentenceExcludedBox = block.bbox;
+      }
+      else if (block.kind !== "image" && (block.text || block.sourceHTML)) {
+        rememberSentenceSource(node, block.bbox, [{ text: block.text, html: block.sourceHTML }]);
+      }
     }
     return node;
   }
@@ -5324,6 +5365,7 @@
   }
 
   function renderLayoutPane(container, scroll, model, useTranslation) {
+    if (useTranslation && sentenceHighlightEnabled) clearSentenceHighlight();
     // Layout translation arrives group by group. Rebuilding the positioned
     // page DOM without retaining the viewport made the reader jump back (or
     // appear to oscillate while both panes were synchronised).
@@ -5522,6 +5564,7 @@
       ? false
       : (layout || !state.data?.translation?.markdown);
     els["translation-layout"].hidden = !(layout && hasLayout) || showLayoutLivePreview;
+    updateSentenceHighlightControl();
     if (layout && hasLayout && !showLayoutLivePreview && els["translation-layout"].classList.contains("layout-fit-pending")) {
       // A translation published while this pane was hidden deliberately kept
       // its pending mask. Becoming visible resumes the real document-wide
@@ -5601,6 +5644,7 @@
     els["translate-images-control"].parentElement.hidden = !layoutLocked;
     els["sync-scroll-check"].checked = layoutLocked ? true : state.syncScroll;
     els["sync-scroll-check"].disabled = singlePane || layoutLocked;
+    updateSentenceHighlightControl();
     els["sync-scroll-check"].title = singlePane
       ? "单栏阅读时无需同步滚动"
       : (layoutLocked ? "排版模式按页面和块锚点固定同步" : "同步两侧阅读位置");
@@ -9959,6 +10003,145 @@
     });
   }
 
+  const sentenceTextExcluded = "[hidden], .katex-mathml, .layout-line-debug-box";
+
+  function rememberSentenceSource(node, box, parts, allowFallback = true) {
+    node.dataset.sentenceSource = "";
+    node.litmtransSentenceSource = { box, parts, allowFallback };
+  }
+
+  function clearSentenceHighlight() {
+    sentenceHighlightRequest++;
+    SentenceHighlight.clear(document);
+    void hostCall("reader-sentence-highlight").catch(() => {});
+  }
+
+  function updateSentenceHighlightControl() {
+    const layout = state.mode === "layout";
+    const check = els["sentence-highlight-check"];
+    const translation = els["translation-layout"];
+    els["sentence-highlight-control"].hidden = !layout;
+    check.disabled = !layout || state.readerView !== "both" || translation.hidden;
+    const enabled = !check.disabled && check.checked;
+    if (enabled === sentenceHighlightEnabled) return;
+    sentenceHighlightEnabled = enabled;
+    translation.toggleAttribute("data-sentence-highlight", enabled);
+    sentenceHighlightRequest++;
+    SentenceHighlight.clear(document);
+    void hostCall("reader-sentence-highlight", { enabled }).catch(() => {});
+  }
+
+  function sentenceSourceBox(node, page, box = node.litmtransSentenceSource?.box) {
+    if (!box?.length || node.closest("[hidden], [data-bg-redundant='1']")) return null;
+    const { width, height } = layoutPageSourceSize(page);
+    return box.map((value, index) => value / (index % 2 ? height : width));
+  }
+
+  function sentenceCandidates(node, page, box) {
+    const { parts, allowFallback } = node.litmtransSentenceSource;
+    const source = parts.map(part => {
+      const holder = document.createElement("div");
+      safeSetElementHTML(holder, part.html || Markdown.renderInline(String(part.text || "")));
+      return SentenceHighlight.textOffsets(holder, sentenceTextExcluded).text;
+    }).join(" ");
+    const { text, nodes } = SentenceHighlight.textOffsets(node, sentenceTextExcluded);
+    const { pairs, textRange, relativeRects } = SentenceHighlight;
+    const pageBox = page.getBoundingClientRect();
+    const occurrenceByText = new Map();
+    const behindText = !node.matches(".layout-image-label");
+    const candidates = pairs(source, text).map(pair => {
+      const occurrence = occurrenceByText.get(pair.text) || 0;
+      occurrenceByText.set(pair.text, occurrence + 1);
+      return {
+        source: { text: pair.text, box, occurrence: allowFallback ? occurrence : undefined, region: Boolean(pair.region) },
+        behindText,
+        rects: relativeRects(textRange(nodes, pair.start, pair.end), pageBox)
+      };
+    }).filter(candidate => candidate.rects.length);
+    if (allowFallback && candidates.length) {
+      if (candidates.length === 1) candidates[0].source.allowFallback = true;
+      else candidates.push({
+        source: { text: source.trim(), box, allowFallback: true, region: true },
+        behindText,
+        rects: relativeRects(textRange(nodes, 0, text.length), pageBox),
+        whole: true
+      });
+    }
+    return candidates;
+  }
+
+  function paintLayoutSentence(page, candidate) {
+    const style = document.documentElement.style;
+    SentenceHighlight.paint(page, candidate.rects, {
+      layer: candidate.behindText ? "paper" : "image",
+      region: candidate.source.region,
+      theme: { background: style.getPropertyValue("--reader-paper"), foreground: style.getPropertyValue("--reader-ink") }
+    });
+  }
+
+  function highlightSentenceFromTranslation(event) {
+    if (!sentenceHighlightEnabled || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+        || !event.detail || event.detail > 1 || window.getSelection()?.isCollapsed === false) return false;
+    const page = event.target.closest?.("#translation-layout .layout-page");
+    if (!page) return false;
+    const node = event.target.closest("[data-sentence-source]");
+    const box = node && sentenceSourceBox(node, page);
+    const pageBox = page.getBoundingClientRect();
+    const point = { x: (event.clientX - pageBox.left) / pageBox.width, y: (event.clientY - pageBox.top) / pageBox.height };
+    const candidates = box ? sentenceCandidates(node, page, box) : [];
+    const match = candidates.find(candidate => !candidate.whole
+      && candidate.rects.some(rect => SentenceHighlight.contains(rect, point)));
+    if (!match) {
+      clearSentenceHighlight();
+      return false;
+    }
+    sentenceHighlightRequest++;
+    paintLayoutSentence(page, match);
+    void hostCall("reader-sentence-highlight", {
+      page: Number(page.closest(".layout-page-wrap").dataset.page),
+      candidates: [{ ...match.source, allowFallback: node.litmtransSentenceSource.allowFallback }]
+    }).catch(() => {});
+    return true;
+  }
+
+  function highlightSentenceFromPDF(pageNumber, point) {
+    const page = els["translation-layout"].querySelector(`.layout-page-wrap[data-page="${Number(pageNumber)}"] .layout-page`);
+    if (!page) {
+      clearSentenceHighlight();
+      return;
+    }
+    if ([...page.querySelectorAll("[data-sentence-highlight-excluded]")].some(node => {
+      const box = sentenceSourceBox(node, page, node.litmtransSentenceExcludedBox);
+      return box && SentenceHighlight.contains(box, point);
+    })) {
+      clearSentenceHighlight();
+      return;
+    }
+    const candidates = [...page.querySelectorAll("[data-sentence-source]")].map(node => ({
+      node, box: sentenceSourceBox(node, page)
+    })).filter(({ box }) => box && SentenceHighlight.contains(box, point, .012))
+      .sort((a, b) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]))
+      .flatMap(({ node, box }) => sentenceCandidates(node, page, box));
+    const request = ++sentenceHighlightRequest;
+    SentenceHighlight.clear(document);
+    void hostCall("reader-sentence-highlight", {
+      page: pageNumber, point, candidates: candidates.map(candidate => candidate.source)
+    }).then(result => {
+      if (request !== sentenceHighlightRequest || !page.isConnected || !result) return;
+      const candidate = candidates[result.index];
+      const { rects } = candidate;
+      paintLayoutSentence(page, candidate);
+      const scroll = els["translation-scroll"];
+      const viewport = scroll.getBoundingClientRect();
+      const pageBox = page.getBoundingClientRect();
+      const y = pageBox.top + rects[0][1] * pageBox.height;
+      if (y < viewport.top || y >= viewport.bottom) {
+        scroll._litmtransProgrammaticUntil = performance.now() + 260;
+        scroll.scrollTop += y - viewport.top - scroll.clientHeight * .35;
+      }
+    }).catch(() => {});
+  }
+
   function bindLayoutInteractions() {
     let menu = null;
     const removeMenu = () => {
@@ -9975,6 +10158,7 @@
         && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
+        if (sentenceHighlightEnabled) clearSentenceHighlight();
         openLayoutTableViewer(tableTarget);
         return;
       }
@@ -9982,9 +10166,11 @@
       if (formula && !event.ctrlKey && !event.metaKey && !event.shiftKey && !formula.closest("#layout-formula-lightbox")) {
         event.preventDefault();
         event.stopPropagation();
+        if (sentenceHighlightEnabled) clearSentenceHighlight();
         openLayoutFormulaViewer(formula);
         return;
       }
+      if (highlightSentenceFromTranslation(event)) return;
       const image = event.target?.closest?.(".layout-block.layout-image img, #source-content img, #translation-content img")
         || event.target?.closest?.(".layout-image-translation, .layout-block.layout-image")?.querySelector("img:not(.layout-image-cleaned)");
       if (image) {
@@ -12847,11 +13033,14 @@
       changeTranslationLayoutPageZoom(event.deltaY, event);
     }, { passive: false });
     els["translate-tables-check"].addEventListener("change", () => {
+      if (sentenceHighlightEnabled) clearSentenceHighlight();
       void changeTablePreference(els["translate-tables-check"].checked);
     });
     els["translate-images-check"].addEventListener("change", () => {
+      if (sentenceHighlightEnabled) clearSentenceHighlight();
       void changeImagePreference(els["translate-images-check"].checked);
     });
+    els["sentence-highlight-check"].addEventListener("change", updateSentenceHighlightControl);
     els["sync-scroll-check"].addEventListener("change", () => {
       if (state.mode === "layout") {
         state.syncScroll = true;

@@ -3,6 +3,7 @@
 
   const LitMTrans = global.LitMTrans = global.LitMTrans || {};
   const U = LitMTrans.Utils;
+  const SentenceHighlight = LitMTrans.SentenceHighlight;
   const DEFAULT_CHAT_ENGINE = LitMTrans.Constants?.DEFAULT_CHAT_ENGINE || "deepseek_web";
   const CAJ_CACHE_VERSION = 5;
   const DIAGRAM_CACHE_TASK_TYPES = LitMTrans.DiagramCache.TASK_TYPES;
@@ -5735,6 +5736,8 @@
           const theme = this.pdfReaderTheme(runtime);
           const identity = JSON.stringify(theme);
           if (!theme || identity === lastTheme) return;
+          const document = runtime.pdfPreview?._internalReader?._primaryView?._iframeWindow?.document;
+          if (document) SentenceHighlight.retheme(document, theme);
           if (this.sendToPage(runtime, { type: "event", payload: { type: "reader-theme", attachmentID, theme } })) lastTheme = identity;
         }
         catch (error) { this.log(`读取 PDF 阅读主题失败: ${error}`); }
@@ -6594,6 +6597,18 @@
               });
             });
           };
+          const emitSentenceClick = event => {
+            if (!runtime.pdfSentenceHighlightEnabled || event.button !== 0 || event.detail !== 1 || event.ctrlKey
+                || event.metaKey || event.shiftKey || event.altKey || event.target.closest?.("a, button, input")
+                || pdfWindow.getSelection()?.isCollapsed === false) return;
+            const page = event.target.closest?.(".page[data-page-number]");
+            if (!page) return;
+            const box = SentenceHighlight.pdfPageBox(page);
+            this.sendToPage(runtime, { type: "event", payload: {
+              type: "native-pdf-sentence-click", page: Number(page.dataset.pageNumber),
+              point: { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height }
+            } });
+          };
           if (eventBus?.on) {
             eventBus.on("pagechanging", emitLocation);
           }
@@ -6602,6 +6617,7 @@
             viewerContainer.addEventListener("wheel", readerUserScroll, { passive: true });
             viewerContainer.addEventListener("pointerdown", readerUserScroll, { passive: true });
             viewerContainer.addEventListener("touchstart", readerUserScroll, { passive: true });
+            pdfWindow.document.addEventListener("click", emitSentenceClick, true);
             pdfWindow.document.addEventListener("keydown", readerUserScroll, { passive: true });
             pdfWindow.document.addEventListener("selectionchange", emitSelection);
             // Capture before PDF.js handles the wheel event so it cannot
@@ -6618,6 +6634,8 @@
               try { viewerContainer?.removeEventListener("wheel", readerUserScroll); } catch (_) {}
               try { viewerContainer?.removeEventListener("pointerdown", readerUserScroll); } catch (_) {}
               try { viewerContainer?.removeEventListener("touchstart", readerUserScroll); } catch (_) {}
+              pdfWindow.document.removeEventListener("click", emitSentenceClick, true);
+              SentenceHighlight.clear(pdfWindow.document);
               try { pdfWindow.document.removeEventListener("keydown", readerUserScroll); } catch (_) {}
               try { pdfWindow.document.removeEventListener("selectionchange", emitSelection); } catch (_) {}
               try { viewerContainer?.removeEventListener("wheel", zoomOriginalPDF, true); } catch (_) {}
@@ -6652,6 +6670,54 @@
           const pdfViewer = pdfWindow?.PDFViewerApplication?.pdfViewer;
           if (!pdfViewer) return { available: false, page: 0 };
           return { available: true, page: Math.max(1, Number(pdfViewer.currentPageNumber || 1)) };
+        }
+
+        case "reader-sentence-highlight": {
+          const pdfWindow = runtime.pdfPreview?._internalReader?._primaryView?._iframeWindow;
+          if ("enabled" in payload) runtime.pdfSentenceHighlightEnabled = Boolean(payload.enabled);
+          if (!pdfWindow) return null;
+          const page = payload.page && pdfWindow.PDFViewerApplication?.pdfViewer?.getPageView?.(payload.page - 1)?.div;
+          if (!page || !runtime.pdfSentenceHighlightEnabled) {
+            SentenceHighlight.clear(pdfWindow.document);
+            return null;
+          }
+          const pageBox = SentenceHighlight.pdfPageBox(page);
+          const textIndex = SentenceHighlight.pdfTextIndex(page.querySelector(".textLayer"));
+          const point = payload.point;
+          const candidates = payload.candidates;
+          let hit = null;
+          let fallback = null;
+          for (const [index, candidate] of candidates.entries()) {
+            const { text, box, allowFallback, occurrence, region } = candidate;
+            const matches = SentenceHighlight.pdfMatches(textIndex, text, box, pageBox);
+            const rects = point
+              ? (allowFallback || occurrence !== undefined || matches.length === 1)
+                && matches.find(match => match.some(rect => SentenceHighlight.contains(rect, point, .003)))
+              : (occurrence === undefined ? (matches.length === 1 ? matches[0] : null) : matches[occurrence]);
+            if (rects) {
+              hit = { index, rects, region };
+              break;
+            }
+            if (!fallback && allowFallback && (!point || (!matches.length && SentenceHighlight.contains(box, point)))) {
+              fallback = { index, rects: [box], region: true };
+            }
+          }
+          hit ||= fallback;
+          if (!hit) {
+            SentenceHighlight.clear(pdfWindow.document);
+            return null;
+          }
+          SentenceHighlight.paint(page, hit.rects, { theme: this.pdfReaderTheme(runtime), region: hit.region });
+          if (!point) {
+            const viewer = pdfWindow.document.getElementById("viewerContainer");
+            const viewport = viewer.getBoundingClientRect();
+            const y = pageBox.top + hit.rects[0][1] * pageBox.height;
+            if (y < viewport.top || y >= viewport.bottom) {
+              viewer.scrollTop += y - viewport.top - viewer.clientHeight * .35;
+              runtime.pdfSyncSuppression = { until: Date.now() + 260, targetTop: viewer.scrollTop };
+            }
+          }
+          return { index: hit.index };
         }
 
         case "reader-preview-jump": {

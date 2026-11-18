@@ -1,0 +1,285 @@
+(function (global) {
+  "use strict";
+
+  const segmenter = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "sentence" }) : null;
+  const overlayClass = "litmtrans-sentence-highlight";
+
+  function sentences(text) {
+    const masked = text.replace(/\b(?:e\.g\.|i\.e\.|et\s+al\.|(?:figs?|eqs?|refs?|dr|prof|vs|no)\.(?=\s+[\p{L}\d(]))/giu,
+      value => value.replace(/\./g, "·"));
+    const segments = segmenter ? segmenter.segment(masked)
+      : Array.from(masked.matchAll(/.+?(?:[。！？!?]+|\.(?=\s|$)|$)/gs), match => ({ index: match.index, segment: match[0] }));
+    const result = Array.from(segments, ({ index, segment }) => {
+      const raw = text.slice(index, index + segment.length);
+      const trimmed = raw.trim();
+      return { start: index + raw.indexOf(trimmed), end: index + raw.trimEnd().length, text: trimmed };
+    }).filter(sentence => sentence.text);
+    for (let index = 1; index < result.length; index++) {
+      const previous = result[index - 1];
+      const next = result[index];
+      if (/[。！？.!?]\s*[(（]$/.test(previous.text) && /^\d+[)）]/.test(next.text)) {
+        next.start = previous.end - 1;
+        next.text = text.slice(next.start, next.end);
+        previous.text = previous.text.slice(0, -1).trimEnd();
+        previous.end = previous.start + previous.text.length;
+      }
+    }
+    return result;
+  }
+
+  // 两边各只出现在一组里的同一个数字应落在同一对里。
+  function numberedSentences(list) {
+    const indices = new Map();
+    list.forEach((sentence, index) => {
+      for (const number of new Set(sentence.text.match(/\d+(?:[.,]\d+)*/g))) {
+        indices.set(number, indices.has(number) ? -1 : index);
+      }
+    });
+    return indices;
+  }
+
+  function numbersAlign(original, translated) {
+    const translatedNumbers = numberedSentences(translated);
+    for (const [number, index] of numberedSentences(original)) {
+      const translatedIndex = translatedNumbers.get(number);
+      if (index >= 0 && translatedIndex >= 0 && index !== translatedIndex) return false;
+    }
+    return true;
+  }
+
+  function mergeAt(list, index, text) {
+    const { start } = list[index];
+    const { end } = list[index + 1];
+    return [...list.slice(0, index), { start, end, text: text.slice(start, end) }, ...list.slice(index + 2)];
+  }
+
+  function alignSingleMerge(source, translation, original, translated) {
+    const mergeSource = original.length > translated.length;
+    const size = text => Math.max(1, normalize(text).length);
+    const ratio = size(source) / size(translation);
+    const options = [];
+    for (let index = 0; index < Math.min(original.length, translated.length); index++) {
+      const left = mergeSource ? mergeAt(original, index, source) : original;
+      const right = mergeSource ? translated : mergeAt(translated, index, translation);
+      if (!numbersAlign(left, right)) continue;
+      const score = left.reduce((total, sentence, i) =>
+        total + Math.abs(Math.log(size(sentence.text) / size(right[i].text) / ratio)), 0);
+      options.push({ left, right, score });
+    }
+    const [best, next] = options.sort((a, b) => a.score - b.score);
+    return best && (!next || next.score - best.score >= .25) ? best : null;
+  }
+
+  function pairs(source, translation) {
+    let original = sentences(source);
+    let translated = sentences(translation);
+    if (!original.length || !translated.length) return [];
+    const whole = { text: source.trim(), start: 0, end: translation.length, region: true };
+    const difference = Math.abs(original.length - translated.length);
+    if (difference === 1) {
+      const aligned = alignSingleMerge(source, translation, original, translated);
+      if (!aligned) return [whole];
+      ({ left: original, right: translated } = aligned);
+    }
+    else if (difference || !numbersAlign(original, translated)) return [whole];
+    return translated.map(({ start, end }, index) => ({ start, end, text: original[index].text }));
+  }
+
+  function textOffsets(root, excluded = "") {
+    const walker = root.ownerDocument.createTreeWalker(root, 5);
+    const nodes = [];
+    let text = "";
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (excluded && node.parentElement?.closest(excluded)) continue;
+      if (node.nodeType === 1) {
+        if (node.matches("br, p, li")) text += "\n";
+        continue;
+      }
+      nodes.push({ node, start: text.length });
+      text += node.data;
+    }
+    return { text, nodes };
+  }
+
+  function textRange(nodes, start, end) {
+    const first = nodes.find(({ node, start: offset }) => start < offset + node.length);
+    const last = nodes.findLast(({ start: offset }) => end > offset);
+    if (!first || !last || start >= end || first.start >= end) return null;
+    const range = first.node.ownerDocument.createRange();
+    range.setStart(first.node, Math.max(0, start - first.start));
+    range.setEnd(last.node, Math.min(last.node.length, end - last.start));
+    return range;
+  }
+
+  function normalize(text) {
+    return text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  }
+
+  function pdfTextIndex(layer) {
+    if (!layer) return null;
+    const { text, nodes } = textOffsets(layer);
+    const offsets = [];
+    let key = "";
+    let offset = 0;
+    for (const char of text) {
+      const part = normalize(char);
+      for (let i = 0; i < part.length; i++) offsets.push([offset, offset + char.length]);
+      key += part;
+      offset += char.length;
+    }
+    return { key, offsets, nodes };
+  }
+
+  function relativeRects(range, box) {
+    if (!range || !box.width || !box.height) return [];
+    return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0).map(rect => [
+      (rect.left - box.left) / box.width, (rect.top - box.top) / box.height,
+      (rect.right - box.left) / box.width, (rect.bottom - box.top) / box.height
+    ]);
+  }
+
+  function pdfPageBox(page) {
+    const bounds = page.getBoundingClientRect();
+    return {
+      left: bounds.left + page.clientLeft, top: bounds.top + page.clientTop,
+      width: page.clientWidth, height: page.clientHeight
+    };
+  }
+
+  function contains(box, point, padding = 0) {
+    return point.x >= box[0] - padding && point.x <= box[2] + padding
+      && point.y >= box[1] - padding && point.y <= box[3] + padding;
+  }
+
+  function pdfMatches(index, text, box, pageBox) {
+    const key = normalize(text);
+    if (!index || !key) return [];
+    const exact = findPDFRects(index, index.key, key, box, pageBox);
+    if (exact.length || key.length < 24) return exact;
+
+    // OCR 可能更换英美拼写。等长替换可以复用 PDF 字符偏移。
+    const spellingKey = value => value.replace(/([iy])s(?=e|ing|ation)/g, "$1z");
+    const variants = findPDFRects(index, spellingKey(index.key), spellingKey(key), box, pageBox);
+    return variants.length === 1 ? variants : [];
+  }
+
+  function findPDFRects(index, pageKey, key, box, pageBox) {
+    const matches = [];
+    for (let offset = pageKey.indexOf(key); offset >= 0; offset = pageKey.indexOf(key, offset + key.length)) {
+      const start = index.offsets[offset][0];
+      const end = index.offsets[offset + key.length - 1][1];
+      const rects = relativeRects(textRange(index.nodes, start, end), pageBox);
+      if (rects.length && rects.every(rect => contains(box, {
+        x: (rect[0] + rect[2]) / 2, y: (rect[1] + rect[3]) / 2
+      }, .012))) matches.push(rects);
+    }
+    return matches;
+  }
+
+  function clear(document) {
+    document.querySelector(`.${overlayClass}`)?.remove();
+  }
+
+  function rgb(hex, fallback) {
+    if (!/^#(?:[\da-f]{3}|[\da-f]{6}|[\da-f]{8})$/i.test(hex || "")) return fallback;
+    const channels = hex.slice(1);
+    return [0, 1, 2].map(index => Number.parseInt(channels.length === 3
+      ? channels[index].repeat(2) : channels.slice(index * 2, index * 2 + 2), 16));
+  }
+
+  function luminance(channels) {
+    const [r, g, b] = channels.map(value => {
+      const channel = value / 255;
+      return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * r + .7152 * g + .0722 * b;
+  }
+
+  function applyTheme(overlay, theme) {
+    const paper = rgb(theme?.background, [255, 255, 255]);
+    const ink = rgb(theme?.foreground, [18, 18, 18]);
+    const dark = luminance(ink) > luminance(paper);
+    const teal = dark ? [126, 183, 173] : [84, 140, 133];
+    const direction = dark ? 1 : -1;
+    const accent = paper.some((value, i) => (teal[i] - value) * direction >= 40) ? teal : ink;
+    const strength = overlay.dataset.highlightLayer === "pdf" ? .28 : .16;
+    const fill = paper.map((value, index) => {
+      const target = value + (accent[index] - value) * strength;
+      return dark ? Math.max(value, target) : Math.min(value, target);
+    });
+    const toColor = channels => `rgb(${channels.map(Math.round).join(",")})`;
+    if (overlay.dataset.highlightScope === "region") {
+      overlay.style.setProperty("--sentence-mark-color", toColor(paper.map((value, i) => value + (accent[i] - value) * .8)));
+      return;
+    }
+    if (overlay.dataset.highlightLayer === "paper") {
+      overlay.style.setProperty("--sentence-mark-color", toColor(fill));
+      return;
+    }
+    // PDF 文字已绘制在画布上，混合色只调纸面，尽可能保留墨色。
+    overlay.style.mixBlendMode = dark ? "screen" : "multiply";
+    const blend = paper.map((value, i) => dark
+      ? (fill[i] - value) * 255 / Math.max(1, 255 - value)
+      : (value ? fill[i] * 255 / value : 255));
+    overlay.style.setProperty("--sentence-mark-color", toColor(blend));
+  }
+
+  function retheme(document, theme) {
+    const overlay = document.querySelector(`.${overlayClass}`);
+    if (overlay) applyTheme(overlay, theme);
+  }
+
+  function lineRects(rects, page) {
+    const lines = [];
+    const scale = page.clientHeight / Math.max(1, page.clientWidth);
+    for (const rect of [...rects].sort((a, b) => a[0] - b[0])) {
+      const [left, top, right, bottom] = rect;
+      const height = bottom - top;
+      const line = lines.find(([x1, y1, x2, y2]) => {
+        const lineHeight = y2 - y1;
+        const overlap = Math.min(bottom, y2) - Math.max(top, y1);
+        const gap = .3 * Math.min(height, lineHeight) * scale;
+        return overlap >= .55 * Math.min(height, lineHeight) && Math.abs(top + bottom - y1 - y2) <= Math.max(height, lineHeight)
+          && left <= x2 + gap && right >= x1 - gap;
+      });
+      if (line) {
+        line[1] = Math.min(line[1], top);
+        line[2] = Math.max(line[2], right);
+        line[3] = Math.max(line[3], bottom);
+      }
+      else lines.push([...rect]);
+    }
+    return lines;
+  }
+
+  function paint(page, rects, { theme, region = false, layer = "pdf" } = {}) {
+    clear(page.ownerDocument);
+    if (!rects.length) return;
+    const overlay = page.ownerDocument.createElement("div");
+    overlay.className = overlayClass;
+    overlay.setAttribute("aria-hidden", "true");
+    overlay.dataset.highlightScope = region ? "region" : "sentence";
+    overlay.dataset.highlightLayer = layer;
+    overlay.style.cssText = `position:absolute;inset:0;z-index:${layer === "paper" ? 2 : 25};pointer-events:none`;
+    applyTheme(overlay, theme);
+    if (region) {
+      const left = Math.min(...rects.map(rect => rect[0]));
+      const top = Math.min(...rects.map(rect => rect[1]));
+      const bottom = Math.max(...rects.map(rect => rect[3]));
+      const mark = page.ownerDocument.createElement("span");
+      mark.style.cssText = `position:absolute;left:max(1px,calc(${left * 100}% - 5px));top:${top * 100}%;width:${layer === "pdf" ? 3 : 2}px;height:${(bottom - top) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
+      overlay.appendChild(mark);
+    }
+    else for (const [left, top, right, bottom] of lineRects(rects, page)) {
+      const inset = (bottom - top) * (layer === "pdf" ? .04 : .09);
+      const mark = page.ownerDocument.createElement("span");
+      mark.style.cssText = `position:absolute;left:${left * 100}%;top:${(top + inset) * 100}%;width:${(right - left) * 100}%;height:${(bottom - top - 2 * inset) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
+      overlay.appendChild(mark);
+    }
+    page.appendChild(overlay);
+  }
+
+  global.LitMTrans.SentenceHighlight = { pairs, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfMatches, contains, clear, paint, retheme };
+})(this);

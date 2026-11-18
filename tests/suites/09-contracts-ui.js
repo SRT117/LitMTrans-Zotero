@@ -133,7 +133,7 @@ function testPDFReaderThemeCrossWindowAndFailureIsolation() {
   let failObserve = false;
   let disconnected = 0;
   const pdfWindow = {
-    document: { documentElement: {} },
+    document: { documentElement: {}, querySelector: () => null },
     wrappedJSObject: { theme: { background: "#2E3440", foreground: "#D8DEE9" } },
     MutationObserver: class {
       constructor(callback) { notify = callback; }
@@ -322,6 +322,7 @@ async function testLayoutPublicationRefreshesReaderTheme() {
     state: { data: { item: { attachmentID: 42 }, layout: { model: { pages: [{}] } } } },
     document: { body: { dataset: {} }, documentElement: { dataset: {}, style: { setProperty: (key, value) => colors.set(key, value) } } },
     CSS: { supports: () => true },
+    SentenceHighlight: { retheme() {} },
     els: { "translation-layout": {}, "translation-scroll": {} },
     renderLayoutPane() {}, renderMode() {},
     hostCall(method) {
