@@ -3923,6 +3923,7 @@
         if (cursor) { fragment.appendChild(document.createTextNode(text.slice(cursor))); node.replaceWith(fragment); }
       }
     }
+    return { numbers: references, authorYears };
   }
 
   function parseLayoutRomanNumeral(raw) {
@@ -4582,7 +4583,8 @@
       observers.push(pageNode);
     }
     const pane = useTranslation ? 'translation' : 'source';
-    linkifyLayoutDocument(root, pane, model.referenceNumbers);
+    const references = linkifyLayoutDocument(root, pane, model.referenceNumbers);
+    if (useTranslation) for (const page of observers) page.litmtransSentenceReferences = references;
     linkifyLayoutFigures(root, pane);
     linkifyLayoutSections(root, pane);
     linkifyLayoutEquations(root, pane);
@@ -10039,21 +10041,27 @@
 
   function sentenceCandidates(node, page, box) {
     const { parts, allowFallback } = node.litmtransSentenceSource;
-    const source = parts.map(part => {
+    const references = page.litmtransSentenceReferences;
+    const maskCitations = !node.closest(".refs, .flow-ref, .type-ref_text");
+    const sourceParts = parts.map(part => {
       const holder = document.createElement("div");
-      safeSetElementHTML(holder, part.html || Markdown.renderInline(String(part.text || "")));
-      return SentenceHighlight.textOffsets(holder, sentenceTextExcluded).text;
-    }).join(" ");
-    const { text, nodes } = SentenceHighlight.textOffsets(node, sentenceTextExcluded);
+      const html = part.html || Markdown.renderInline(String(part.text || ""));
+      safeSetElementHTML(holder, maskCitations ? markLayoutCitationSupers(html, html) : html);
+      return SentenceHighlight.textOffsets(holder, sentenceTextExcluded, maskCitations, references);
+    });
+    const source = sourceParts.map(part => part.text).join(" ");
+    const sentenceSource = sourceParts.map(part => part.sentenceText).join(" ");
+    const { text, nodes, sentenceText } = SentenceHighlight.textOffsets(node, sentenceTextExcluded, maskCitations, references);
     const { pairs, textRange, relativeRects } = SentenceHighlight;
     const pageBox = page.getBoundingClientRect();
     const occurrenceByText = new Map();
     const behindText = !node.matches(".layout-image-label");
-    const candidates = pairs(source, text).map(pair => {
-      const occurrence = occurrenceByText.get(pair.text) || 0;
-      occurrenceByText.set(pair.text, occurrence + 1);
+    const candidates = pairs(sentenceSource, sentenceText).map(pair => {
+      const phrase = source.slice(pair.sourceStart, pair.sourceEnd).trim();
+      const occurrence = occurrenceByText.get(phrase) || 0;
+      occurrenceByText.set(phrase, occurrence + 1);
       return {
-        source: { text: pair.text, box, occurrence: allowFallback ? occurrence : undefined, region: Boolean(pair.region) },
+        source: { text: phrase, box, occurrence: allowFallback ? occurrence : undefined, region: Boolean(pair.region) },
         behindText,
         rects: relativeRects(textRange(nodes, pair.start, pair.end), pageBox)
       };

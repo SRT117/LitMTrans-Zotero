@@ -6,7 +6,10 @@
   const overlayClass = "litmtrans-sentence-highlight";
 
   function sentences(text) {
-    const masked = text.replace(/\b(?:e\.g\.|i\.e\.|et\s+al\.|(?:figs?|eqs?|refs?|dr|prof|vs|no)\.(?=\s+[\p{L}\d(]))/giu,
+    const masked = text.replace(/~(\d+[a-z]?|[a-z]{2,})!/gi, "($1)")
+      .replace(/(?:https?:\/\/|\bwww\.|\b10\.\d{4,9}\/)[^\s<>，。；！？]+/gi, value =>
+        value.replace(/[.!?](?=.*[^.,;:!?\])}])/g, "·"))
+      .replace(/\b(?:e\.g\.|i\.e\.|et\s+al\.|(?:figs?|eqs?|refs?|dr|prof|vs|no)\.(?=\s*[\p{L}\d(]))/giu,
       value => value.replace(/\./g, "·"));
     const segments = segmenter ? segmenter.segment(masked)
       : Array.from(masked.matchAll(/.+?(?:[。！？!?]+|\.(?=\s|$)|$)/gs), match => ({ index: match.index, segment: match[0] }));
@@ -75,7 +78,7 @@
     let original = sentences(source);
     let translated = sentences(translation);
     if (!original.length || !translated.length) return [];
-    const whole = { text: source.trim(), start: 0, end: translation.length, region: true };
+    const whole = { text: source.trim(), start: 0, end: translation.length, sourceStart: 0, sourceEnd: source.length, region: true };
     const difference = Math.abs(original.length - translated.length);
     if (difference === 1) {
       const aligned = alignSingleMerge(source, translation, original, translated);
@@ -83,13 +86,69 @@
       ({ left: original, right: translated } = aligned);
     }
     else if (difference || !numbersAlign(original, translated)) return [whole];
-    return translated.map(({ start, end }, index) => ({ start, end, text: original[index].text }));
+    return translated.map(({ start, end }, index) => ({
+      start, end, text: original[index].text, sourceStart: original[index].start, sourceEnd: original[index].end
+    }));
   }
 
-  function textOffsets(root, excluded = "") {
+  function citationSentenceText(text, citations, protectedSpans, references) {
+    const masked = text.split("");
+    const omit = (start, end) => masked.fill(" ", start, end);
+    const overlaps = (spans, start, end) => spans.some(span => start < span.end && end > span.start);
+    const year = /\b(?:18|19|20)\d{2}[a-z]?\b/gi;
+    for (const { start, end, superscript } of citations) {
+      if (superscript) omit(start, end);
+      else for (const match of text.slice(start, end).matchAll(year)) {
+        omit(start + match.index, start + match.index + match[0].length);
+      }
+    }
+
+    const bracketed = /(?:\[([\d\s,;，；\-–−—]+)\]|【([\d\s,;，；\-–−—]+)】)/g;
+    for (const match of text.matchAll(bracketed)) {
+      const start = match.index, end = start + match[0].length;
+      const prefix = text.slice(Math.max(0, start - 24), start);
+      if (overlaps(protectedSpans, start, end) || /[\w)}]$/.test(prefix)
+          || (/[\]】]$/.test(prefix) && masked[start - 1] !== " ")
+          || /(?:\b(?:eqs?|figs?|tables?|secs?)\.?|[式图表])\s*$/i.test(prefix)) continue;
+      const numbers = references?.numbers;
+      const known = numbers && (match[1] || match[2]).split(/[,;，；]/).every(token => {
+        const range = token.trim().match(/^(\d+)(?:\s*[-–−—]\s*(\d+))?$/);
+        if (!range) return false;
+        const first = Number(range[1]), last = Number(range[2] || range[1]);
+        if (last < first || last - first >= numbers.size) return false;
+        for (let n = first; n <= last; n++) if (!numbers.has(n)) return false;
+        return true;
+      });
+      const linked = [...match[0].matchAll(/\d+/g)].every(token =>
+        overlaps(citations, start + token.index, start + token.index + token[0].length));
+      if (known || linked) omit(start, end);
+    }
+
+    const name = "\\p{Lu}[\\p{L}'’–-]+";
+    const authorDate = new RegExp(`^\\s*(?:${name}(?:\\s+et\\s+al\\.|\\s+(?:&|and)\\s+${name})?|[\\p{Script=Han}]{1,8}等人?)\\s*[,，]\\s*(?:18|19|20)\\d{2}[a-z]?\\s*$`, "u");
+    for (const match of text.matchAll(/\(([^()]+)\)|（([^（）]+)）/g)) {
+      const start = match.index, end = start + match[0].length;
+      if (overlaps(protectedSpans, start, end)) continue;
+      const inside = match[1] || match[2];
+      if (inside.split(/[;；]/).every(entry => authorDate.test(entry))) {
+        omit(start, end);
+        continue;
+      }
+      if (!/^\s*(?:18|19|20)\d{2}[a-z]?\s*$/i.test(inside)) continue;
+      const previous = text.slice(Math.max(0, start - 48), start);
+      const author = previous.match(/([\p{L}'’-]+)(\s+et\s+al\.)?\s*$/u);
+      const date = inside.trim();
+      if (overlaps(citations, start, end) || author?.[2]
+          || (author && references?.authorYears?.has(`${author[1]}:${date}`))) omit(start, end);
+    }
+    return masked.join("");
+  }
+
+  function textOffsets(root, excluded = "", maskCitations = false, references) {
     const walker = root.ownerDocument.createTreeWalker(root, 5);
     const nodes = [];
     let text = "";
+    const citations = [], protectedSpans = [];
     while (walker.nextNode()) {
       const node = walker.currentNode;
       if (excluded && node.parentElement?.closest(excluded)) continue;
@@ -97,10 +156,22 @@
         if (node.matches("br, p, li")) text += "\n";
         continue;
       }
-      nodes.push({ node, start: text.length });
+      const start = text.length;
+      const end = start + node.data.length;
+      nodes.push({ node, start });
+      if (maskCitations) {
+        const parent = node.parentElement;
+        const sup = parent?.closest("sup");
+        const linked = parent?.closest("a[data-layout-reference-target^='litmtrans-reference-']");
+        const protectedText = parent?.closest(".katex, .litmtrans-math, sub, code, pre");
+        const numericSup = sup && /^[\d\s,，;；\[\]【】–−—-]+$/.test(sup.textContent)
+          && (sup.dataset.layoutCitation === "1" || /[.!?。！？]\s*$/.test(text));
+        if (protectedText) protectedSpans.push({ start, end });
+        else if (numericSup || linked) citations.push({ start, end, superscript: Boolean(sup) });
+      }
       text += node.data;
     }
-    return { text, nodes };
+    return { text, nodes, sentenceText: maskCitations ? citationSentenceText(text, citations, protectedSpans, references) : text };
   }
 
   function textRange(nodes, start, end) {

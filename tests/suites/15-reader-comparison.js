@@ -562,6 +562,53 @@ module.exports = function(env) {
     assert.equal(pdfMatches(index, cachedSentence.replace("CXCR7", "CXCR8"), [.05, .17, .9, .4], pageBox).length, 0);
   }
 
+  function sentenceAlignmentSkipsCitationSuperscriptsAndLegacyPDFPunctuation() {
+    const { document } = require("linkedom").parseHTML(`<div id="source">Water has several phases.<sup>1,2</sup> See Eq. ~2! for details. The plate is poly~methylmethacrylate! ~PMMA!. The curve rises.</div>
+      <div id="target">水有几种相态。<sup>1,2</sup> 详见式(2)。板材为聚甲基丙烯酸甲酯（PMMA）。曲线上升。</div>`);
+    const scope = { LitMTrans: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8"), scope);
+    const { pairs, textOffsets } = scope.LitMTrans.SentenceHighlight;
+    const source = textOffsets(document.getElementById("source"), "", true);
+    const target = textOffsets(document.getElementById("target"), "", true);
+    assert.equal(source.text.length, source.sentenceText.length);
+    assert.equal(target.text.length, target.sentenceText.length);
+    const aligned = pairs(source.sentenceText, target.sentenceText);
+    assert.equal(aligned.length, 4);
+    assert.equal(aligned[0].text, "Water has several phases.");
+    assert.equal(source.text.slice(aligned[1].sourceStart, aligned[1].sourceEnd), "See Eq. ~2! for details.");
+    assert.equal(target.text.slice(aligned[1].start, aligned[1].end), "详见式(2)。");
+    assert.match(aligned[2].text, /~PMMA!\.$/);
+    assert.equal(aligned[3].text, "The curve rises.");
+  }
+
+  function citationLabelsDoNotOverrideScientificNumbers() {
+    const { document } = require("linkedom").parseHTML(`
+      <div id="source">The product was tested at 10 GPa <sup data-layout-citation="1">3</sup>. Smith (2020) reported a value of 5.</div>
+      <div id="target">产物在 10 GPa 下测量。Smith 报告数值为 5（Smith，2020） [<a data-layout-reference-target="litmtrans-reference-translation-3">3</a>]。</div>
+      <div id="technical">Read array[3] and Eq. [3]. It covers 1 m<sup>2</sup>. We use a <a data-layout-reference-target="litmtrans-equation-translation-2020">(2020)</a> setting.</div>`);
+    const scope = { LitMTrans: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8"), scope);
+    const { pairs, textOffsets } = scope.LitMTrans.SentenceHighlight;
+    const references = { numbers: new Map([[3, "ref-3"]]), authorYears: new Map([["Smith:2020", "smith"]]) };
+    const read = id => textOffsets(document.getElementById(id), "", true, references);
+    const source = read("source"), target = read("target"), technical = read("technical");
+    assert.equal(source.text.length, source.sentenceText.length);
+    assert.equal(target.text.length, target.sentenceText.length);
+    assert.match(source.sentenceText, /10 GPa\s+\. Smith\s+reported/);
+    assert.doesNotMatch(target.sentenceText, /2020|\[3\]/);
+    assert.match(target.sentenceText, /Smith 报告数值为 5/);
+    assert.equal(technical.sentenceText, technical.text);
+    assert.equal(pairs(source.sentenceText, target.sentenceText).length, 2);
+    assert.equal(pairs(source.sentenceText, target.sentenceText.replace("10 GPa", "5 GPa").replace("数值为 5", "数值为 10"))[0].region, true);
+
+    const raw = document.createElement("div");
+    raw.textContent = "Known cites [3] and 【3】. Unresolved [42] and mixed [3, 42].";
+    const unlinked = textOffsets(raw, "", true, references).sentenceText;
+    assert.match(unlinked, /Known cites\s+and\s+\./);
+    assert.match(unlinked, /\[42\] and mixed \[3, 42\]/);
+    assert.equal(pairs("See https://example.test/resource?step=1. We measured 1.5 GPa.", "见链接。测得 1.5 GPa。").length, 2);
+  }
+
   return { onlyRegisteredComparisonReadersAreAttached, backgroundDrawPreservesBookkeepingAndDrawingChain,
     uncertainImagesAndHostModesKeepOriginalBehavior, grayscaleFastPathPreservesEveryShadeAndAlpha,
     protectedPixelBufferDoesNotDisableThemeConversion, pixelLoopUsesTheReaderWindowTransformer,
@@ -572,5 +619,6 @@ module.exports = function(env) {
     onlyOpaqueFullTranslationPaperFillsAreThemed, graphPathsTransparencyAndOriginalSideKeepNativeFills,
     renderLifecyclePreservesCallbacksAndReleasesHooks, pendingReaderCannotAttachAfterDisposal,
     alignScientificSentencesWithoutGuessingAfterSentenceCountChanges, detailsTakePrecedenceOverSentenceHighlighting,
-    sentenceMarksFollowPaperThemesAndLineGeometry, pdfHighlightsMatchEnglishSpellingVariantsWithinTheBlock };
+    sentenceMarksFollowPaperThemesAndLineGeometry, pdfHighlightsMatchEnglishSpellingVariantsWithinTheBlock,
+    sentenceAlignmentSkipsCitationSuperscriptsAndLegacyPDFPunctuation, citationLabelsDoNotOverrideScientificNumbers };
 };
