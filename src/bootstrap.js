@@ -143,7 +143,7 @@ async function startup({ id, version, rootURI }) {
     "assets/vendor/katex/katex.min.js",
     "src/markdown.js",
     "src/mineru.js",
-    "src/parser-model.js", "src/paddle-adapter.js", "src/paddle.js", "src/paddle-lines.js", "src/parser.js",
+    "src/parser-model.js", "src/paddle-adapter.js", "src/paddle.js", "src/paddle-lines.js", "src/babeldoc.js", "src/parser.js",
     "src/llm.js",
     "src/edge-local-translation.js",
     "src/web-machine-translation.js",
@@ -213,6 +213,7 @@ async function startup({ id, version, rootURI }) {
   LitMTrans.DeepSeekWeb.actorRegistrationError = LitMTransDeepSeekActorError;
 
   LitMTrans.Utils.migrateLegacyPreferences();
+  LitMTrans.Utils.migrateBabelDocPreferences();
   LitMTrans.Utils.migrateChatEngineWebDefault();
   LitMTrans.Utils.repairSharedChatModelPreference();
   LitMTransController = LitMTrans.createController({ id, version, rootURI });

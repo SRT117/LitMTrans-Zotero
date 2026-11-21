@@ -112,6 +112,8 @@
           </div>
           <div class="reader-pane-actions" role="group" aria-label="阅读栏操作">
             <button id="copy-source-markdown-button" class="link-button" type="button" title="复制清洗图片占位后的原文Markdown">复制原文Markdown</button>
+            <button id="reparse-button" class="link-button" type="button" hidden="hidden">解析服务</button>
+            <button id="regenerate-native-pdf-button" class="link-button" type="button" hidden="hidden">重试生成译文PDF</button>
             <button id="supplement-ocr-button" class="link-button" type="button" hidden="hidden">补充文字识别</button>
             <button id="swap-panes-button" class="link-button" type="button" title="交换左右栏">交换左右</button>
           </div>
@@ -145,8 +147,10 @@
                 <div class="empty-mark">译</div>
                 <h2>尚无译文</h2>
                 <p>点击“翻译”即可翻译当前阅读模式。</p>
+                <button id="retry-translation-pdf-button" class="button" type="button" hidden="hidden">重试加载译文PDF</button>
               </div>
               <div id="translation-content" class="markdown-body" hidden="hidden"></div>
+              <iframe id="translation-pdf" class="source-pdf" title="Zotero Reader译文PDF" hidden="hidden"></iframe>
               <div id="translation-layout" class="layout-document" hidden="hidden"></div>
             </div>
           </article>
@@ -405,10 +409,10 @@
         <section class="settings-section mineru-settings-section settings-card-mineru">
           <div class="settings-section-heading parser-section-heading">
               <h3>文献解析</h3>
-              <p>请配置访问令牌，用于解析文献内容，是必要的设置内容。</p>
+              <p>有文字层的PDF可选本地解析，扫描件可选MinerU或PaddleOCR。</p>
           </div>
           <div class="mineru-settings-fields">
-            <label><span>解析服务</span><select id="setting-parse-provider"><option value="mineru">MinerU</option><option value="paddle">PaddleOCR</option></select></label>
+            <label><span>解析服务</span><select id="setting-parse-provider"><option value="mineru">MinerU</option><option value="paddle">PaddleOCR</option><option value="babeldoc">BabelDoc（本地解析，部分功能不支持）</option></select></label>
             <div id="setting-mineru-fields" class="parser-provider-fields">
             <label>
               <span class="mineru-token-label-line"><span>MinerU访问令牌</span><a href="https://mineru.net/apiManage/token" data-external-url="https://mineru.net/apiManage/token" data-mineru-token-link="true">获取访问令牌（官方免费）</a></span>
@@ -856,6 +860,21 @@
         <button id="done-storage-manager" class="button button-primary" type="button">完成</button>
       </footer>
     </div>
+  </dialog>
+
+  <dialog id="document-parser-dialog" class="modal" aria-labelledby="document-parser-title">
+    <form method="dialog" class="modal-form">
+      <header class="modal-header"><h2 id="document-parser-title">选择本文献的解析服务</h2></header>
+      <p id="document-parser-message" hidden="hidden"></p>
+      <label>解析服务
+        <select id="document-parser-provider">
+          <option value="mineru">MinerU</option>
+          <option value="paddle">PaddleOCR</option>
+          <option value="babeldoc">BabelDoc（本地解析，部分功能不支持）</option>
+        </select>
+      </label>
+      <footer class="modal-footer"><span class="modal-spacer"></span><button class="button" type="submit" value="cancel">取消</button><button id="document-parser-submit" class="button button-primary" type="submit" value="parse">解析本文献</button></footer>
+    </form>
   </dialog>
 
   <div id="toast-region" class="toast-region" aria-live="assertive"></div>

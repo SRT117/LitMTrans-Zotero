@@ -83,6 +83,14 @@
             geometryGranularity: "block", source: block.source,
             polygon: block.polygon, estimatedLineCount: estimatedLines(block)
           };
+          if (block.sourceLineBoxes?.length) {
+            metadata.sourceLineBoxes = block.sourceLineBoxes;
+            metadata.estimatedLineCount = block.sourceLineBoxes.length;
+            metadata.geometryGranularity = "line";
+          }
+          if (block.sourceFontSize) metadata.sourceFontSize = block.sourceFontSize;
+          if (block.equationNumber) metadata.equationNumber = block.equationNumber;
+          if (block.referenceBox) metadata.referenceBox = block.referenceBox;
           const spans = (block.tokens || mathTokens(block.text)).map(token => token.kind === "math"
             ? { type: "inline_equation", content: token.tex }
             : { type: "text", content: token.text });
@@ -91,10 +99,14 @@
             lines: [{ bbox: block.bbox, spans }]
           };
           if (block.role === "formula") projected.lines[0].spans = [{ type: "interline_equation", content: stripMath(block.text) }];
-          if (block.asset) {
+          if (block.role === "formula" && block.asset && !stripMath(block.text)) {
+            projected.image_path = block.asset;
+            projected.lines = [];
+          } else if (block.asset) {
             const body = { type: block.role === "table" ? "table_body" : "image_body", bbox: block.bbox,
               parser: { ...metadata, id: `${block.id}-asset`, translatable: false },
               image_path: block.asset, lines: [] };
+              if (block.figureLabels?.length) body.parser.figureLabels = block.figureLabels;
             if (block.role === "table" && /<table[\s>]/i.test(block.text || "")) {
               body.lines = [{ bbox: block.bbox, spans: [{ type: "table", html: block.text }] }];
             }

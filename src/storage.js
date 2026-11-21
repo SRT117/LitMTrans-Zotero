@@ -59,10 +59,32 @@
     return `fnv1a-${(hash >>> 0).toString(16).padStart(8, "0")}`;
   })();
 
+  const BABELDOC_PARSER_BUILTIN_REVISION = 2;
+  const BABELDOC_PARSER_DEFAULTS = Object.freeze({
+    version: "1.1.0",
+    fileName: "litmtrans-pdf2zh-parser-win-x64-v1.zip",
+    size: 491754850,
+    sha256: "28b79c7370a84e15b19bd038dd95d3fcc5f33fdfb1bcd21f37b8c503257f6e54",
+    urls: [
+      "https://gitee.com/SRT117/LitMTrans-Zotero/releases/download/pdf2zh-parser-v1/litmtrans-pdf2zh-parser-win-x64-v1.zip",
+      "https://github.com/SRT117/LitMTrans-Zotero/releases/download/pdf2zh-parser-v1/litmtrans-pdf2zh-parser-win-x64-v1.zip"
+    ]
+  });
+
+  const BABELDOC_PARSER_DEFAULTS_DIGEST = (() => {
+    const text = JSON.stringify(BABELDOC_PARSER_DEFAULTS);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `fnv1a-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+  })();
+
   function classifyDocumentRootFile(name) {
     if (name === "document.json" || name === "generated-pdfs.json" || name === "parser-publication.json") return "metadata";
     if (name === "asset-map.json" || name === "image-map.json") return "images";
-    if (name === "mineru-task.json" || name === "paddle-task.json" || name === "paddle-line-task.json") return "mineruResult";
+    if (name === "mineru-task.json" || name === "paddle-task.json" || name === "paddle-line-task.json" || name === "babeldoc-task.json" || name === "babeldoc-result.json") return "mineruResult";
     if (name.endsWith(".json") || name.endsWith(".md")) return "model";
     return "other";
   }
@@ -98,6 +120,10 @@
       await this.ensureDir(this.root);
       await this.ensureDir(this.documentsRoot);
       await this.ensureDir(this.tempRoot);
+      if (!U.getPref("babelDocParserDir", "") && !await this.exists(this.defaultBabelDocParserDir())) {
+        const installed = await this.findBabelDocParserDir(this.root);
+        if (installed !== this.defaultBabelDocParserDir()) U.setPref("babelDocParserDir", installed);
+      }
       const handler = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
       handler.setSubstitution(
         "litmtrans-data",
@@ -474,7 +500,8 @@
     }
 
     async getDocumentMeta(itemOrID) {
-      return this.readJSON(this.path(itemOrID, "document.json"), null);
+      const meta = await this.readJSON(this.path(itemOrID, "document.json"), null);
+      return meta?.parseProvider === "pdf2zh" ? { ...meta, parseProvider: "babeldoc" } : meta;
     }
 
     async setDocumentMeta(itemOrID, patch) {
@@ -723,7 +750,7 @@
               files: 0,
               label: "双语译文数据",
               key: "translation",
-              desc: "双语分块流式译文、版面就地翻译对齐 JSON、公式占位替换映射及翻译状态。"
+              desc: "流式和排版译文、翻译状态，以及 BabelDOC 生成的 PDF 和页面预览缓存。"
             },
             cajSource: {
               bytes: 0,
@@ -1015,11 +1042,17 @@
       const localOCRDir = PathUtils.join(this.root, "local-ocr");
       const localOCRStats = await this.dirStats(localOCRDir);
 
+      let babelDocBytes = 0;
+      for (const dir of new Set([this.defaultBabelDocParserDir(), this.babelDocParserDir()])) {
+        const manifest = await this.readJSON(PathUtils.join(dir, "package-manifest.json"), null);
+        if (Storage.isBabelDocPackageManifest(manifest)) babelDocBytes += (await this.dirStats(dir)).bytes;
+      }
+
       // 文献采集与下载运行时统计 (ScanSci + 嵌入式 Python)
       const runtimeDir = PathUtils.join(this.root, "runtime");
       const runtimeStats = await this.dirStats(runtimeDir);
 
-      const totalBytes = documentsTotalBytes + tempStats.bytes + edgeStats.bytes + localOCRStats.bytes + runtimeStats.bytes;
+      const totalBytes = documentsTotalBytes + tempStats.bytes + edgeStats.bytes + localOCRStats.bytes + babelDocBytes + runtimeStats.bytes;
       const documentsCoreBytes = Math.max(0, documentsTotalBytes - deepseekWebTotalBytes);
       const orphanedCoreBytes = Math.max(0, orphanedTotalBytes - orphanedDeepSeekWebBytes);
       const cajActiveBytes = Math.max(0, cajTotalBytes - orphanedCajBytes);
@@ -1064,6 +1097,7 @@
         localOCRTotalBytes: localOCRStats.bytes,
         localOCRTotalBytesFormatted: localOCRStats.formatted,
         localOCRTotalFiles: localOCRStats.files,
+        babelDocTotalBytes: babelDocBytes,
         runtimeTotalBytes: runtimeStats.bytes,
         runtimeTotalBytesFormatted: runtimeStats.formatted,
         runtimeTotalFiles: runtimeStats.files,
@@ -1192,6 +1226,121 @@
 
     async hasLocalOCRModels() {
       return (await this.getLocalOCRStatus()).ready;
+    }
+
+    defaultBabelDocParserDir() {
+      return PathUtils.join(this.root, "babeldoc-parser");
+    }
+
+    static isBabelDocPackageManifest(manifest) {
+      return ["litmtrans-babeldoc-parser-v1", "litmtrans-pdf2zh-parser-v1"].includes(manifest?.schema);
+    }
+
+    async findBabelDocParserDir(root) {
+      const current = PathUtils.join(root, "babeldoc-parser");
+      if (await this.exists(current)) return current;
+      const legacy = PathUtils.join(root, "pdf2zh-parser");
+      const manifest = await this.readJSON(PathUtils.join(legacy, "package-manifest.json"), null);
+      return Storage.isBabelDocPackageManifest(manifest) ? legacy : current;
+    }
+
+    babelDocParserDir() {
+      const configured = String(U.getPref?.("babelDocParserDir", "") || "").trim();
+      return configured || this.defaultBabelDocParserDir();
+    }
+
+    getBabelDocConfig() {
+      const defaults = BABELDOC_PARSER_DEFAULTS;
+      let override = null;
+      try {
+        const raw = U.getPref?.("babelDocCatalog", "");
+        if (raw) override = JSON.parse(raw);
+      } catch (_) {}
+      const overrideRevision = Number(U.getPref?.("babelDocCatalogRevision", 0)) || 0;
+      const overrideDigest = String(U.getPref?.("babelDocCatalogBuiltinDigest", "") || "");
+      const allowOverride = Boolean(override)
+        && overrideRevision >= BABELDOC_PARSER_BUILTIN_REVISION
+        && overrideDigest === BABELDOC_PARSER_DEFAULTS_DIGEST;
+      const remote = allowOverride ? override : null;
+      const remoteUrls = Array.isArray(remote?.urls)
+        ? remote.urls.map(url => String(url || "").trim()).filter(url => /^https:\/\//i.test(url))
+        : [];
+      const validRemote = remote && Number.isSafeInteger(remote.size) && remote.size > 0
+        && /^[a-f0-9]{64}$/.test(String(remote.sha256 || "")) && remoteUrls.length;
+      const base = validRemote
+        ? {
+          version: String(remote.version || defaults.version),
+          fileName: String(remote.fileName || defaults.fileName),
+          size: remote.size,
+          sha256: String(remote.sha256).toLowerCase(),
+          urls: remoteUrls
+        }
+        : defaults;
+      const customURL = String(U.getPref?.("babelDocParserPackageURL", "") || "").trim();
+      const downloadURLs = customURL
+        ? [customURL, ...base.urls.filter(url => url !== customURL)]
+        : [...base.urls];
+      return {
+        ...base,
+        downloadURLs
+      };
+    }
+
+    async getBabelDocStatus(customDir = "") {
+      const config = this.getBabelDocConfig();
+      const defaultDir = this.defaultBabelDocParserDir();
+      const dir = String(customDir || this.babelDocParserDir() || defaultDir).trim() || defaultDir;
+      const manifestPath = PathUtils.join(dir, "package-manifest.json");
+      const pythonPath = PathUtils.join(dir, "runtime", "python", "python.exe");
+      const workerPath = PathUtils.join(dir, "worker", "parse_pdf.py");
+      const assetsDir = PathUtils.join(dir, "assets");
+      const onnxPath = PathUtils.join(assetsDir, "models", "doclayout_yolo_docstructbench_imgsz1024.onnx");
+      const cmapDir = PathUtils.join(assetsDir, "cmap");
+      const tiktokenDir = PathUtils.join(assetsDir, "tiktoken");
+
+      const checks = [
+        ["package-manifest.json", manifestPath, "file"],
+        ["runtime/python/python.exe", pythonPath, "file"],
+        ["worker/parse_pdf.py", workerPath, "file"],
+        ["assets/models/doclayout_yolo_docstructbench_imgsz1024.onnx", onnxPath, "file"],
+        ["assets/cmap", cmapDir, "dir"],
+        ["assets/tiktoken", tiktokenDir, "dir"]
+      ];
+      const missingFiles = [];
+      for (const [label, target, kind] of checks) {
+        const exists = await this.exists(target);
+        if (!exists) {
+          missingFiles.push(label);
+          continue;
+        }
+        if (typeof this.stat === "function") {
+          const st = await this.stat(target).catch(() => null);
+          if (kind === "dir" && st && st.type !== "directory") missingFiles.push(label);
+          if (kind === "file" && st && st.type === "directory") missingFiles.push(label);
+        }
+      }
+      const manifest = await this.readJSON(manifestPath, null);
+      const manifestValid = Storage.isBabelDocPackageManifest(manifest);
+      const installed = await this.exists(dir) && (Boolean(manifest) || missingFiles.length < checks.length);
+      const ready = Boolean(manifestValid && missingFiles.length === 0);
+      return {
+        installed,
+        ready,
+        dir,
+        defaultDir,
+        isCustomDir: dir !== defaultDir,
+        version: String(manifest?.version || config.version || ""),
+        availableVersion: config.version,
+        babeldocVersion: String(manifest?.babeldocVersion || "0.6.2"),
+        missingFiles,
+        packageSize: config.size,
+        packageFileName: config.fileName,
+        sha256: config.sha256,
+        downloadURLs: config.downloadURLs,
+        pythonPath,
+        workerPath,
+        assetsDir
+      };
     }
 
     async clearLocalOCRFiles() {
@@ -1350,7 +1499,7 @@
       } else if (subcategory === "cajSource") {
         targets = [PathUtils.join(docDir, "caj-source")];
       } else if (subcategory === "mineruResult") {
-        targets = [PathUtils.join(docDir, "mineru-result"), PathUtils.join(docDir, "mineru-task.json"), PathUtils.join(docDir, "parser-source"), PathUtils.join(docDir, "paddle-task.json"), PathUtils.join(docDir, "paddle-line-task.json")];
+        targets = [PathUtils.join(docDir, "mineru-result"), PathUtils.join(docDir, "mineru-task.json"), PathUtils.join(docDir, "parser-source"), PathUtils.join(docDir, "paddle-task.json"), PathUtils.join(docDir, "paddle-line-task.json"), PathUtils.join(docDir, "babeldoc-task.json"), PathUtils.join(docDir, "babeldoc-result.json")];
       } else if (subcategory === "parserHistory") {
         if (await this.exists(PathUtils.join(docDir, "parser-publication.json"))) throw new Error("文献正在解析或恢复，请完成后再清理历史");
         targets = [PathUtils.join(docDir, "parser-history")];
@@ -1412,6 +1561,8 @@
         await this.remove(PathUtils.join(docDir, "parser-source"), true);
         await this.remove(PathUtils.join(docDir, "paddle-task.json"), false);
         await this.remove(PathUtils.join(docDir, "paddle-line-task.json"), false);
+        await this.remove(PathUtils.join(docDir, "babeldoc-task.json"), false);
+        await this.remove(PathUtils.join(docDir, "babeldoc-result.json"), false);
       } else if (subcategory === "parserHistory") {
         await this.remove(PathUtils.join(docDir, "parser-history"), true);
       } else if (subcategory === "chat") {
@@ -1548,5 +1699,7 @@
 
   Storage.LOCAL_OCR_BUILTIN_REVISION = LOCAL_OCR_BUILTIN_REVISION;
   Storage.LOCAL_OCR_DEFAULTS_DIGEST = LOCAL_OCR_DEFAULTS_DIGEST;
+  Storage.BABELDOC_PARSER_BUILTIN_REVISION = BABELDOC_PARSER_BUILTIN_REVISION;
+  Storage.BABELDOC_PARSER_DEFAULTS_DIGEST = BABELDOC_PARSER_DEFAULTS_DIGEST;
   LitMTrans.Storage = Storage;
 })(this);

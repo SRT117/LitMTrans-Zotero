@@ -560,6 +560,35 @@ module.exports = function(env) {
     assert.equal(pdfMatches(index, cachedSentence, [.05, .17, .9, .4], pageBox)[0].length, 2);
     assert.equal(pdfMatches(index, cachedSentence, [.5, .5, .9, .9], pageBox).length, 0);
     assert.equal(pdfMatches(index, cachedSentence.replace("CXCR7", "CXCR8"), [.05, .17, .9, .4], pageBox).length, 0);
+
+    layer.textContent = "The HESX1 cells [1, 2] contribute to normal gland development in mice.";
+    const nativeIndex = pdfTextIndex(layer);
+    const nativeQuery = "The HESX[v3] cells contribute to normal gland development in mice.";
+    assert.equal(pdfMatches(nativeIndex, nativeQuery, null, pageBox, true)[0].length, 2);
+    assert.equal(pdfMatches(nativeIndex, nativeQuery, null, pageBox).length, 0);
+    assert.equal(pdfMatches(nativeIndex, nativeQuery.replace("gland", "lung"), null, pageBox, true).length, 0);
+    const contentIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex([
+      { str: layer.textContent, transform: [1, 0, 0, 1, 10, 50], width: 80, height: 8 }
+    ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] });
+    assert.equal(pdfMatches(contentIndex, nativeQuery, null, pageBox, true)[0][0][0], .1);
+    const references = scope.LitMTrans.SentenceHighlight.pdfReferences("See Fig. 3A, Table 1 and Eq. (2). 见图5、表１、式（2.1）和S1 Fig.");
+    assert.deepEqual(Array.from(references, item => `${item.kind}:${item.number}`),
+      ["figure:3", "table:1", "equation:2", "figure:5", "table:1", "equation:2.1", "figure:S1"]);
+    const { pdfBibliography, pdfReferenceLinks } = scope.LitMTrans.SentenceHighlight;
+    const entries = pdfBibliography([{ blocks: [
+      { type: "ref_text", text: "[1] Lee E L 1980 Phys. Fluids [2] Solovev V S 2000" },
+      { type: "ref_text", text: "Combust. Explo. Shock [3] Holian B L 2002" }
+    ] }]);
+    assert.equal(entries.get("2"), "[2] Solovev V S 2000 Combust. Explo. Shock");
+    assert.equal(pdfBibliography([{ blocks: [
+      { type: "title", text: "References" },
+      { type: "text", text: "1. First Author 2001. 2. Second Author 2002." },
+      { type: "title", text: "Appendix" },
+      { type: "text", text: "3. Appendix text" }
+    ] }]).get("2"), "2. Second Author 2002.");
+    const text = " See [1, 2–3] and 【１１】.";
+    assert.deepEqual(Array.from(pdfReferenceLinks(text), item => [text.slice(item.start, item.end), item.numbers.join(",")]),
+      [["1", "1"], ["2–3", "2,3"], ["１１", "11"]]);
   }
 
   function sentenceAlignmentSkipsCitationSuperscriptsAndLegacyPDFPunctuation() {

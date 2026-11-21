@@ -197,7 +197,8 @@
         : null,
       anchorRect: quote.anchorRect || quote.anchor_rect || null,
       anchorPoint: quote.anchorPoint || quote.anchor_point || null,
-      pdfReaderView: ["both", "source"].includes(String(quote.pdfReaderView || quote.pdf_reader_view || ""))
+      nativePDFRevision: String(quote.nativePDFRevision || ""),
+      pdfReaderView: ["both", "source", "translation"].includes(String(quote.pdfReaderView || quote.pdf_reader_view || ""))
         ? String(quote.pdfReaderView || quote.pdf_reader_view)
         : "",
       pdfRects: (Array.isArray(quote.pdfRects || quote.pdf_rects) ? (quote.pdfRects || quote.pdf_rects) : [])
@@ -213,7 +214,7 @@
   function referenceQuoteIdentity(quote) {
     const item = normalizeReferenceQuote(quote);
     return item
-      ? [item.type, item.origin, item.readerMode, item.pane, item.page, item.pageLabel, item.blockID, item.imageSrc, item.formulaTex || item.text].join("\u001f")
+      ? [item.type, item.origin, item.readerMode, item.pane, item.page, item.pageLabel, item.blockID, item.nativePDFRevision, item.imageSrc, item.formulaTex || item.text].join("\u001f")
       : "";
   }
 
@@ -451,6 +452,7 @@ flowchart LR
         id: String(record?.id || ""),
         alt: String(record?.alt || ""),
         cleanTarget: String(record?.cleanTarget || record?.clean_target || "").replace(/\\/g, "/").replace(/^\/+/, ""),
+        pageNumber: nonNegativeNumber(record?.pageNumber),
         warning: String(record?.warning || "")
       })).filter(record => isSafeRelativePath(record.cleanTarget))
     };
@@ -885,9 +887,11 @@ flowchart LR
       else if (C.SUPPORTED_INPUT_EXTENSIONS.has(extension)) {
         if (!this.parser?.parseExternalReference) throw new Error("当前运行环境不能解析附加文档");
         const settings = this.llm.getSettings("chat");
+        const documentMeta = await this.storage.getDocumentMeta(documentID);
+        const parseProvider = options.parseProvider || documentMeta?.parseProvider || settings.parseProvider || "mineru";
         const parsed = await this.parser.parseExternalReference(filePath, root, {
-          parseProvider: settings.parseProvider || "mineru",
-          parseModel: settings.paddleModel,
+          parseProvider,
+          parseModel: parseProvider === "paddle" ? settings.paddleModel : undefined,
           modelVersion: settings.mineruModel || "vlm",
           isOCR: Boolean(settings.mineruOCR),
           enableFormula: settings.mineruFormula !== false,
@@ -1704,7 +1708,8 @@ flowchart LR
       const relativePath = [...baseParts, ...relative.split("/")].join("/");
       const stat = await this.storage.stat(this.storage.path(documentID, ...relativePath.split("/")));
       if (!stat || stat.type === "directory") return null;
-      return { name: relative.split("/").pop() || alt || "document-image.png", relativePath };
+      const name = relative.split("/").pop() || alt || "document-image.png";
+      return { name: mapped?.pageNumber ? `第 ${mapped.pageNumber} 页 · ${name}` : name, relativePath };
     }
 
     async documentImageLocator(documentID, document, target, alt = "") {
@@ -1729,7 +1734,8 @@ flowchart LR
       const relativePath = `${normalized.rootRelativePath}/${relative}`;
       const stat = await this.storage.stat(this.storage.path(documentID, ...relativePath.split("/")));
       if (!stat || stat.type === "directory") return null;
-      return { name: relative.split("/").pop() || alt || "document-image.png", relativePath };
+      const name = relative.split("/").pop() || alt || "document-image.png";
+      return { name: mapped?.pageNumber ? `第 ${mapped.pageNumber} 页 · ${name}` : name, relativePath };
     }
 
     async resolveAssistantImageCitations(documentID, session, userIndex, content) {
@@ -1850,7 +1856,7 @@ flowchart LR
       const parts = [];
       this.appendTextPart(
         parts,
-        "以下是当前Zotero文献全文。请基于这篇文献回答后续问题；不要裁切、摘取或忽略正文内容。\n" +
+        "以下是当前 Zotero 文献的解析正文。请基于正文回答后续问题。遇到标有提取不完整的页面，请指出相应证据缺失。\n" +
         `文档发送方式: ${options.imageMode === "full_no_images" ? "全文无图" : `全文带图 · ${options.compressImages ? "压缩图片" : "原图"} · ${options.sequentialImages ? "顺序读图" : "全文后附图"}`}\n` +
         "注意：Markdown中的 IMAGE_001 等图片占位符会与随后的图片说明和图片数据对应。\n" +
         "本篇文献的图片来源标签：当前文献。\n" +

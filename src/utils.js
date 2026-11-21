@@ -541,6 +541,19 @@
     }
   }
 
+  function migrateBabelDocPreferences() {
+    for (const suffix of ["ParserDir", "ParserPackageURL", "Catalog", "CatalogRevision", "CatalogBuiltinDigest",
+      "UpdateDisabled", "UpdateSnoozeUntil"]) {
+      const name = "babelDoc" + suffix;
+      const oldName = "pdf2zh" + suffix;
+      const value = getPref(oldName);
+      if (value === undefined) continue;
+      if (!Services.prefs.prefHasUserValue(PREF_BRANCH + name)) setPref(name, value);
+      clearPref(oldName);
+    }
+    if (getPref("parseProvider") === "pdf2zh") setPref("parseProvider", "babeldoc");
+  }
+
   function migrateChatEngineWebDefault() {
     const marker = "migration.chatEngineWebDefaultV1";
     if (getPref(marker, false)) return;
@@ -959,6 +972,7 @@
     setPref,
     clearPref,
     migrateLegacyPreferences,
+    migrateBabelDocPreferences,
     migrateChatEngineWebDefault,
     repairSharedChatModelPreference,
     normalizeProviderID,

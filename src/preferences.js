@@ -373,9 +373,9 @@ var LitMTransControllerPreferences = {
   },
 
   updateParserFields() {
-    const paddle = this.$("parse-provider").value === "paddle";
-    this.$("mineru-fields").hidden = paddle;
-    this.$("paddle-fields").hidden = !paddle;
+    const provider = this.$("parse-provider").value;
+    this.$("mineru-fields").hidden = provider !== "mineru";
+    this.$("paddle-fields").hidden = provider !== "paddle";
   },
 
   payload() {

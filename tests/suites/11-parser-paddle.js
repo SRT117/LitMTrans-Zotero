@@ -289,6 +289,24 @@ module.exports = function createSuite(env) {
     assert.equal((await service.loadParsed("1-TEST")).meta.parseRevisionID, result.meta.parseRevisionID);
     const firstRead = await service.loadParsed("1-TEST");
     assert.equal(firstRead.markdown, "New MinerU result");
+
+    const defaultProvider = U.getPref("parseProvider", "mineru");
+    let failLocal = true;
+    service.babeldoc = { async prepare(_file, stage) {
+      if (failLocal) throw Object.assign(new Error("No text layer. Use MinerU or PaddleOCR."), { code: "BABELDOC_UNSUPPORTED_DOCUMENT" });
+      await storage.writeText(context.PathUtils.join(stage, "full.cleaned.md"), "BabelDoc source");
+      await storage.writeJSON(context.PathUtils.join(stage, "layout.json"), { pdf_info: [] });
+      return { model: "babeldoc", assetMap: {}, imageMap: [] };
+    } };
+    const localOptions = { force: true, parseProvider: "babeldoc" };
+    await assert.rejects(service.parse(item, "/source.pdf", localOptions), /No text layer/);
+    assert.equal((await service.loadParsed("1-TEST")).markdown, "New MinerU result");
+    failLocal = false;
+    const local = await service.parse(item, "/source.pdf", localOptions);
+    assert.equal(local.markdown, "BabelDoc source");
+    assert.equal(local.meta.parseProvider, "babeldoc");
+    assert.equal(U.getPref("parseProvider", "mineru"), defaultProvider);
+    assert.equal((await storage.list(storage.path("1-TEST", "parser-history"))).length, histories.length + 1);
   }
 
   async function testHistoryCleanupKeepsActiveDataAndPDFRecords() {

@@ -118,7 +118,9 @@ function testExtendedLayoutAndStreamHyperlinks() {
   const streamTexts = [...document.querySelectorAll('p a')].map(a => a.textContent);
   assert.deepEqual(streamTexts, ['第1节', '图 1', '式 (1)', 'Chen (2018)', '1']);
 
-  assert(css.includes('--layout-link: color-mix(in srgb, var(--reader-ink) 25%, #3b82f6);'), '阅读主题下链接应保持清晰可读的蓝色对比度');
+  assert(css.includes('--reader-link: color-mix(in srgb, var(--reader-ink) 25%, #3b82f6);')
+    && css.includes('--layout-link: var(--reader-link);'),
+  '阅读主题下各阅读模式使用同一蓝色链接色');
   assert(css.includes('[data-themed-background-ink="1"] a { color: color-mix(in srgb, var(--layout-background-ink, var(--reader-ink)) 25%, #3b82f6) !important; }'), '融合背景适配下超链接不得被正文前景色覆盖');
   assert(css.includes('.markdown-body a.litmtrans-link'), '流式阅读区链接应应用显式链接颜色');
   assert(workbench.includes('if (event.target?.closest?.("a[href], a[data-layout-reference-target]")'), '布局交互捕获阶段不得拦截普通超链接点击');
@@ -413,7 +415,7 @@ function testWorkbenchChatRecoveryAndFormulaPreview() {
   assert(css.includes('.long-document-translation-body strong'), "the recommended chunked mode must be visually emphasized");
   assert(xhtml.includes('id="mineru-token-dialog"'), "missing MinerU credentials must have an in-workbench prompt");
   assert(xhtml.includes('data-external-url="https://mineru.net/apiManage/token"'), "the MinerU credential prompt must expose the token website link");
-  assert(workbench.includes('if (method === "parse" && !await ensureParserTokenForParse()) return null;'), "parse must request a missing MinerU token before starting the host operation");
+  assert(workbench.includes('ensureParserTokenForParse({ ignoreExistingParse: Boolean(payload.force), parseProvider: payload.parseProvider })'), "forced parsing must check readiness of the selected parser even with cached results");
   assert(workbench.includes('await hostCall(paddle ? "save-paddle-token" : "save-mineru-token", { token });'), "the credential prompt must persist the token before continuing parsing");
   assert(workbench.includes('hostCall("operation-state", {}, { timeout: 5000 })'));
   assert(workbench.includes('state.running.delete("chat")'), "terminal chat events must release a stale chat lock");
@@ -783,7 +785,8 @@ function testPDFExportUsesCompletePaneSources() {
   assert(pdfPages.includes("addPNGResolution") && pdfPages.includes('pngChunk("pHYs"'), "PDF page images must carry explicit 300 DPI PNG metadata");
   assert(pdfPages.includes("await Promise.all(images.map(path => this.storage.remove(path, false)))"), "failed page-image exports must clean up partial output");
   assert(!controller.includes("copiedSource"), "layout source export must not silently copy the original PDF");
-  assert(controller.includes('label: "导出排版原文为PDF"') && controller.includes('type: "export-reader-pdf"'), "embedded Zotero Reader must route parsed-layout export back to the workbench");
+  assert(controller.includes('"导出排版原文为PDF"') && controller.includes('"导出排版译文为PDF"')
+    && controller.includes('type: "export-reader-pdf"'), "both embedded readers must route PDF export back to the workbench");
 }
 
 function testDeepSeekWebSidebarIntegration() {
@@ -1823,7 +1826,7 @@ function testLayoutSyncScrollAlignmentAndCoalescing() {
   assert(Math.abs(scroll.scrollTop - 603) < 0.01);
   assert.equal(queryCount, 1, "连续滚动定位应复用缓存页坐标，避免热路径查询与回流");
 
-  assert(controller.includes("runtime.pdfSyncSuppression"), "PDF 预览跳转必须设置程序化滚动抑制，避免回声互锁");
+  assert(controller.includes("readerState.pdfSyncSuppression"), "两侧 PDF 预览跳转均须设置程序化滚动抑制");
   assert(!controller.includes("performance.now("), "controller.js 运行在 Zotero 特权上下文，不能依赖 DOM 全局 performance.now()");
   assert(workbench.includes("readerJumpInFlight") && workbench.includes("pendingReaderJump"), "排版模式跳转须合并在途 IPC，避免滚动队列积压");
 }

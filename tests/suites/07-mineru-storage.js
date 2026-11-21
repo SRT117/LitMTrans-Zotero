@@ -201,7 +201,8 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
     ["/profile/litmtrans/documents/1-ATTACH/deepseek-web/session.json", JSON.stringify({ documentID: "1-ATTACH", url: "https://chat.deepseek.com/123" })],
     ["/profile/litmtrans/documents/1-ATTACH/deepseek-web/pages-v3/Page_01.jpg", "image-bytes-1"],
     ["/profile/litmtrans/documents/1-ATTACH/deepseek-web/pages-v3/Page_02.jpg", "image-bytes-2"],
-    ["/profile/litmtrans/documents/1-ATTACH/document.json", JSON.stringify({ itemID: 40 })]
+    ["/profile/litmtrans/documents/1-ATTACH/document.json", JSON.stringify({ itemID: 40 })],
+    ["/custom/babeldoc-parser/package-manifest.json", JSON.stringify({ schema: "litmtrans-babeldoc-parser-v1" })]
   ]);
   const removedPaths = [];
   let recordedBytes = 0;
@@ -212,6 +213,8 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
     tempRoot: "/profile/litmtrans-tmp",
     formatBytes(bytes) { return `${bytes} B`; },
     documentDir(id) { return `/profile/litmtrans/documents/${id}`; },
+    defaultBabelDocParserDir() { return "/profile/litmtrans/babeldoc-parser"; },
+    babelDocParserDir() { return "/custom/babeldoc-parser"; },
     async exists(p) {
       return p === "/profile/litmtrans/documents"
         || p === "/profile/litmtrans-tmp"
@@ -247,6 +250,7 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
     },
     async dirStats(p) {
       if (p === "/profile/litmtrans-tmp") return { bytes: 0, files: 0, formatted: "0 B" };
+      if (p === "/custom/babeldoc-parser") return { bytes: 900, files: 2, formatted: "900 B" };
       if (p.endsWith("deepseek-web")) {
         const sessionBytes = files.get("/profile/litmtrans/documents/1-ATTACH/deepseek-web/session.json").length;
         return { bytes: 26 + sessionBytes, files: 3, formatted: `${26 + sessionBytes} B` };
@@ -283,8 +287,9 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
   const chatCat = doc.categories.find(c => c.key === "chat");
   assert(chatCat && chatCat.files >= 1, "session.json must be categorized into chat, not deepseekWeb");
   assert(!doc.categories.some(c => c.key === "model"), "document.json must not be categorized as a removable model cache");
+  assert.equal(summary.babelDocTotalBytes, 900, "the installed custom parser package must be included");
   assert.equal(
-    summary.documentsPrimaryBytes + summary.cajActiveBytes + summary.orphanedCoreBytes + summary.tempTotalBytes + summary.edgeLocalTotalBytes + (summary.runtimeTotalBytes || 0),
+    summary.documentsPrimaryBytes + summary.cajActiveBytes + summary.orphanedCoreBytes + summary.tempTotalBytes + summary.edgeLocalTotalBytes + summary.babelDocTotalBytes + (summary.runtimeTotalBytes || 0),
     summary.totalBytes,
     "storage chart partitions must add up to the displayed total without overlap"
   );

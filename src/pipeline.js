@@ -168,6 +168,14 @@
         this.buildLayoutState(context.documentID, parsed, layoutTranslations, emit),
         this.chat.loadSession(context.documentID, sessionsBefore[0]?.id || "")
       ]);
+      if (parsed.meta?.parseProvider === "babeldoc" && !layout.stale) {
+        layout.nativePDF = await this.loadNativeLayoutArtifact(context.documentID, layout.meta, layout.translations);
+        if (layout.meta?.complete && Object.keys(layout.translations || {}).length) {
+          const pending = await this.storage.readJSON(this.nativeRenderPath(context.documentID, layout.meta.targetLanguage), null);
+          layout.canRegenerateNativePDF = !layout.nativePDF || pending?.meta?.sourceFingerprint === layout.meta.sourceFingerprint;
+          layout.canUpdateNativePDF = Boolean(layout.nativePDF && layout.meta.nativeRenderVersion !== LitMTrans.BabelDocService.nativeRenderVersion);
+        }
+      }
       this.attachImageWidths(parsed, layout.model);
 
       const sessions = await this.chat.listSessions(context.documentID);
@@ -180,6 +188,8 @@
       // model.  Keep that reader capability separate from the parsed-layout
       // capability so a new attachment does not lose the layout reading mode.
       const canUseLayoutReader = U.extension(context.filePath) === ".pdf";
+      const parseProvider = String(parsed.meta?.parseProvider || "").trim().toLowerCase();
+      const isBabelDoc = parseProvider === "babeldoc";
       return {
         parsed,
         translation: stream,
@@ -193,7 +203,13 @@
           hasLayout: hasLayoutModel,
           canUseLayoutReader,
           hasTranslation: Boolean(stream.markdown),
-          hasLayoutTranslation
+          hasLayoutTranslation,
+          parseProvider,
+          supportsStreamReader: !isBabelDoc,
+          supportsTableHTML: !isBabelDoc,
+          supportsTableTranslation: true,
+          supportsImageTranslation: true,
+          supportsFormulaTeX: !isBabelDoc
         }
       };
     }
@@ -221,10 +237,11 @@
           }
         }
 
+        const parseProvider = payload.parseProvider || settings.parseProvider || "mineru";
         const result = await this.parser.parse(context.attachment, context.filePath, {
           force: Boolean(payload.force),
-          parseProvider: payload.parseProvider || settings.parseProvider || "mineru",
-          parseModel: payload.parseModel || settings.paddleModel,
+          parseProvider,
+          parseModel: payload.parseModel || (parseProvider === "paddle" ? settings.paddleModel : undefined),
           modelVersion: String(payload.modelVersion || settings.mineruModel || "vlm"),
           isOCR: payload.isOCR === undefined ? Boolean(settings.mineruOCR) : Boolean(payload.isOCR),
           enableTable: payload.enableTable === undefined ? Boolean(settings.mineruTable) : Boolean(payload.enableTable),
@@ -264,6 +281,9 @@
       if (!String(parsed.markdown || "").trim()) {
         throw new Error("当前文档尚未完成解析");
       }
+      if (String(parsed.meta?.parseProvider || "").trim().toLowerCase() === "babeldoc") {
+        throw new Error("当前文献由 BabelDoc 本地解析，不支持流式翻译，请使用排版阅读翻译");
+      }
       const probeMsg = `[探针2.5-流水线] translateStream: engine=${payload.engine}, aiMode=${payload.aiMode}, hasRuntime=${Boolean(payload.runtime)}`;
       emit?.({ type: "log", message: probeMsg });
       try { Zotero.debug?.(`[LitMTrans-Probe] ${probeMsg}`); } catch (_) {}
@@ -289,8 +309,18 @@
       loggedEmit?.({ type: "log", message: probeMsg });
       try { Zotero.debug?.(`[LitMTrans-Probe] ${probeMsg}`); } catch (_) {}
       return this.runTranslationWithPersistentLog(context.documentID, "layout", emit, async () => {
+        const native = parsed.meta?.parseProvider === "babeldoc" && this.parser.babeldoc;
         const isWeb = payload.engine === "deepseek_web" || payload.aiMode === "web" || settings.provider === "deepseek_web";
         const webMachine = !isWeb && U.isWebMachineProvider(settings.provider);
+        const translateImages = payload.translateImages ?? settings.translateImages;
+        const translateTables = payload.translateTables ?? settings.translateTables;
+        let previousPDF = "";
+        if (native) {
+          const { meta, translations } = await this.layout.loadTranslations(context.documentID, payload.targetLanguage);
+          if (meta?.sourceFingerprint === (await this.layout.ensureRevision(context.documentID)).sourceFingerprint) {
+            previousPDF = (await this.loadNativeLayoutArtifact(context.documentID, meta, translations))?.revision || "";
+          }
+        }
         const reference = (webMachine || isWeb)
           ? { corpus: "", identity: "" }
           : await this.translation.buildReferenceCorpus(context.documentID, settings, loggedEmit, signal);
@@ -302,12 +332,12 @@
           const label = settings.provider === "edge_local" ? "Edge本地翻译" : "联网翻译";
           loggedEmit?.({ type: "log", message: `${label}不使用自定义翻译要求，已忽略本次设置。` });
         }
-        return this.layout.translate(context.documentID, {
+        const result = await this.layout.translate(context.documentID, {
           force: Boolean(payload.force),
           targetLanguage: payload.targetLanguage ?? settings.targetLanguage,
           mode: String(payload.mode || settings.translationMode || "full_context"),
-          translateTables: payload.translateTables ?? settings.translateTables,
-          translateImages: payload.translateImages ?? settings.translateImages,
+          translateTables,
+          translateImages,
           // Character-mix retry is an opt-in compatibility mode.
           enableUntranslatedCheck: Boolean(payload.enableUntranslatedCheck),
           referenceContext: reference.corpus,
@@ -322,7 +352,88 @@
           apiKey: payload.apiKey,
           runtime: payload.runtime
         }, loggedEmit, signal);
+        return native ? this.publishNativeLayout(context, result, native, loggedEmit, signal, { translateImages, translateTables, previousPDF }) : result;
       });
+    }
+
+    nativeRenderPath(documentID, targetLanguage) {
+      return this.layout.paths(documentID, targetLanguage || this.getSettings().targetLanguage).meta + ".native-render.json";
+    }
+
+    async loadNativeLayoutArtifact(documentID, meta, translations) {
+      const native = this.parser.babeldoc;
+      if (!native || !meta?.complete) return null;
+      const ready = await native.loadNativePDF(documentID, meta, translations);
+      if (ready) return ready;
+      const pending = await this.storage.readJSON(this.nativeRenderPath(documentID, meta.targetLanguage), null);
+      if (pending?.previousPDF && pending.meta.sourceFingerprint === meta.sourceFingerprint) {
+        return native.loadNativeArtifact(documentID, pending.previousPDF);
+      }
+      return null;
+    }
+
+    async publishNativeLayout(context, result, native, emit, signal, { translateImages, translateTables, supplement = false, previousPDF = "" } = {}) {
+      const media = translateImages ? result.model?.pages?.flatMap((page, index) => page.blocks
+        .filter(block => block.imageURL && block.translatedImageLabels?.length)
+        .map(block => ({ id: block.id, page: index, bbox: block.bbox, labels: block.translatedImageLabels }))) || [] : [];
+      const meta = { ...result.meta, targetLanguage: result.meta.targetLanguage || this.getSettings().targetLanguage, nativeTables: translateTables !== false,
+        nativeImages: Boolean(translateImages), nativeMedia: media.length ? U.hashString(JSON.stringify(media)) : "table-cells-v1",
+        nativeRenderVersion: LitMTrans.BabelDocService.nativeRenderVersion };
+      const pendingPath = this.nativeRenderPath(context.documentID, meta.targetLanguage);
+      await this.storage.writeTextAtomically(pendingPath, JSON.stringify({
+        meta, translations: result.translations, formulaReplacements: result.formulaReplacements || {}, supplement, previousPDF
+      }));
+      await native.renderNativePDF(context, meta, result.translations, emit, signal, media);
+      const nativePDF = await native.loadNativePDF(context.documentID, meta, result.translations);
+      if (nativePDF) {
+        const paths = this.layout.paths(context.documentID, meta.targetLanguage || this.getSettings().targetLanguage);
+        if (supplement) await this.layout.publishTranslationResult(paths, result.translations, result.formulaReplacements, meta, []);
+        else await this.storage.writeJSON(paths.meta, meta);
+        await this.storage.removeFile(pendingPath);
+      }
+      return { ...result, meta, nativePDF };
+    }
+
+    async regenerateNativePDF(context, targetLanguage, emit, signal) {
+      const parsed = await this.parser.loadParsed(context.documentID);
+      const native = this.parser.babeldoc;
+      if (parsed.meta?.parseProvider !== "babeldoc" || !native) throw new Error("当前文献未使用 BabelDoc 解析");
+      const current = await this.layout.loadTranslations(context.documentID, targetLanguage);
+      const revision = await this.layout.ensureRevision(context.documentID);
+      if (!current.meta?.complete || current.meta.sourceFingerprint !== revision.sourceFingerprint) {
+        throw new Error("当前解析版本没有可用于生成 PDF 的译文");
+      }
+      const pending = await this.storage.readJSON(this.nativeRenderPath(context.documentID, targetLanguage), null);
+      const result = pending?.meta?.sourceFingerprint === revision.sourceFingerprint ? pending : current;
+      const translateImages = result.meta.nativeImages ?? this.getSettings().translateImages;
+      if (translateImages) {
+        result.model = await this.layout.buildModel(context.documentID, result.translations, result.formulaReplacements, result.meta, signal, emit);
+      }
+      return this.publishNativeLayout(context, result, native, emit, signal, {
+        translateImages, translateTables: result.meta.nativeTables ?? this.getSettings().translateTables,
+        supplement: Boolean(result.supplement), previousPDF: result.previousPDF
+      });
+    }
+
+    async updateNativeMedia(context, options, emit, signal) {
+      const current = await this.layout.loadTranslations(context.documentID);
+      const native = this.parser.babeldoc;
+      const revision = await this.layout.ensureRevision(context.documentID);
+      if (!current.meta?.complete || current.meta.sourceFingerprint !== revision.sourceFingerprint) return null;
+      const translateTables = options.media === "tables" ? options.enabled : current.meta.nativeTables !== false;
+      const translateImages = options.media === "images" ? options.enabled : Boolean(current.meta.nativeImages);
+      if (options.enabled && options.media === "tables") {
+        current.translations = await this.layout.supplementNativeTableText(context.documentID, current, options, emit, signal);
+      }
+      if (options.enabled && options.media === "images") {
+        await this.layout.translateImagesOnly(context.documentID, { ...options, targetLanguage: current.meta.targetLanguage || this.getSettings().targetLanguage }, emit, signal);
+      }
+      if (translateImages) {
+        current.model = await this.layout.buildModel(context.documentID, current.translations, current.formulaReplacements, current.meta, signal, emit);
+      }
+      U.throwIfAborted(signal);
+      if ((await this.layout.ensureRevision(context.documentID)).sourceFingerprint !== revision.sourceFingerprint) return null;
+      return this.publishNativeLayout(context, current, native, emit, signal, { translateImages, translateTables, supplement: true });
     }
 
     async manualTranslationCommand(context, mode) {
@@ -365,8 +476,13 @@
       return "请将以下学术论文的 Markdown 完整翻译为 " + settings.targetLanguage + "。保留标题、表格、链接、图片占位符、HTML 锚点、引用和所有公式的 TeX 与分隔符；可修复明显的 OCR、换行和 Markdown 排版错误，但不得增删或臆造内容。\n" + C.SYMBOL_DEFINITION_LINE_BREAK_RULE.zh + "\n\n请只输出一个 `text` 代码块，代码块内只放完整译文 Markdown；不要解释，不要在代码块外输出任何内容。全文翻译完成后，必须在代码块内另起最后一行，原样输出结束标记 `" + marker + "`。结束标记不属于译文，不能翻译、改写或添加前后缀。如果无法在一次回答中完成，请不要输出结束标记；用户会让你继续翻译。\n\n===== BEGIN SOURCE MARKDOWN TO TRANSLATE =====\n" + markdown + "\n===== END SOURCE MARKDOWN TO TRANSLATE =====";
     }
 
-    async importManualTranslation(context, mode, responses, emit = null) {
-      if (mode === "layout") return this.layout.importManualTranslation(context.documentID, responses, this.layoutPublicationEmitter(context.documentID, emit));
+    async importManualTranslation(context, mode, responses, emit = null, signal = null) {
+      if (mode === "layout") {
+        const result = await this.layout.importManualTranslation(context.documentID, responses, this.layoutPublicationEmitter(context.documentID, emit));
+        const parsed = await this.parser.loadParsed(context.documentID);
+        const native = parsed.meta?.parseProvider === "babeldoc" && this.parser.babeldoc;
+        return native ? this.publishNativeLayout(context, result, native, emit, signal, this.getSettings()) : result;
+      }
       const parsed = await this.parser.loadParsed(context.documentID);
       if (!String(parsed.markdown || "").trim()) throw new Error("当前文档尚未完成解析");
       return this.translation.importManualTranslation(context.documentID, parsed.markdown, responses, emit);

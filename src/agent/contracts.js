@@ -108,11 +108,18 @@
       settings.translationMode = String(raw.translationMode || "");
       settings.chatEngine = String(raw.chatEngine || "");
       settings.parseProvider = String(raw.parseProvider || "mineru");
-      settings.parseModel = settings.parseProvider === "paddle" ? String(raw.paddleModel || "PaddleOCR-VL-1.6") : String(raw.mineruModel || "vlm");
+      settings.parseModel = settings.parseProvider === "paddle"
+        ? String(raw.paddleModel || "PaddleOCR-VL-1.6")
+        : (settings.parseProvider === "babeldoc"
+          ? String(raw.babelDocModel || "babeldoc-0.6.2-doclayout-yolo")
+          : String(raw.mineruModel || "vlm"));
       settings.paddleConfigured = Boolean(raw.paddleToken || raw.hasPaddleToken || controller?.secrets?.getPaddleToken?.());
-      settings.parserConfigured = settings.parseProvider === "paddle" ? settings.paddleConfigured : Boolean(raw.mineruToken || raw.hasMinerUToken || controller?.secrets?.getMinerUToken?.());
-      settings.mineruModel = String(raw.mineruModel || "");
+      settings.babelDocConfigured = Boolean(raw.babelDocStatus?.platformSupported ?? raw.babelDocReady);
       settings.mineruConfigured = Boolean(raw.mineruToken || raw.hasMinerUToken || controller?.secrets?.getMinerUToken?.());
+      settings.parserConfigured = settings.parseProvider === "paddle"
+        ? settings.paddleConfigured
+        : (settings.parseProvider === "babeldoc" ? settings.babelDocConfigured : settings.mineruConfigured);
+      settings.mineruModel = String(raw.mineruModel || "");
     }
     catch (_) {}
     return { translation, chat, ...settings };

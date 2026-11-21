@@ -6,6 +6,7 @@ const { spawnSync } = require("child_process");
 
 const root = path.resolve(__dirname, "..");
 const runtimeFiles = [
+  "src/babeldoc-worker.py",
   "manifest.json", "src/bootstrap.js", "src/prefs.js", "src/controller.js", "src/pipeline.js",
   "src/workbench.xhtml", "src/workbench.js", "src/workbench.css", "src/sentence-highlight.js",
   "src/preferences.xhtml", "src/preferences.js", "src/preferences.css",
@@ -13,7 +14,7 @@ const runtimeFiles = [
   "src/ported-core.js", "src/utils.js", "src/storage.js", "src/secrets.js", "src/http.js",
   "src/markdown.js", "src/mindmap.js", "src/flowchart.js", "src/mineru.js", "src/layout-images.js",
   "src/local-ocr.xhtml", "src/local-ocr-page.mjs", "assets/vendor/local-ocr/local-ocr.js",
-  "src/parser-model.js", "src/paddle-adapter.js", "src/paddle.js", "src/paddle-lines.js", "src/parser.js", "src/llm.js", "src/edge-local-translation.js", "src/web-machine-translation.js", "src/translation.js", "src/layout-tables.js", "src/layout.js",
+  "src/parser-model.js", "src/paddle-adapter.js", "src/paddle.js", "src/paddle-lines.js", "src/babeldoc.js", "src/parser.js", "src/llm.js", "src/edge-local-translation.js", "src/web-machine-translation.js", "src/translation.js", "src/layout-tables.js", "src/layout.js",
   "src/chat.js", "src/icon-reader.js",
   "src/agent/contracts.js", "src/agent/capability-policy.js", "src/agent/task-manager.js",
   "src/agent/background-ai.js", "src/agent/external-approval.js",

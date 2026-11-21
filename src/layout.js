@@ -37,6 +37,15 @@
     return Boolean(U.getPref("layoutSingleColumnBodyPromotion", true));
   }
 
+  async function effectiveDocumentMediaSettings(storage, documentID, settings = {}) {
+    const meta = await storage?.getDocumentMeta?.(documentID);
+    if (String(meta?.parseProvider || "").trim().toLowerCase() === "babeldoc") {
+      return { ...settings, parseProvider: "babeldoc" };
+    }
+    if (settings.parseProvider === "babeldoc") return { ...settings, parseProvider: meta?.parseProvider || "mineru" };
+    return settings;
+  }
+
   function layoutConcurrencyLimit(provider, baseURL = "") {
     const limit = LitMTrans.LLMInternals?.providerConcurrencyLimit?.(
       provider,
@@ -94,6 +103,26 @@
       }
     }
     return candidates;
+  }
+
+  function recoverBabelDOCTextRows(text) {
+    // Gemini可能在有效译文后回显损坏的提示字段。按块编号隔离每行，保留仍可解码的译文字段。
+    const source = String(text || "");
+    const rows = [];
+    const starts = [...source.matchAll(/(?:^|[,\[])\s*\{\s*"id"\s*:\s*"(p\d+-b\d+)"/g)];
+    for (let i = 0; i < starts.length; i++) {
+      const start = starts[i];
+      const row = source.slice(start.index + start[0].length, starts[i + 1]?.index);
+      const field = /^\s*,(?:\s*"(?:page|type)"\s*:\s*(?:\d+|"[\w-]+")\s*,)*\s*"(text|parts)"\s*:\s*("(?:[^"\\]|\\.)*"|\[\s*(?:"(?:[^"\\]|\\.)*"\s*(?:,\s*|(?=\])))*\])/s.exec(row);
+      if (!field) continue;
+      try {
+        const value = JSON.parse(field[2]);
+        if (field[1] === "text" ? typeof value === "string" : Array.isArray(value)) {
+          rows.push({ id: start[1], [field[1]]: value });
+        }
+      } catch (_) {}
+    }
+    return rows;
   }
 
   function normalizedMarkdownSearchText(text) {
@@ -627,6 +656,9 @@
     let output = M.normalizeTranslatedInlineHTML(String(translatedText || "").trim());
     if (P.normalizeMathComparisonEntities) output = P.normalizeMathComparisonEntities(output);
     if (P.neutralizeBrokenInlineTex) output = P.neutralizeBrokenInlineTex(output);
+    if (record.babeldoc && record.semanticRole === "paragraph") {
+      output = output.replace(/(?:^|(?<=[。！？]))([^。！？\n]{16,})[。！？]\s*\1([。！？]?)$/u, "$1$2");
+    }
     return restoreSymbolGlossaryRowBreaks(record, repairEquationReferenceTranslation(record?.text, output));
   }
 
@@ -1493,8 +1525,9 @@
             layoutVisualLineCount(block.lines)
           ),
         ...(block._layout_recovered_source_lines ? { sourceLinesRecovered: true } : {}),
-        debugLines: lineDebugData(block._layout_debug_lines || block._layout_original_lines || block.lines),
-        fontEstimate: estimateLayoutFontSize(kind, bbox, text) || (kind === "ref_text" ? 8.2 : 8.5),
+        debugLines: block.parser?.sourceLineBoxes || lineDebugData(block._layout_debug_lines || block._layout_original_lines || block.lines),
+        ...(block.parser?.sourceFontSize ? { sourceFontSize: block.parser.sourceFontSize } : {}),
+        fontEstimate: block.parser?.sourceFontSize || estimateLayoutFontSize(kind, bbox, text) || (kind === "ref_text" ? 8.2 : 8.5),
         side: streamSideForBBox(bbox, pageWidth),
         indent: estimateFirstLineIndent(bbox, ocrBoxes, kind === "text" && !fromList && !tocRows && !symbolGlossary
           && !isLayoutMetadataText(text) && !affiliationLikeText(text) && !authorBylineLikeText(text)),
@@ -1512,9 +1545,10 @@
         fromList
       });
     };
+    const absoluteRoles = new Set(["abstract", "table_text", "formula_label"]);
     for (const block of Array.isArray(page.preproc_blocks) ? page.preproc_blocks : []) {
       const type = String(block?.type || "").toLowerCase();
-      if ((type === "text" || type === "ref_text") && !(block.parser?.schema === "litmtrans-document-v1" && block.parser.semanticRole === "abstract")) add(block, type);
+      if ((type === "text" || type === "ref_text") && !(block.parser?.schema === "litmtrans-document-v1" && absoluteRoles.has(block.parser.semanticRole))) add(block, type);
       else if (type === "list") {
         let added = false;
         for (const child of Array.isArray(block.blocks) ? block.blocks : []) {
@@ -1852,13 +1886,13 @@
         lineCount: Math.max(1, Number(block._layout_original_line_count ?? block.parser?.estimatedLineCount ?? (block.lines || []).length) || 1),
         // Measure the translated absolute text while retaining source text for
         // the source-pane rendering.
-        fontSize: fixedLayoutFontSize(type)
+        fontSize: block.parser?.sourceFontSize || fixedLayoutFontSize(type)
           || estimateLayoutFontSize(type, bbox, String(record?.translatedText || text))
           || inferFontSize(block, bbox, String(record?.translatedText || text), block._layout_original_line_count || (block.lines || []).length),
         lineHeight: ["table_caption", "table_footnote", "chart_caption", "image_caption", "image_footnote"].includes(type)
           ? 1.2
           : (type === "text" ? 1.28 : 1.12),
-        debugLines: lineDebugData(block._layout_debug_lines || block.lines)
+        debugLines: block.parser?.sourceLineBoxes || lineDebugData(block._layout_debug_lines || block.lines)
       });
     };
     const visit = block => {
@@ -2044,7 +2078,7 @@
     items = inheritStableSingleColumnShortItems(items, flatPage.width, flatPage.height, singleColumnProfile);
     const absoluteRaw = (page.preproc_blocks || []).filter(block => {
       const type = String(block?.type || "").toLowerCase();
-      if (["text", "ref_text"].includes(type)) return block.parser?.schema === "litmtrans-document-v1" && block.parser.semanticRole === "abstract";
+      if (["text", "ref_text"].includes(type)) return block.parser?.schema === "litmtrans-document-v1" && ["abstract", "table_text", "formula_label"].includes(block.parser.semanticRole);
       if (type === "list" && block._litmtransFlowList) return false;
       return true;
     });
@@ -2117,6 +2151,11 @@
       catch (_) {}
       let pages = payload?.pdf_info;
       if (!Array.isArray(pages)) throw new Error("当前文献解析结果缺少页面布局，请重新解析");
+      for (const page of pages) {
+        for (const block of page.preproc_blocks || []) {
+          if (block.parser?.source?.provider === "pdf2zh") block.parser.source.provider = "babeldoc";
+        }
+      }
       if (pages.some(page => (page.preproc_blocks || []).some(block => block.type === "table"
         && (block.blocks || []).some(body => body.type === "table_body"
           && !(body.lines || []).some(line => (line.spans || []).some(span => span.html)))))) {
@@ -2245,7 +2284,7 @@
             imagePath,
             imageURL: imagePath ? resolveAsset(imagePath) : "",
             lineCount: Math.max(1, lines),
-            fontSize: parserMetadata ? (estimateLayoutFontSize(type, bbox, text) || inferFontSize(block, bbox, text, lines)) : inferFontSize(block, bbox, text, lines),
+            fontSize: parserMetadata?.sourceFontSize || (parserMetadata && estimateLayoutFontSize(type, bbox, text)) || inferFontSize(block, bbox, text, lines),
             depth,
             translatable,
             original: block
@@ -2272,6 +2311,11 @@
         this.storage.readJSON(this.storage.path(documentID, "image-ocr.v1.json"), null),
         this.storage.getDocumentMeta?.(documentID)
       ]);
+      if (documentMeta?.parseProvider === "babeldoc") {
+        return imageCache
+          ? LitMTrans.LayoutImages.attach(model, imageCache, documentMeta.parseRevisionID || "", null, ocrCache)
+          : model;
+      }
       let sourceLayout = null;
       if (documentMeta?.parseProvider === "paddle") {
         const rawLayout = await this.storage.readText(this.storage.path(documentID, "layout.json"), "");
@@ -2284,7 +2328,8 @@
     async buildBaseModel(documentID, translations = null, formulaReplacements = null, knownRevision = null, signal = null, emit = null) {
       let layout = null;
       let geometry = null;
-      if (this.lineService && (await this.storage.getDocumentMeta(documentID))?.parseProvider === "paddle") {
+      const parser = (await this.storage.getDocumentMeta?.(documentID))?.parseProvider;
+      if (this.lineService && parser === "paddle") {
         layout = await this.loadLayout(documentID);
         try { geometry = await this.lineService.ensure(documentID, layout, signal, emit); }
         catch (error) {
@@ -2337,6 +2382,7 @@
             knownAssetMapHash &&
             cached.assetMapHash === knownAssetMapHash &&
             cached.model?.pages?.length &&
+            (parser !== "babeldoc" || cached.nativeReferenceVersion === 1) &&
             (!asideIDs.size || cached.asidePolicyVersion === 1)
           ) {
             const needsSourceLines = !geometry && cached.model.pages.some(page =>
@@ -2405,7 +2451,9 @@
         const page = pages[index];
         page.page_idx = Number(page.page_idx ?? index);
         const flat = flatPages[index];
-        const ocr = collectModelOCRBoxes(modelPages[index] || [], flat.width, flat.height);
+        const nativeLines = (page.preproc_blocks || []).flatMap(block => block.parser?.sourceLineBoxes || []);
+        if (nativeLines.length) page._layoutLineBoxes = nativeLines;
+        const ocr = nativeLines.length ? nativeLines : collectModelOCRBoxes(modelPages[index] || [], flat.width, flat.height);
         const prepared = prepareFlowItems(page, flat.blocks, ocr);
         provisional.push({ profiles: bodyColumnProfiles(prepared.items, flat.width, flat.height) });
         if (index % 4 === 3) await U.sleep(0, signal);
@@ -2523,7 +2571,8 @@
           const bodyInherited = stream.debugRole === "body_inherited";
           const toc = stream.debugRole === "toc";
           const style = toc ? [8.2, 1.22] : (refsOnly ? referenceStyle : (body ? bodyStyle : [7.6, 1.28]));
-          stream.fontSize = style[0];
+          const sourceSizes = streamParagraphs(stream).flatMap(paragraph => paragraph.parts.map(part => part.sourceFontSize));
+          stream.fontSize = medianValue(sourceSizes, style[0]);
           stream.lineHeight = style[1];
           stream.paragraphGap = toc ? 0 : (refsOnly ? .10 : .16);
           stream.styleKind = toc ? "toc" : (refsOnly ? "ref_text" : (body ? "body_text" : "text"));
@@ -2560,6 +2609,11 @@
             formulaItems: block.formulaItems,
             imagePath: block.imagePath,
             imageURL: block.imageURL,
+            ...(block.original?.parser?.source?.provider === "babeldoc" && {
+              semanticRole: block.original.parser.semanticRole,
+              ...(block.original.parser.equationNumber && { equationNumber: block.original.parser.equationNumber }),
+              ...(block.original.parser.referenceBox && { referenceBox: block.original.parser.referenceBox })
+            }),
             lineCount: block.lineCount,
             fontSize: block.fontSize,
             translatable: block.translatable
@@ -2578,6 +2632,7 @@
         if (!recoveredSourceLines) await this.storage.writeJSON(geometry || preserveCompiledModel ? upgradedCompiledPath : compiledPath, {
           // 第 13 版在排版迭代前补回页眉页脚，旧缓存原样保留。
           version: 13,
+          ...(parser === "babeldoc" && { nativeReferenceVersion: 1 }),
           symbolGlossaryVersion: 1,
           tocRulesVersion: 1,
           bodyMergeVersion: 2,
@@ -2608,6 +2663,9 @@
               id: block.id,
               page: block.page,
               type: block.type,
+              ...(original.parser?.source?.provider === "babeldoc" ? {
+                babeldoc: true, semanticRole: original.parser.semanticRole || ""
+              } : {}),
               text: sanitizeModelText(tocRows
                 ? layoutLogicalLines(original.lines).join("\n").trim()
                 : (plainBlockText(original) || block.text)),
@@ -2621,7 +2679,7 @@
       return records;
     }
 
-    async extractRecords(documentID, preloadedLayout = null, preloadedAssetMap = null) {
+    async extractRecords(documentID, preloadedLayout = null, preloadedAssetMap = null, mediaSettings = {}) {
       let layout = preloadedLayout;
       let assetMap = preloadedAssetMap;
       if (!layout || assetMap === null) {
@@ -2632,7 +2690,25 @@
             : Promise.resolve(assetMap)
         ]);
       }
-      return this.extractRecordsFromLayout(layout, documentID, assetMap);
+      const records = this.extractRecordsFromLayout(layout, documentID, assetMap);
+      if (!layout.pages?.some(page => page.preproc_blocks?.some(block => block.parser?.source?.provider === "babeldoc"))) return records;
+      const adapter = LitMTrans.BabelDocAdapter;
+      const raw = await adapter.readRawResult(this.storage, documentID);
+      const source = new Map((raw?.pages || []).flatMap(page => page.blocks.map(block => [block.id, block])));
+      const bibliography = adapter.bibliographyBlockIDs(raw);
+      const cover = adapter.publisherCoverBlockIDs(raw);
+      return records.flatMap(record => {
+        const block = source.get(record.id);
+        if (block?.fragmentOf || bibliography.has(record.id) || cover.has(record.id)
+            || (mediaSettings.translateTables === false && record.semanticRole === "table_text")) return [];
+        const text = String(block?.requestText ?? block?.nativeText ?? record.text).replace(/\u00ad/g, "").trim();
+        if (!adapter.hasTranslationText(text)) return [];
+        const hints = Object.fromEntries(Object.entries(block?.placeholderHints || {}).filter(([token]) => text.includes(token)));
+        return [{ ...record, text, ...(block?.bbox && { sourceBBox: block.bbox }),
+          ...(block?.nativeText && /\[v\d+\]/.test(text) && { babeldocPlaceholders: true }),
+          ...(block?.tablePosition && { table_position: block.tablePosition }),
+          ...(Object.keys(hints).length && { placeholder_hints: hints }) }];
+      });
     }
 
     async extractFormulaContext(documentID) {
@@ -2804,10 +2880,11 @@
     }
 
     async manualTranslationInput(documentID, settings = this.llm.getSettings()) {
+      const mediaSettings = await effectiveDocumentMediaSettings(this.storage, documentID, settings);
       const layout = await this.loadLayout(documentID);
-      const bodyRecords = await this.extractRecords(documentID, layout);
-      const tablePlan = this.tableRequestPlan(layout, bodyRecords, settings, false, U.hashString(layout.rawText || ""));
-      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], settings);
+      const bodyRecords = await this.extractRecords(documentID, layout, null, mediaSettings);
+      const tablePlan = this.tableRequestPlan(layout, bodyRecords, mediaSettings, false, U.hashString(layout.rawText || ""));
+      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], mediaSettings);
       const mediaPlan = { ids: new Set([...tablePlan.ids, ...imagePlan.ids]) };
       const records = this.bindManualRequest(documentID, [...bodyRecords, ...tablePlan.records, ...imagePlan.records], settings.targetLanguage);
       return { layout, bodyRecords, tablePlan, imagePlan, mediaPlan, records };
@@ -2823,7 +2900,55 @@
     manualRecordPayload(record) {
       return ["table_cells", "image_labels"].includes(record.type)
         ? LitMTrans.LayoutTables.wireRecord(record)
-        : { id: record.id, page: record.page, type: record.type, text: this.sanitizeManualText(record.text) };
+        : { id: record.id, page: record.page, type: record.type, text: this.sanitizeManualText(record.text),
+          ...(record.placeholder_hints && { placeholder_hints: record.placeholder_hints }),
+          ...(record.table_position && { table_position: record.table_position }) };
+    }
+
+    compactBabelDOCRequest(records, deduplicate = true) {
+      const blocks = [], compact = new Map(), duplicates = new Map();
+      const key = record => record?.babeldoc && record.type === "text" && record.text.length <= 120 && record.table_position
+        && !record.symbolGlossary && !record.babeldocPlaceholders && !record.formulas?.length
+        ? JSON.stringify([record.page, record.table_position.slice(0, 2)]) : null;
+      if (deduplicate) {
+        const firstByPageAndText = new Map();
+        records = records.filter(record => {
+          if (!record.babeldoc || record.text.length > 120 || record.symbolGlossary
+              || record.babeldocPlaceholders || record.formulas?.length || !record.sourceBBox) return true;
+          const label = JSON.stringify([record.page, record.semanticRole, record.type, record.text]);
+          const copies = firstByPageAndText.get(label) || [];
+          const original = copies.find(copy => Math.min(
+            bboxContainedOverlapRatio(copy.sourceBBox, record.sourceBBox),
+            bboxContainedOverlapRatio(record.sourceBBox, copy.sourceBBox)
+          ) >= .9);
+          if (!original) {
+            copies.push(record);
+            firstByPageAndText.set(label, copies);
+            return true;
+          }
+          duplicates.set(record.id, original.id);
+          return false;
+        });
+      }
+      for (let i = 0; i < records.length;) {
+        const first = records[i];
+        const kind = key(first);
+        let end = i + 1;
+        while (kind && end < i + 12 && key(records[end]) === kind) end++;
+        if (end === i + 1) {
+          blocks.push(first.wireID ? LitMTrans.LayoutTables.wireRecord(first)
+            : { id: first.id, page: first.page, type: first.type, text: first.text,
+              ...(first.placeholder_hints && { placeholder_hints: first.placeholder_hints }),
+              ...(first.table_position && { table_position: first.table_position }) });
+        } else {
+          const group = records.slice(i, end);
+          compact.set(first.id, group);
+          blocks.push({ id: first.id, page: first.page, type: "text", parts: group.map(record => record.text),
+            ...(first.table_position && { table_positions: group.map(record => record.table_position) }) });
+        }
+        i = end;
+      }
+      return { blocks, compact, duplicates };
     }
 
     formatRequestBlocks(blocks, requestCode = "") {
@@ -2838,6 +2963,7 @@
 
     manualTableInstruction(records, requestCode = records.requestCode) {
       return (requestCode ? `每轮回答的代码块首行原样输出 {"request":"${requestCode}"}，只输出一次任务码。\n` : "")
+        + (records.some(record => record.babeldocPlaceholders) ? "可用placeholder_hints理解公式。返回时原样保留[v1]、[v2]等占位符。\n" : "")
         + (records.some(record => ["table_cells", "image_labels"].includes(record.type))
           ? 'T1、T2 是表格，I1、I2 是图片。每个 cells 内从 1 开始连续编号，按 [编号,译文] 返回，保留编号和 ⟦0⟧ 等标记：{"id":"I1","cells":[[1,"译文"]]}。\n' : "")
         + (records.some(record => record.type === "image_labels")
@@ -2980,6 +3106,12 @@
     parseTranslationResponse(text, group, options = {}) {
       const expected = LitMTrans.LayoutTables.recordMap(group);
       const translations = {};
+      const expandRows = rows => rows.flatMap(row => {
+        if (!Array.isArray(row?.parts)) return [row];
+        const records = options.compact?.get(row.id);
+        return records?.length === row.parts.length
+          ? records.map((record, index) => ({ id: record.id, text: row.parts[index] })) : [];
+      });
 
       let payload = null;
       try {
@@ -2987,6 +3119,7 @@
       } catch (extractError) {
         // 【截断/受损容灾兜底】：当常规全量 JSON 解析失败（如 API 输出截断、未闭合引号或尾部受损）时，
         // 借助独立 JSON 片段扫描机制抢救所有已经完整输出的 {"id": "...", "text": "..."}，避免整组判废重来。
+        const fallbackRows = [];
         for (const candidate of completeJSONObjectCandidates(text)) {
           let candidatePayload;
           try {
@@ -2997,24 +3130,27 @@
           const candidateRows = Array.isArray(candidatePayload?.translations)
             ? candidatePayload.translations
             : (candidatePayload && typeof candidatePayload === "object" ? [candidatePayload] : []);
-          for (const row of candidateRows) {
-            const id = String(row?.id || "");
-            const record = expected.get(id);
-            if (!record) continue;
-            if (["table_cells", "image_labels"].includes(record.type)) {
-              const cells = LitMTrans.LayoutTables.responseCells(record, row);
-              if (cells) translations[record.id] = cells;
-              continue;
-            }
-            const rawText = acceptedModelText(row?.text, options.sanitizeUnsafe, Boolean(options.allowSanitized));
-            if (rawText === null) continue;
-            const translated = restoreSymbolGlossaryRowBreaks(
-              record,
-              repairEquationReferenceTranslation(record?.text, M.normalizeTranslatedInlineHTML(rawText).trim())
-            );
-            if (!expected.has(id) || !translated) continue;
-            translations[id] = translated;
+          fallbackRows.push(...candidateRows);
+        }
+        if (group.some(record => record.babeldoc)) {
+          fallbackRows.unshift(...recoverBabelDOCTextRows(text).filter(row => expected.get(row.id)?.babeldoc));
+        }
+        for (const row of expandRows(fallbackRows)) {
+          const id = String(row?.id || "");
+          const record = expected.get(id);
+          if (!record) continue;
+          if (["table_cells", "image_labels"].includes(record.type)) {
+            const cells = LitMTrans.LayoutTables.responseCells(record, row);
+            if (cells) translations[record.id] = cells;
+            continue;
           }
+          const rawText = acceptedModelText(row?.text, options.sanitizeUnsafe, Boolean(options.allowSanitized));
+          if (rawText === null) continue;
+          const translated = restoreSymbolGlossaryRowBreaks(
+            record,
+            repairEquationReferenceTranslation(record.text, M.normalizeTranslatedInlineHTML(rawText).trim())
+          );
+          if (translated) translations[id] = translated;
         }
         // 如果成功挽救出部分有效译文，返回已完成内容，未完成部分将自然流向补译（classifyRetryRecords）
         if (Object.keys(translations).length > 0) {
@@ -3027,7 +3163,7 @@
       const rows = Array.isArray(payload?.translations) ? payload.translations
         : Array.isArray(payload) ? payload
         : payload?.id ? [payload] : [];
-      for (const row of rows) {
+      for (const row of expandRows(rows)) {
         const id = String(row?.id || "");
         const record = expected.get(id);
         if (["table_cells", "image_labels"].includes(record?.type)) {
@@ -3109,13 +3245,11 @@
     }
 
     async translateGroup(group, guide, referenceContext, documentID, identity, settings, index, count, emit, signal) {
-      const source = group.map(record => ["table_cells", "image_labels"].includes(record.type)
-        ? LitMTrans.LayoutTables.wireRecord(record)
-        : { id: record.id, page: record.page, type: record.type, text: record.text });
       const system = "You are a professional academic paper translator and layout-aware scientific copy editor. Translate with field-aware terminology, preserve scientific facts exactly, respect visual bounding box boundaries, and keep layout block IDs stable. You must output strict JSON only, without Markdown fences.";
       const retryDetails = settings.retryDetails && typeof settings.retryDetails.get === "function"
         ? settings.retryDetails
         : null;
+      const { blocks: source, compact, duplicates } = this.compactBabelDOCRequest(group, !retryDetails);
       const buildPrimaryUser = requestRecords => (
         `Translate the following academic-paper layout text blocks into ${settings.targetLanguage}.\n` +
         `${U.targetLanguageInstruction(settings.targetLanguage)}\n` +
@@ -3124,6 +3258,7 @@
         "Only the listed text-like blocks and captions are translation targets. Image bodies, table bodies, and standalone equation/media blocks must not be translated, described, or reconstructed.\n" +
         "Return ONLY valid JSON with this exact shape:\n" +
         '{"translations":[{"id":"...","text":"..."}]}\n' +
+        (compact.size ? 'Each input "text" string must return a "text" string. Only an input with a "parts" array may return {"id":"...","parts":["...","..."]}. Keep exactly the same id, number and order of parts. Translate each part as a separate table cell, using neighbouring cells for context.\n' : "") +
         "Rules:\n" +
         "1. Preserve every id exactly and return one translation for every input block.\n" +
         "2. Physical block boundary and sentence continuation:\n" +
@@ -3148,6 +3283,8 @@
         C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + " Encode these breaks as JSON \\n escapes within the existing text field.\n" +
         "10. Repair obvious OCR spacing or line-break defects silently; do not invent missing data.\n" +
         "11. Do not add notes, explanations, Markdown fences, or extra fields.\n" +
+        (group.some(record => record.babeldocPlaceholders) ? "Preserve every formula placeholder such as [v1] or [v2] exactly as supplied. Read placeholder_hints for context only. Never echo placeholder_hints, page, type, or table_position in the response.\n" : "") +
+        (group.some(record => record.table_position) ? "Table positions identify a table, row, and column. Use those coordinates only as context and translate each cell independently.\n" : "") +
         (settings.transportRecovery
           ? "\nTransport recovery notice: a previous candidate for one or more of these blocks contained forbidden JSON control characters, usually because TeX backslashes were not escaped. This is not a request for an explanation. Return a fresh complete JSON result only; encode every TeX backslash as two consecutive backslashes in the JSON text, and do not emit any control characters.\n"
           : "") +
@@ -3164,7 +3301,7 @@
         (group.some(record => record.type === "image_labels")
           ? 'For image_labels only, judge each cell individually: translate it only if it actually needs translation. For formulas, variables, units, chemical formulas, numbers, abbreviations that need no translation, or text already in the target language, return exactly "无需翻译" as the cell value, without its protected markers. Do not guess or expand symbols or abbreviations. For mixed natural language and symbols, translate only the words that need translation and preserve the symbols, units, and protected markers. Keep every cell index, including skipped cells. Never use this sentinel for table_cells or body text.\n'
           : "") +
-        "\nInput blocks JSON:\n" + this.formatRequestBlocks(requestRecords)
+        "\nInput blocks JSON:\n" + (compact.size ? JSON.stringify({ blocks: requestRecords }) : this.formatRequestBlocks(requestRecords))
       );
       const retryPayload = retryDetails
         ? group.map(record => {
@@ -3179,6 +3316,8 @@
             page: record.page,
             type: record.type,
             text: record.text,
+            ...(record.placeholder_hints && { placeholder_hints: record.placeholder_hints }),
+            ...(record.table_position && { table_position: record.table_position }),
             current_translation: currentTranslation,
             retry_reasons: reasons,
             retry_details: String(details.details || retryDetailsForRecord(
@@ -3206,7 +3345,8 @@
       ) + (retryFormatOnly ? "" : C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + "\n\n") + JSON.stringify({ blocks_to_correct: retryPayload }, null, 2) : "";
       const retryContext = retryDetails && Array.isArray(settings.retryContextGroup)
         ? settings.retryContextGroup.map(record => record.wireID ? LitMTrans.LayoutTables.wireRecord(record)
-          : { id: record.id, page: record.page, type: record.type, text: record.text })
+          : { id: record.id, page: record.page, type: record.type, text: record.text,
+            ...(record.placeholder_hints && { placeholder_hints: record.placeholder_hints }) })
         : null;
       const primaryMessages = retryDetails && retryContext?.length
         ? [{ role: "system", content: system }, { role: "user", content: buildPrimaryUser(retryContext) }, { role: "user", content: retryUser }]
@@ -3267,7 +3407,7 @@
         const isRetryPass = Boolean(retryDetails || settings.transportRecovery);
         if (streamed && typeof streamed === "string" && streamed.includes("{")) {
           try {
-            const partial = this.parseTranslationResponse(streamed, group, { sanitizeUnsafe: true, allowSanitized: isRetryPass });
+            const partial = this.parseTranslationResponse(streamed, group, { sanitizeUnsafe: true, allowSanitized: isRetryPass, compact });
             if (partial?.translations && Object.keys(partial.translations).length > 0) {
               result = { text: streamed, usage: latestUsage };
               salvaged = true;
@@ -3277,7 +3417,10 @@
         if (!result) throw completeError;
       }
       const isRetryPass = Boolean(retryDetails || settings.transportRecovery);
-      const parsed = this.parseTranslationResponse(result.text, group, { sanitizeUnsafe: true, allowSanitized: isRetryPass });
+      const parsed = this.parseTranslationResponse(result.text, group, { sanitizeUnsafe: true, allowSanitized: isRetryPass, compact });
+      for (const [id, firstID] of duplicates) {
+        if (parsed.translations[firstID]) parsed.translations[id] = parsed.translations[firstID];
+      }
       if (salvaged) parsed.salvaged = true;
       const retryClassified = settings.deferLayoutRetry
         ? []
@@ -3428,9 +3571,10 @@
         this.loadLayout(documentID),
         this.storage.readJSON(this.storage.path(documentID, "asset-map.json"), {})
       ]);
-      const bodyRecords = await this.extractRecords(documentID, layout, assetMap);
-      const tablePlan = this.tableRequestPlan(layout, bodyRecords, settings, true);
-      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], settings, true, signal, emit);
+      const mediaSettings = await effectiveDocumentMediaSettings(this.storage, documentID, settings);
+      const bodyRecords = await this.extractRecords(documentID, layout, assetMap, mediaSettings);
+      const tablePlan = this.tableRequestPlan(layout, bodyRecords, mediaSettings, true);
+      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], mediaSettings, true, signal, emit);
       const mediaPlan = { ids: new Set([...tablePlan.ids, ...imagePlan.ids]) };
       const records = [...bodyRecords, ...tablePlan.records, ...imagePlan.records];
       if (!records.length) throw new Error("当前文档没有可翻译的正文。");
@@ -3461,7 +3605,9 @@
       const tableCache = await this.storage.readJSON(paths.tables, null);
       const preserved = !settings.force && current.meta?.identity === identity ? { ...current.translations,
         ...LitMTrans.LayoutTables.cachedRecords(tablePlan, tableCache, sourceFingerprint), ...cachedImages } : {};
-      const incoming = await this.webMachine.translateRecords(records.filter(record => !preserved[record.id]), {
+      const pending = records.filter(record => !preserved[record.id]).map(record => record.babeldocPlaceholders
+        ? LitMTrans.BabelDocAdapter.machineTranslationInput(record) : record);
+      const incoming = await this.webMachine.translateRecords(pending, {
         provider,
         targetLanguage: settings.targetLanguage,
         sourceLanguage,
@@ -3496,10 +3642,9 @@
       const normalizedTranslations = {};
       for (const record of records) {
         if (mediaPlan.ids.has(record.id)) continue;
-        normalizedTranslations[record.id] = normalizeWebMachineRecord(
-          record,
-          translations[record.id] ?? record.text
-        );
+        const text = translations[record.id] ?? record.text;
+        normalizedTranslations[record.id] = normalizeWebMachineRecord(record, record.babeldocPlaceholders
+          ? LitMTrans.BabelDocAdapter.machineTranslationOutput(text) : text);
       }
       Object.assign(translations, normalizedTranslations);
       const formulaReplacements = {};
@@ -3610,7 +3755,8 @@
     }
 
     async tableTranslationInput(documentID, options = {}) {
-      const settings = { ...this.llm.getSettings(), ...options, translateTables: true };
+      const rawSettings = { ...this.llm.getSettings(), ...options, translateTables: true };
+      const settings = await effectiveDocumentMediaSettings(this.storage, documentID, rawSettings);
       const layout = await this.loadLayout(documentID);
       const fingerprint = U.hashString(layout.rawText || "");
       const machine = !options.manual && !this.llm.isWebEngineActive?.(settings) && U.isWebMachineProvider(settings.provider);
@@ -3620,23 +3766,27 @@
       const cached = cache?.targetLanguage === settings.targetLanguage
         ? LitMTrans.LayoutTables.cachedRecords(plan, cache, fingerprint) : {};
       const missing = plan.records.filter(record => !cached[record.id]);
-      const markdown = options.includeMarkdown === false ? "" : await this.storage.readText(this.storage.path(documentID, "full.cleaned.md"), "");
+      const markdown = options.includeMarkdown === false ? "" : await this.translationContext(documentID);
       return { settings, layout, fingerprint, plan, cached, missing, markdown };
     }
 
     async imageTranslationInput(documentID, options = {}, signal = null, emit = null) {
-      const settings = { ...this.llm.getSettings(), ...options, translateImages: true };
+      const rawSettings = { ...this.llm.getSettings(), ...options, translateImages: true };
+      const settings = await effectiveDocumentMediaSettings(this.storage, documentID, rawSettings);
       const layout = await this.loadLayout(documentID), fingerprint = U.hashString(layout.rawText || "");
       const machine = !options.manual && !this.llm.isWebEngineActive?.(settings) && U.isWebMachineProvider(settings.provider);
-      const ocr = options.recognize && this.imageService
+      const ocr = settings.translateImages === true && options.recognize && this.imageService
         ? await this.imageService.ensure(documentID, layout, signal, emit, { parseProvider: settings.parseProvider })
         : await this.storage.readJSON(this.storage.path(documentID, "image-ocr.v1.json"), null);
-      const plan = LitMTrans.LayoutImages.requestPlan(ocr, layout, machine);
+      const plan = settings.translateImages === true
+        ? LitMTrans.LayoutImages.requestPlan(ocr, layout, machine)
+        : { images: [], records: [], ids: new Set(), machine };
       this.bindManualRequest(documentID, plan.records, settings.targetLanguage);
       const cache = await this.storage.readJSON(this.paths(documentID, settings.targetLanguage).images, null);
       const cached = cache?.targetLanguage === settings.targetLanguage ? LitMTrans.LayoutImages.cachedRecords(plan, cache, fingerprint) : {};
       const missing = plan.records.filter(record => !cached[record.id]);
-      const total = LitMTrans.LayoutImages.extract(layout).length;
+      const figures = LitMTrans.LayoutImages.extract(layout);
+      const total = figures.length;
       const revision = (await this.storage.getDocumentMeta(documentID))?.parseRevisionID || "";
       const needsOCR = !ocr || ocr.version !== 1 || !Array.isArray(ocr.images) || ocr.sourceFingerprint !== fingerprint || (ocr.parseRevisionID || "") !== revision
         || (ocr.model === "local-ppocr-v6-tiny" && ocr.images.some(image => image.ocrFailed))
@@ -3644,7 +3794,7 @@
           && ocr.images.some(image => !image.lines?.length))
         || (ocr.model === "mineru-pipeline" && ["text-crops-v1", "shared-text-crops-v2"].includes(ocr.strategy)
           && ocr.images.some(image => !image.lines?.length));
-      const markdown = options.includeMarkdown === false ? "" : await this.storage.readText(this.storage.path(documentID, "full.cleaned.md"), "");
+      const markdown = options.includeMarkdown === false ? "" : await this.translationContext(documentID);
       return { settings, layout, fingerprint, plan, cached, missing, markdown, total, needsOCR };
     }
 
@@ -3681,23 +3831,8 @@
       if (options.responses) {
         received = this.normalizeManualTranslations(plan.records, options.responses);
         if (!Object.keys(received).length) throw new Error("未找到有效的表格译文，请检查回答内容");
-      } else if (plan.machine) {
-        received = await this.webMachine.translateRecords(missing, {
-          provider: settings.provider, targetLanguage: settings.targetLanguage,
-          sourceLanguage: settings.machineSourceLanguage || settings.sourceLanguage, signal,
-          log: message => emit?.({ type: "log", message })
-        });
       } else {
-        if (this.llm.isWebEngineActive?.(settings)) {
-          Object.assign(settings, { provider: "deepseek_web", model: "deepseek-web", engine: "deepseek_web", aiMode: "web" });
-        } else {
-          const config = await this.llm.ensureConfiguredModel(this.llm.resolveConfig({ ...settings, purpose: "translation", engine: "api", aiMode: "api" }), signal);
-          Object.assign(settings, config, { engine: "api", aiMode: "api" });
-        }
-        const result = await this.translateGroup(missing, "", "", documentID, fingerprint, {
-          ...settings, hasTableTargets: true, fullMarkdownContext: markdown, deferLayoutRetry: true
-        }, 0, 1, emit, signal);
-        received = result.translations;
+        received = await this.translateTableRecords(missing, settings, plan.machine, markdown, documentID, fingerprint, emit, signal);
       }
       U.throwIfAborted(signal);
       if (U.hashString(await this.storage.readText(this.storage.path(documentID, "layout.json"), "")) !== fingerprint) {
@@ -3709,6 +3844,42 @@
       const remaining = plan.records.filter(record => !completed[record.id]).length;
       if (remaining) emit?.({ type: "warning", message: "部分表格未获得有效译文，已保留原图，可再次勾选补翻。" });
       return { translatedTables: cache.tables.length, remaining, cached: false };
+    }
+
+    async translateTableRecords(records, settings, machine, markdown, documentID, fingerprint, emit, signal) {
+      if (machine) {
+        return this.webMachine.translateRecords(records, {
+          provider: settings.provider, targetLanguage: settings.targetLanguage,
+          sourceLanguage: settings.machineSourceLanguage || settings.sourceLanguage, signal,
+          log: message => emit?.({ type: "log", message })
+        });
+      }
+      if (this.llm.isWebEngineActive?.(settings)) {
+        Object.assign(settings, { provider: "deepseek_web", model: "deepseek-web", engine: "deepseek_web", aiMode: "web" });
+      } else {
+        const config = await this.llm.ensureConfiguredModel(this.llm.resolveConfig({ ...settings, purpose: "translation", engine: "api", aiMode: "api" }), signal);
+        Object.assign(settings, config, { engine: "api", aiMode: "api" });
+      }
+      return (await this.translateGroup(records, "", "", documentID, fingerprint, {
+        ...settings, hasTableTargets: true, fullMarkdownContext: markdown, deferLayoutRetry: true
+      }, 0, 1, emit, signal)).translations;
+    }
+
+    async supplementNativeTableText(documentID, current, options, emit, signal) {
+      const records = (await this.extractRecords(documentID)).filter(record => record.semanticRole === "table_text" && !current.translations[record.id]);
+      if (!records.length) return current.translations;
+      this.bindManualRequest(documentID, records, current.meta.targetLanguage);
+      const settings = { ...this.llm.getSettings(), ...options, targetLanguage: current.meta.targetLanguage || this.llm.getSettings().targetLanguage };
+      const machine = !this.llm.isWebEngineActive?.(settings) && U.isWebMachineProvider(settings.provider);
+      const markdown = await this.translationContext(documentID);
+      const translated = await this.translateTableRecords(records, settings, machine, markdown, documentID, current.meta.sourceFingerprint, emit, signal);
+      return { ...current.translations, ...translated };
+    }
+
+    async translationContext(documentID) {
+      const markdown = await this.storage.readText(this.storage.path(documentID, "full.cleaned.md"), "");
+      const meta = await this.storage.getDocumentMeta?.(documentID);
+      return meta?.parseProvider === "babeldoc" ? LitMTrans.BabelDocAdapter.withoutBibliographyContext(markdown) : markdown;
     }
 
     async translate(documentID, options = {}, emit = null, signal = null) {
@@ -3764,9 +3935,7 @@
       }
       let fullMarkdownContext = "";
       if (fastMode) {
-        fullMarkdownContext = stripMarkdownImages(await this.storage.readText(
-          this.storage.path(documentID, "full.cleaned.md"), ""
-        ));
+        fullMarkdownContext = stripMarkdownImages(await this.translationContext(documentID));
         if (!fullMarkdownContext) {
           fastMode = false;
           emit?.({ type: "warning", message: "当前文献缺少快速排版翻译所需的全文内容，本次将使用标准排版翻译。" });
@@ -3811,9 +3980,10 @@
         this.loadLayout(documentID),
         this.storage.readJSON(this.storage.path(documentID, "asset-map.json"), {})
       ]);
-      const bodyRecords = await this.extractRecords(documentID, layout, assetMap);
-      const tablePlan = this.tableRequestPlan(layout, bodyRecords, settings, false);
-      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], settings, false, signal, emit);
+      const mediaSettings = await effectiveDocumentMediaSettings(this.storage, documentID, settings);
+      const bodyRecords = await this.extractRecords(documentID, layout, assetMap, mediaSettings);
+      const tablePlan = this.tableRequestPlan(layout, bodyRecords, mediaSettings, false);
+      const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], mediaSettings, false, signal, emit);
       const mediaPlan = { ids: new Set([...tablePlan.ids, ...imagePlan.ids]) };
       const records = [...bodyRecords, ...tablePlan.records, ...imagePlan.records];
       if (!records.length) throw new Error("当前文档没有可翻译的正文。");
@@ -3912,7 +4082,7 @@
       );
       const remaining = records.filter(record => !translations[record.id] || retryIDs.has(record.id));
       if (!fastMode && remaining.length && remaining.every(record => mediaPlan.ids.has(record.id))) {
-        settings.fullMarkdownContext = stripMarkdownImages(await this.storage.readText(this.storage.path(documentID, "full.cleaned.md"), ""));
+        settings.fullMarkdownContext = stripMarkdownImages(await this.translationContext(documentID));
       }
       const groups = fastMode
         ? this.fastGroupRecords(remaining, fullMarkdownContext)

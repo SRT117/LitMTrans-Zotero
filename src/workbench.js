@@ -109,6 +109,9 @@
   let layoutLivePreviewRenderQueued = false;
   let renderedSourceMarkdown = null;
   let sourcePDFAvailable = false;
+  let translatedPDF = null;
+  let pendingNativePDFJump = null;
+  let nativePDFJumpInFlight = false;
   let sourcePDFLoading = false;
   let sourcePDFAttachmentID = null;
   let sourcePDFFailedAttachmentID = null;
@@ -194,9 +197,9 @@
       "sync-scroll-check", "sentence-highlight-check", "sentence-highlight-control", "translate-tables-check", "translate-tables-control",
       "translate-images-check", "translate-images-control",
       "reader-font-input", "key-points-button", "paper-mindmap-button", "paper-logic-flow-button", "prompt-library-button",
-      "copy-source-markdown-button", "supplement-ocr-button", "swap-panes-button", "debug-boxes-control", "debug-boxes-check", "reader-split", "source-pane", "translation-pane", "split-handle", "sidebar-split-handle",
+      "copy-source-markdown-button", "reparse-button", "supplement-ocr-button", "swap-panes-button", "debug-boxes-control", "debug-boxes-check", "reader-split", "source-pane", "translation-pane", "split-handle", "sidebar-split-handle",
       "source-scroll", "translation-scroll", "source-placeholder", "translation-placeholder", "retry-source-pdf-button", "source-pdf", "source-content", "source-layout", "translation-content",
-      "translation-layout", "empty-actions", "empty-parse-only-button", "empty-parse-button", "native-pdf-selection-toolbar", "native-pdf-ask-button",
+      "translation-layout", "translation-pdf", "retry-translation-pdf-button", "empty-actions", "empty-parse-only-button", "empty-parse-button", "native-pdf-selection-toolbar", "native-pdf-ask-button",
       "system-messages-button", "system-messages-badge", "system-messages-dialog", "task-messages-list", "system-messages-list", "close-system-messages",
       "announcements-list", "mark-all-announcements-read-button",
       "announcement-modal", "announcement-modal-title", "close-announcement-modal", "announcement-modal-date", "announcement-modal-level", "announcement-modal-message", "announcement-modal-dismiss-button", "announcement-modal-action-button",
@@ -482,6 +485,9 @@
     return String(message || "")
       .replace(/\r\n?/g, "\n")
       .replace(/[ \t]+/g, " ")
+      .replace(/([\p{Script=Han}：，、（【]) (?=[A-Za-z0-9])/gu, "$1")
+      .replace(/([A-Za-z0-9%％)]) (?=[\p{Script=Han}，。；：、！？）】])/gu, "$1")
+      .replace(/(\d) (?=[(（]\d+[%％][)）])/g, "$1")
       .replace(/ *\n */g, "\n")
       .trim();
   }
@@ -626,6 +632,15 @@
       previous.textNode.textContent = text;
       if (previous.messageNode) previous.messageNode.querySelector("time").textContent = previous.time;
       if (previous.messageTextNode) previous.messageTextNode.textContent = text;
+      state.logEntries.splice(state.logEntries.indexOf(previous), 1);
+      state.logEntries.push(previous);
+      log.appendChild(previous.node);
+      if (previous.messageNode?.parentElement) {
+        const list = previous.messageNode.parentElement;
+        const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 36;
+        list.appendChild(previous.messageNode);
+        if (follow) list.scrollTop = list.scrollHeight;
+      }
       if (nearBottom) log.scrollTop = log.scrollHeight;
       return;
     }
@@ -728,7 +743,7 @@
   }
 
   function setStatus(message, progress = null, kind = "neutral") {
-    const text = String(message || "就绪");
+    const text = normalizeUserMessage(message || "就绪");
     els["progress-label"].textContent = text;
     if (progress !== null && Number.isFinite(Number(progress))) {
       state.progress = Math.max(0, Math.min(100, Number(progress)));
@@ -778,6 +793,9 @@
     els["chat-document-button"].disabled = isChatRunning || isDocRunning;
     if (els["copy-source-markdown-button"]) {
       els["copy-source-markdown-button"].disabled = copySourceMarkdownBusy || state.running.has("parse");
+    }
+    if (els["reparse-button"]) {
+      els["reparse-button"].disabled = running;
     }
     if (els["supplement-ocr-button"]) {
       const detection = state.data?.layout?.model?.lineDetection;
@@ -896,7 +914,7 @@
     if (type === "update-progress") {
       const label = els["update-status-label"];
       if (label && label.classList.contains("busy") && event.message) {
-        label.textContent = event.message;
+        label.textContent = normalizeUserMessage(event.message);
       }
       return;
     }
@@ -1024,7 +1042,7 @@
     }
     if (type === "reader-user-scroll") {
       state.readerSyncUntil = 0;
-      state.layoutSyncLeader = "source";
+      state.layoutSyncLeader = event.pane === "translation" ? "translation" : "source";
       state.layoutSyncLeaderUntil = performance.now() + 900;
       els["translation-scroll"]._litmtransProgrammaticUntil = 0;
       return;
@@ -1034,6 +1052,25 @@
       const pageRatio = Math.max(-0.15, Math.min(1.15, Number(event.pageRatio || 0)));
       const anchorRatio = Math.max(0, Math.min(1, Number(event.anchorRatio ?? .35)));
       const now = performance.now();
+      if (state.data?.layout?.nativePDF && translatedPDF?.available) {
+        const pane = event.pane === "translation" ? "translation" : "source";
+        if (state.mode !== "layout") return;
+        if (state.readerView !== "both") {
+          if (state.readerView === pane) {
+            state.readerSyncPage = page;
+            state.readerSyncPageRatio = pageRatio;
+          }
+          return;
+        }
+        if (!state.syncScroll) return;
+        if (now < state.layoutSyncLeaderUntil && state.layoutSyncLeader && state.layoutSyncLeader !== pane) return;
+        state.readerSyncPage = page;
+        state.readerSyncPageRatio = pageRatio;
+        pendingNativePDFJump = { pane: pane === "source" ? "translation" : "source", page, pageRatio, anchorRatio, syncScroll: true };
+        flushNativePDFJump();
+        return;
+      }
+      if (event.pane === "translation") return;
       const translationDriving = state.layoutSyncLeader === "translation" && now < state.layoutSyncLeaderUntil;
       if (state.mode === "layout" && state.syncScroll && now >= state.readerSyncUntil && !translationDriving) {
         state.readerSyncPage = page;
@@ -1042,14 +1079,27 @@
       }
       return;
     }
+    if (type === "native-pdf-reference-hover") {
+      document.dispatchEvent(new CustomEvent("litmtrans-native-reference", { detail: event }));
+      return;
+    }
     if (type === "native-pdf-sentence-click") {
+      if (state.data?.parsed?.meta?.parseProvider === "babeldoc") {
+        if (event.reference) document.dispatchEvent(new CustomEvent("litmtrans-native-reference", { detail: event }));
+        if (openBabelDocMedia(event)) return;
+        if (sentenceHighlightEnabled && translatedPDF?.available) highlightNativePDFPair(event);
+        return;
+      }
       if (sentenceHighlightEnabled) highlightSentenceFromPDF(event.page, event.point);
       return;
     }
     if (type === "native-pdf-selection") {
       const text = String(event.text || "").replace(/\s+/g, " ").trim();
+      const pane = event.pane === "translation" ? "translation" : "source";
+      if (!text && state.nativePDFSelection?.pane !== pane) return;
       state.nativePDFSelection = text ? {
         text,
+        pane,
         page: Math.max(1, Math.trunc(Number(event.page || 1))),
         pageLabel: String(event.pageLabel || ""),
         x: Number(event.x || 0),
@@ -1089,6 +1139,14 @@
     }
     if (type === "layout-translation") {
       if (!state.data) return;
+      if (state.data.parsed?.meta?.parseProvider === "babeldoc") {
+        if (event.complete) {
+          state.layoutLiveTranslationGroups.clear();
+          flushLayoutLivePreview();
+          renderMode();
+        }
+        return;
+      }
       resetLayoutFontForTranslation(event);
       state.data.layout = state.data.layout || {};
       state.data.layout.translations = event.translations || {};
@@ -1189,7 +1247,12 @@
     document.body.classList.toggle("layout-debug", isLayoutDebug);
     if (els["debug-boxes-check"]) els["debug-boxes-check"].checked = isLayoutDebug;
     const canUseLayoutReader = Boolean(data?.capabilities?.canUseLayoutReader);
-    if (!state.modeInitialized) {
+    const supportsStreamReader = data?.capabilities?.supportsStreamReader !== false;
+    if (!supportsStreamReader && canUseLayoutReader) {
+      state.mode = "layout";
+      state.modeInitialized = true;
+    }
+    else if (!state.modeInitialized) {
       // Reading mode belongs to this paper, not to the global preferences.
       // Documents without a saved choice deliberately enter layout mode first.
       state.mode = data?.item?.readerMode === "stream" ? "stream" : "layout";
@@ -1363,12 +1426,30 @@
 
   function updateCapabilities() {
     const caps = state.data?.capabilities || {};
+    const supportsStream = caps.supportsStreamReader !== false;
     els["translate-button"].disabled = !caps.canTranslate || state.running.size > 0;
     els["manual-translate-button"].disabled = !caps.canTranslate || state.running.size > 0;
     els["layout-mode-button"].disabled = !caps.canUseLayoutReader;
     els["layout-mode-button"].title = caps.canUseLayoutReader
       ? "按原始PDF页面布局阅读；排版译文会在翻译后显示"
       : "排版阅读仅支持PDF附件";
+    if (els["stream-mode-button"]) {
+      els["stream-mode-button"].disabled = !supportsStream;
+      els["stream-mode-button"].title = supportsStream
+        ? "按流式Markdown阅读"
+        : "当前文献由 BabelDoc 本地解析，仅支持排版阅读";
+    }
+    if (els["copy-source-markdown-button"]) {
+      els["copy-source-markdown-button"].hidden = !supportsStream;
+    }
+    if (els["reparse-button"]) {
+      const parserName = { mineru: "MinerU", paddle: "PaddleOCR", babeldoc: "BabelDoc" }[caps.parseProvider];
+      els["reparse-button"].hidden = !caps.canParse;
+      els["reparse-button"].textContent = parserName ? `解析服务 · ${parserName}` : "解析服务";
+      const scannedPages = caps.parseProvider === "babeldoc" ? state.data?.parsed?.meta?.scannedPages?.length : 0;
+      els["reparse-button"].title = scannedPages ? `${scannedPages} 页扫描内容未完整提取，可切换解析服务` : "选择本文献的解析服务";
+      els["reparse-button"].disabled = state.running.size > 0;
+    }
   }
 
   function renderStreamPanes() {
@@ -5419,6 +5500,10 @@
     const partial = meta?.complete === false && Object.keys(state.data?.layout?.translations || {}).length > 0;
     if (partial) return;
     const model = state.data?.layout?.model;
+    if (state.data?.layout?.nativePDF) {
+      renderMode();
+      return;
+    }
     renderLayoutPane(els["translation-layout"], els["translation-scroll"], model, true);
     if (!model?.pages?.length) {
       renderMode();
@@ -5427,6 +5512,78 @@
     // 首次译文发布时重新读取原文主题，避免沿用初始化时的纸张颜色。
     void syncReaderTheme();
     renderMode();
+  }
+
+  function flushNativePDFJump() {
+    if (nativePDFJumpInFlight || !pendingNativePDFJump) return;
+    const target = pendingNativePDFJump;
+    pendingNativePDFJump = null;
+    if (state.mode !== "layout" || state.readerView !== "both" || !translatedPDF?.available) return;
+    if (state.layoutSyncLeader === target.pane && performance.now() < state.layoutSyncLeaderUntil) return;
+    nativePDFJumpInFlight = true;
+    void hostCall("reader-preview-jump", target).catch(() => {}).finally(() => {
+      nativePDFJumpInFlight = false;
+      flushNativePDFJump();
+    });
+  }
+
+  function updateTranslatedPDFPane(visible) {
+    const native = state.data?.layout?.nativePDF;
+    const frame = els["translation-pdf"];
+    const placeholder = els["translation-placeholder"];
+    if (!native && translatedPDF) {
+      translatedPDF = null;
+      void hostCall("close-translated-pdf-preview").catch(() => {});
+      placeholder.querySelector("h2").textContent = "尚无译文";
+      placeholder.querySelector("p").textContent = "点击“翻译”即可翻译当前阅读模式。";
+    }
+    if (native && visible && translatedPDF?.url !== native.url) {
+      const previous = translatedPDF;
+      const request = { url: native.url, loading: true };
+      translatedPDF = request;
+      request.promise = Promise.resolve(previous?.promise).then(async () => {
+        if (translatedPDF !== request) return;
+        const result = await hostCall("initialize-pdf-preview", { pane: "translation", nativeRevision: native.revision,
+          targetLanguage: state.data?.layout?.meta?.targetLanguage });
+        request.available = Boolean(result?.available);
+        request.attachmentID = Number(result?.translationAttachmentID || 0);
+        if (request.available && state.readerSyncPage) {
+          void hostCall("reader-preview-jump", { pane: "translation", page: state.readerSyncPage,
+            pageRatio: state.readerSyncPageRatio, anchorRatio: .35, syncScroll: true }).catch(() => {});
+        }
+      }).catch(error => {
+        request.available = false;
+        request.error = String(error?.message || "");
+      }).finally(() => {
+        request.loading = false;
+        if (translatedPDF === request) {
+          renderReaderView();
+          if (request.available) void hostCall("fit-pdf-preview", { pane: "translation" }).catch(() => {});
+        }
+      });
+    }
+    const showPDF = Boolean(native && visible && (translatedPDF?.available || translatedPDF?.loading));
+    frame.hidden = !showPDF;
+    if (native && visible) {
+      placeholder.hidden = showPDF || hasLayoutLivePreview();
+      placeholder.querySelector("h2").textContent = translatedPDF?.loading ? "正在加载译文PDF" : "译文PDF加载失败";
+      placeholder.querySelector("p").textContent = translatedPDF?.error || "";
+    } else if (visible && state.data?.layout?.canRegenerateNativePDF) {
+      placeholder.hidden = false;
+      placeholder.querySelector("h2").textContent = "译文PDF尚未生成";
+      placeholder.querySelector("p").textContent = "译文已保存，可重试生成PDF。";
+    } else {
+      placeholder.hidden = state.mode === "layout" || Boolean(state.data?.translation?.markdown);
+    }
+    els["retry-translation-pdf-button"].hidden = !native || !visible || translatedPDF?.loading || translatedPDF?.available;
+    const regenerate = document.getElementById("regenerate-native-pdf-button");
+    if (regenerate) {
+      const update = state.data?.layout?.canUpdateNativePDF && !state.data?.layout?.canRegenerateNativePDF;
+      regenerate.hidden = !state.data?.layout?.canRegenerateNativePDF && !update;
+      regenerate.textContent = update ? "更新译文PDF" : "重试生成译文PDF";
+      regenerate.disabled = state.running.size > 0;
+    }
+    renderNativePDFSelectionToolbar();
   }
 
   function layoutPageAtViewportAnchor(scroll, anchorRatio = .5) {
@@ -5547,7 +5704,7 @@
       `${readerFont || Number(state.settings?.readerFontPt) || 12}pt`
     );
     const restoreLayout = layout;
-    const hasLayout = Boolean(state.data?.layout?.model?.pages?.length);
+    const hasLayout = Boolean(state.data?.layout?.model?.pages?.length || state.data?.layout?.nativePDF?.pageCount);
     const hasParsedSource = Boolean(state.data?.parsed?.markdown);
     if (layout) ensureSourcePDF();
     const showPDF = layout && sourcePDFAvailable;
@@ -5557,7 +5714,7 @@
     els["layout-mode-button"].classList.toggle("active", layout);
     // In layout mode this control changes body text only; titles, captions,
     // references, formulas and media retain their fitted styles.
-    els["reader-font-input"].closest("label").hidden = false;
+    els["reader-font-input"].closest("label").hidden = Boolean(layout && state.data?.layout?.nativePDF);
     // Boundary diagnostics remain available through the developer shortcut,
     // but must never be exposed in the release reader toolbar.
     if (els["debug-boxes-control"]) els["debug-boxes-control"].hidden = true;
@@ -5565,9 +5722,9 @@
     els["translation-content"].hidden = showLayoutLivePreview
       ? false
       : (layout || !state.data?.translation?.markdown);
-    els["translation-layout"].hidden = !(layout && hasLayout) || showLayoutLivePreview;
+    els["translation-layout"].hidden = !(layout && hasLayout) || showLayoutLivePreview || Boolean(state.data?.layout?.nativePDF);
     updateSentenceHighlightControl();
-    if (layout && hasLayout && !showLayoutLivePreview && els["translation-layout"].classList.contains("layout-fit-pending")) {
+    if (!els["translation-layout"].hidden && els["translation-layout"].classList.contains("layout-fit-pending")) {
       // A translation published while this pane was hidden deliberately kept
       // its pending mask. Becoming visible resumes the real document-wide
       // solve; never expose the model's provisional ~6pt body base.
@@ -5627,7 +5784,6 @@
       }
     }
     renderReaderView();
-    els["translation-placeholder"].hidden = layout || Boolean(state.data?.translation?.markdown);
   }
 
   function renderReaderView() {
@@ -5640,10 +5796,18 @@
     els["source-only-button"].classList.toggle("active", view === "source");
     els["translation-only-button"].classList.toggle("active", view === "translation");
     const singlePane = view !== "both";
+    const caps = state.data?.capabilities || {};
     const layoutLocked = state.mode === "layout";
-    els["translate-tables-control"].hidden = !layoutLocked;
-    els["translate-images-control"].hidden = !layoutLocked;
-    els["translate-images-control"].parentElement.hidden = !layoutLocked;
+    updateTranslatedPDFPane(layoutLocked && view !== "source");
+    const showTablesControl = layoutLocked && (caps.supportsTableHTML !== false || caps.supportsTableTranslation === true);
+    const showImagesControl = layoutLocked && caps.supportsImageTranslation !== false;
+    els["translate-tables-control"].hidden = !showTablesControl;
+    els["translate-images-control"].hidden = !showImagesControl;
+    if (state.data?.layout?.nativePDF) {
+      els["translate-tables-check"].checked = state.data.layout.meta?.nativeTables !== false;
+      els["translate-images-check"].checked = Boolean(state.data.layout.meta?.nativeImages);
+    }
+    els["translate-images-control"].parentElement.hidden = !(showTablesControl || showImagesControl);
     els["sync-scroll-check"].checked = layoutLocked ? true : state.syncScroll;
     els["sync-scroll-check"].disabled = singlePane || layoutLocked;
     updateSentenceHighlightControl();
@@ -5786,8 +5950,9 @@
     return fallback;
   }
 
-  async function imageDescriptorDataURL(image) {
-    const rawDataURL = String(image?.dataURL || "");
+  async function imageDescriptorDataURL(image, preferDisplay = false) {
+    const display = preferDisplay ? image?.displayURL : "";
+    const rawDataURL = String(display || image?.dataURL || "");
     if (/^data:image\//i.test(rawDataURL)) return rawDataURL;
     if (/^data:(?:application\/octet-stream|;)/i.test(rawDataURL)) {
       try {
@@ -5796,7 +5961,7 @@
       }
       catch (_) {}
     }
-    const url = String(image?.url || "");
+    const url = String(display || image?.url || "");
     if (!url) throw new Error("图片资源地址无效");
     let blob;
     try {
@@ -6024,7 +6189,9 @@
     }
     if (!state.previewImage) return;
     try {
-      await addImageDescriptorToComposer(state.previewImage);
+      const image = state.previewImage;
+      const nativeTranslation = image.quote?.origin === "zotero-reader" && image.quote.pane === "translation" && image.displayURL;
+      await addImageDescriptorToComposer(nativeTranslation ? { ...image, dataURL: await imageDescriptorDataURL(image, true) } : image);
       els["image-preview-dialog"].close();
     }
     catch (error) {
@@ -6035,7 +6202,7 @@
   async function copyPreviewImage() {
     if (!state.previewImage) return;
     try {
-      const dataURL = state.previewImage.displayURL || await imageDescriptorDataURL(state.previewImage);
+      const dataURL = await imageDescriptorDataURL(state.previewImage, true);
       try {
         await hostCall("copy-image", { dataURL });
         toast("图片已复制");
@@ -6060,7 +6227,7 @@
   async function savePreviewImage() {
     if (!state.previewImage) return;
     try {
-      const dataURL = state.previewImage.displayURL || await imageDescriptorDataURL(state.previewImage);
+      const dataURL = await imageDescriptorDataURL(state.previewImage, true);
       const result = await hostCall("save-image", {
         dataURL,
         name: state.previewImage.displayURL ? `${String(state.previewImage.name || "image").replace(/\.[^.]+$/, "")}-translation.png` : (state.previewImage.name || "generated_image.png")
@@ -6377,11 +6544,18 @@
     catch (error) { toast(error.message || "保存图形失败", "error"); }
   };
   const resolveEvidence = evidence => hostCall("diagram-resolve-evidence", { evidence });
-  const locateEvidence = resolved => void hostCall("reader-preview-jump", {
-    page: resolved.page,
-    highlightRects: resolved.highlightRects || [],
-    highlightText: resolved.highlightText || ""
-  }).catch(error => toast(error.message || "无法定位原文", "error"));
+  const locateEvidence = resolved => {
+    if (state.data?.capabilities?.parseProvider === "babeldoc") {
+      state.mode = "layout";
+      if (state.readerView === "translation") state.readerView = "both";
+      renderMode();
+    }
+    void hostCall("reader-preview-jump", {
+      page: resolved.page,
+      highlightRects: resolved.highlightRects || [],
+      highlightText: resolved.highlightText || ""
+    }).catch(error => toast(error.message || "无法定位原文", "error"));
+  };
 
   function openDiagramViewerForTask(taskType, cachedData) {
     const taskNameMap = { key_points: "要点提炼", paper_mindmap: "论文思维导图", paper_logic_flow: "论文思路流程" };
@@ -7227,6 +7401,7 @@
       if (target === "source") {
         return Boolean(state.data?.layout?.model?.pages?.length);
       }
+      if (state.data?.layout?.nativePDF) return true;
       return Boolean(state.data?.layout?.model?.tableTranslationHash || state.data?.layout?.model?.imageTranslationHash || state.data?.layout?.model?.pages?.some(page =>
         (page.blocks || []).some(block => block.translatable && block.translatedText)
       ));
@@ -7243,6 +7418,7 @@
   function layoutPDFExportIdentity() {
     const layoutIdentity = String(state.data?.layout?.meta?.identity || state.data?.layout?.meta?.sourceFingerprint || state.data?.layout?.model?.sourceFingerprint || "");
     const parseRevisionID = String(state.data?.parsed?.meta?.parseRevisionID || "");
+    if (state.data?.layout?.nativePDF) return `${parseRevisionID}:${layoutIdentity}:babeldoc-${U.hashString(state.data.layout.nativePDF.root)}`;
     const tables = state.settings?.translateTables === false ? "" : state.data?.layout?.model?.tableTranslationHash;
     const images = state.settings?.translateImages ? state.data?.layout?.model?.imageTranslationHash : "";
     const retranslationCount = Number(state.data?.layout?.meta?.retranslationCount || 0);
@@ -7970,6 +8146,9 @@
           target
         );
       }
+      else if (layout && state.data?.layout?.nativePDF) {
+        result = await hostCall("export-pdf", { pane: target, layout: true });
+      }
       else if (layout) {
         result = await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
           hostCall("export-pdf", { pane, layout: true, expectedPages, layoutPaper })
@@ -8056,6 +8235,7 @@
 
   function exportOptionDefinitions(capabilities = fallbackExportCapabilities()) {
     const available = capabilities || fallbackExportCapabilities();
+    const supportsStream = state.data?.capabilities?.supportsStreamReader !== false;
     return [
       {
         kind: "layout-translation",
@@ -8094,25 +8274,25 @@
         kind: "stream-source",
         label: "流式原文",
         meta: "PDF",
-        available: Boolean(available.streamSource || state.data?.parsed?.markdown)
+        available: supportsStream && Boolean(available.streamSource || state.data?.parsed?.markdown)
       },
       {
         kind: "stream-source-markdown",
         label: "流式原文",
         meta: "Markdown + 图片",
-        available: Boolean(available.streamSource || state.data?.parsed?.markdown)
+        available: supportsStream && Boolean(available.streamSource || state.data?.parsed?.markdown)
       },
       {
         kind: "stream-translation",
         label: "流式译文",
         meta: "PDF",
-        available: Boolean(available.streamTranslation || state.data?.translation?.markdown)
+        available: supportsStream && Boolean(available.streamTranslation || state.data?.translation?.markdown)
       },
       {
         kind: "stream-translation-markdown",
         label: "流式译文",
         meta: "Markdown + 图片",
-        available: Boolean(available.streamTranslation || state.data?.translation?.markdown)
+        available: supportsStream && Boolean(available.streamTranslation || state.data?.translation?.markdown)
       },
       {
         kind: "images",
@@ -8256,7 +8436,7 @@
     exportBusy = true;
     updateOperationUI();
     try {
-      const result = await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
+      const result = state.data?.layout?.nativePDF ? await hostCall("export-layout-comparison-pdf") : await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
         hostCall("export-layout-comparison-pdf", { expectedPages, layoutPaper })
       );
       if (!result?.cancelled) {
@@ -8336,6 +8516,10 @@
     if (!tableUpdate && (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending)) return null;
     if (!hasCurrentTranslationForExport(true)) return;
     const expectedIdentity = layoutPDFExportIdentity();
+    if (state.data?.layout?.nativePDF) {
+      return hostCall("create-layout-pdf-attachments", { layoutIdentity: expectedIdentity,
+        parseRevisionID: state.data.parsed?.meta?.parseRevisionID || "", targetLanguage: state.data.layout.meta?.targetLanguage });
+    }
     // The final translation publication precedes the visual settle task by a
     // few paints. Await it before marking the background attachment export as
     // printable, so PDFs never preserve the temporary fitting mask.
@@ -8358,8 +8542,10 @@
   }
 
   function queueLayoutPDFAttachmentsAfterFinalPublication() {
-    if (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending
-      || tableOpenResolved !== tableDocumentKey() || imageOpenResolved !== tableDocumentKey()) return;
+    if (state.data?.layout?.canRegenerateNativePDF) return;
+    if (state.data?.parsed?.meta?.parseProvider === "babeldoc" && !state.data?.layout?.nativePDF) return;
+    if (!state.data?.layout?.nativePDF && (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending
+      || tableOpenResolved !== tableDocumentKey() || imageOpenResolved !== tableDocumentKey())) return;
     const model = state.data?.layout?.model;
     const layoutPDFIdentity = layoutPDFExportIdentity();
     if (!model?.pages?.length || !layoutPDFIdentity) return;
@@ -8491,7 +8677,7 @@
     tableOpenChecked = key;
     queueTableTask(async current => {
       try {
-        if (!state.data?.parsed?.hasLayout) return;
+        if (!state.data?.parsed?.hasLayout || state.data?.capabilities?.supportsTableHTML === false) return;
         const status = await hostCall("table-translation-status");
         const revision = tablePreferenceRevision;
         let enabled = state.settings?.translateTables !== false;
@@ -8522,7 +8708,8 @@
 
   async function changeTablePreference(enabled, { external = false } = {}) {
     const originalKey = tableDocumentKey();
-    const before = state.settings?.translateTables !== false;
+    const hasNativePDF = Boolean(state.data?.layout?.nativePDF);
+    const before = hasNativePDF ? state.data.layout.meta?.nativeTables !== false : state.settings?.translateTables !== false;
     const revision = ++tablePreferenceRevision;
     tablePreferenceSaving = true;
     updateOperationUI();
@@ -8540,6 +8727,13 @@
       toast(error.message || String(error), "error");
       return;
     } finally { tablePreferenceSaving = false; updateOperationUI(); }
+    if (state.data?.capabilities?.parseProvider === "babeldoc") {
+      if (external) {
+        if (hasNativePDF) els["translate-tables-check"].checked = before;
+        return;
+      }
+      return refreshNativeMedia("tables", enabled, originalKey, before !== enabled);
+    }
     return queueTableTask(async key => {
       if (key !== originalKey || revision !== tablePreferenceRevision) return;
       if (!state.data?.parsed?.hasLayout) return;
@@ -8612,7 +8806,8 @@
     imageOpenChecked = key;
     queueTableTask(async current => {
       try {
-        if (!state.data?.parsed?.hasLayout) return;
+        if (!state.data?.parsed?.hasLayout || state.data?.capabilities?.supportsImageTranslation === false
+          || state.data?.capabilities?.parseProvider === "babeldoc") return;
         const status = await hostCall("image-translation-status"), revision = imagePreferenceRevision;
         let enabled = Boolean(state.settings?.translateImages);
         const previous = status.previousDisplay ?? status.available;
@@ -8638,7 +8833,9 @@
   }
 
   async function changeImagePreference(enabled, { external = false } = {}) {
-    const originalKey = tableDocumentKey(), before = Boolean(state.settings?.translateImages), revision = ++imagePreferenceRevision;
+    const hasNativePDF = Boolean(state.data?.layout?.nativePDF);
+    const originalKey = tableDocumentKey(), revision = ++imagePreferenceRevision;
+    const before = Boolean(hasNativePDF ? state.data.layout.meta?.nativeImages : state.settings?.translateImages);
     tablePreferenceSaving = true;updateOperationUI();
     try {
       while (exportBusy || document.body.dataset.printSnapshot) await new Promise(resolve => setTimeout(resolve, 100));
@@ -8648,7 +8845,7 @@
           els["translate-images-check"].checked = false;
           const ready = await ensureImageOCRReady({ mode: "toggle" });
           if (originalKey !== tableDocumentKey() || revision !== imagePreferenceRevision) return;
-          if (!ready.proceed) {
+          if (!ready.proceed || ready.translateImages === false) {
             els["translate-images-check"].checked = before;
             return;
           }
@@ -8663,6 +8860,13 @@
     } catch (error) {
       els["translate-images-check"].checked = before;toast(error.message || String(error), "error");return;
     } finally { tablePreferenceSaving = false;updateOperationUI(); }
+    if (state.data?.capabilities?.parseProvider === "babeldoc") {
+      if (external) {
+        if (hasNativePDF) els["translate-images-check"].checked = before;
+        return;
+      }
+      return refreshNativeMedia("images", enabled, originalKey, before !== enabled);
+    }
     return queueTableTask(async key => {
       if (key !== originalKey || revision !== imagePreferenceRevision || !state.data?.parsed?.hasLayout) return;
       const status = await hostCall("image-translation-status");
@@ -8691,6 +8895,37 @@
     });
   }
 
+  function refreshNativeMedia(media, enabled, documentKey, changed) {
+    if (!changed || !state.data?.layout?.meta?.complete) return;
+    return queueTableTask(async key => {
+      if (key !== documentKey) return;
+      const previous = state.data?.layout?.nativePDF?.url;
+      tableSupplementRunning = true;
+      updateOperationUI();
+      try {
+        const data = await hostCall("update-native-media", { media, enabled, aiMode: state.aiMode });
+        if (!data || key !== tableDocumentKey()) return;
+        setData(data);
+      } catch (error) {
+        await refreshState();
+        throw error;
+      } finally {
+        tableSupplementRunning = false;
+        updateOperationUI();
+      }
+      if (previous === state.data?.layout?.nativePDF?.url) return;
+      if (media === "images") {
+        const status = await hostCall("image-translation-status");
+        await rememberImageDisplay(enabled, true, status);
+        await askImagePDFUpdate(key, status);
+      } else {
+        const status = await hostCall("table-translation-status");
+        await rememberTableDisplay(enabled, true, status);
+        await askTablePDFUpdate(key, status);
+      }
+    });
+  }
+
   function chatContextPayload() {
     const isWeb = state.aiMode === "web" || state.settings?.chatEngine === "deepseek_web";
     return {
@@ -8706,17 +8941,27 @@
   }
 
   async function ensureImageOCRReady({ mode = "toggle" } = {}) {
-    const readiness = await hostCall("image-ocr-readiness");
+    const parsed = state.data?.parsed;
+    const selected = state.settings?.parseProvider;
+    const current = parsed?.meta?.parseProvider;
+    const provider = current === "babeldoc" || (selected === "babeldoc" && parsed?.hasLayout) ? current || "mineru" : selected;
+    const localOnly = provider === "babeldoc";
+    if (state.data?.capabilities?.supportsImageTranslation === false) {
+      return { proceed: true, translateImages: false };
+    }
+    const readiness = await hostCall("image-ocr-readiness", { parseProvider: provider });
     if (readiness?.ready) return { proceed: true, translateImages: true };
     const mb = Math.max(1, Math.round(Number(readiness?.totalBytes || 35886301) / 1000000));
     const isTranslation = mode === "translation";
     const choice = await tableDecision(
-      isTranslation
+      localOnly
+        ? `翻译 BabelDoc 图中文字需要下载本地图片识别模型（约${mb}MB）。`
+        : isTranslation
         ? `当前已开启“翻译图片”，但解析服务为MinerU且尚未下载本地图片识别模型（约${mb}MB）。请下载本地模型或切换为Paddle服务；也可本次不翻图片直接继续。`
         : `当前解析服务为MinerU，使用“翻译图片”需下载本地图片识别模型（约${mb}MB），或直接切换为Paddle解析服务进行云端识别。`,
       {
         title: "翻译图片",
-        manual: true,
+        manual: !localOnly,
         yesLabel: "下载本地模型",
         yesValue: "download",
         manualLabel: "切换为Paddle",
@@ -8908,7 +9153,8 @@
         : null,
       anchorRect: quote.anchorRect || quote.anchor_rect || null,
       anchorPoint: quote.anchorPoint || quote.anchor_point || null,
-      pdfReaderView: ["both", "source"].includes(String(quote.pdfReaderView || quote.pdf_reader_view || ""))
+      nativePDFRevision: String(quote.nativePDFRevision || ""),
+      pdfReaderView: ["both", "source", "translation"].includes(String(quote.pdfReaderView || quote.pdf_reader_view || ""))
         ? String(quote.pdfReaderView || quote.pdf_reader_view)
         : "",
       pdfRects: (Array.isArray(quote.pdfRects || quote.pdf_rects) ? (quote.pdfRects || quote.pdf_rects) : [])
@@ -9115,7 +9361,8 @@
       translationTop: Number(els["translation-scroll"]?.scrollTop || 0),
       sourceRatio: scrollRatio(els["source-scroll"]),
       translationRatio: scrollRatio(els["translation-scroll"]),
-      page: Number(state.readerSyncPage || 0)
+      page: Number(state.readerSyncPage || 0),
+      pageRatio: Number(state.readerSyncPageRatio || 0)
     };
   }
 
@@ -9133,6 +9380,9 @@
     if (mode === "layout" && saved.page > 0 && sourcePDFAvailable) {
       state.readerSyncUntil = performance.now() + 250;
       void hostCall("reader-preview-jump", { page: saved.page }).catch(() => {});
+    }
+    if (mode === "layout" && saved.page > 0 && translatedPDF?.available) {
+      void hostCall("reader-preview-jump", { pane: "translation", page: saved.page, pageRatio: saved.pageRatio || 0 }).catch(() => {});
     }
   }
 
@@ -9302,7 +9552,9 @@
     const toolbar = els["native-pdf-selection-toolbar"];
     const selection = state.nativePDFSelection;
     if (!toolbar) return;
-    toolbar.hidden = !selection || state.mode !== "layout" || !sourcePDFAvailable;
+    toolbar.hidden = !selection || state.mode !== "layout"
+      || (selection.pane === "translation" ? !translatedPDF?.available || state.readerView === "source"
+        : !sourcePDFAvailable || state.readerView === "translation");
     if (toolbar.hidden) return;
     const width = Math.max(1, Number(toolbar.offsetWidth || 112));
     const height = Math.max(1, Number(toolbar.offsetHeight || 38));
@@ -9313,18 +9565,26 @@
   function askNativePDFSelection() {
     const selection = state.nativePDFSelection;
     if (!selection) return;
+    const rect = selection.pdfRects[0];
+    const point = rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+    const page = state.data?.layout?.model?.pages?.find(entry => entry.index === selection.page);
+    const block = page && point && page.blocks.find(entry => entry.text && entry.bbox?.length === 4
+      && SentenceHighlight.contains(entry.bbox.map((value, index) => value / (index % 2 ? page.height : page.width)), point));
     prepareReaderAsk({
       type: "text",
       text: selection.text,
-      pane: "source",
+      pane: selection.pane,
       readerMode: "layout",
       origin: "zotero-reader",
       page: selection.page,
       pageLabel: selection.pageLabel || String(selection.page),
       nativePageIndex: selection.page - 1,
+      nativePDFRevision: selection.pane === "translation" ? state.data?.layout?.nativePDF?.revision : "",
+      blockID: block?.id,
+      anchorPoint: point,
       pdfRects: selection.pdfRects,
-      pdfReaderView: state.readerView === "source" ? "source" : "both",
-      title: "原始PDF选文"
+      pdfReaderView: state.readerView,
+      title: selection.pane === "translation" ? "译文PDF选文" : "原始PDF选文"
     });
     state.nativePDFSelection = null;
     renderNativePDFSelectionToolbar();
@@ -9826,6 +10086,80 @@
     card.style.top = `${Math.round(top)}px`;
   }
 
+  function nativeReferencePayload({ pane, reference }) {
+    const pages = state.data?.layout?.model?.pages || [];
+    if (reference.kind === "citation") {
+      const bibliography = SentenceHighlight.pdfBibliography(pages);
+      const entries = (reference.numbers || [reference.number]).map(number => bibliography.get(number)).filter(Boolean);
+      return entries.length ? { kind: "citation", entries } : null;
+    }
+    if (reference.kind === "equation") {
+      for (const page of pages) {
+        const equation = page.blocks.find(block => block.type === "interline_equation" && block.imageURL
+          && block.equationNumber === reference.number);
+        if (equation) return { kind: "equation", equations: [{ number: `(${reference.number})`, imageURL: equation.imageURL }] };
+      }
+      return null;
+    }
+    const isFigure = reference.kind === "figure";
+    const captionType = isFigure ? "image_caption" : "table_caption";
+    for (const page of pages) {
+      const captions = page.blocks.filter(block => block.type === captionType);
+      const caption = captions.find(block => {
+        const lead = SentenceHighlight.pdfReferences(String(block.text || ""))[0];
+        return lead?.kind === reference.kind && lead.number === reference.number && lead.start < 4;
+      });
+      if (!caption?.bbox) continue;
+      const text = pane === "translation" ? caption.translatedText || caption.text : caption.text;
+      const distance = (block, target) => Math.hypot(
+        Math.max(0, target.bbox[0] - block.bbox[2], block.bbox[0] - target.bbox[2]),
+        Math.max(0, target.bbox[1] - block.bbox[3], block.bbox[1] - target.bbox[3])
+      );
+      if (isFigure) {
+        const figure = page.blocks.filter(block => block.imageURL && block.bbox?.length === 4
+          && ["image", "image_body", "chart_body"].includes(block.type))
+          .sort((a, b) => distance(a, caption) - distance(b, caption))[0];
+        if (!figure) continue;
+        const translated = pane === "translation" && state.data.layout.nativePDF?.figureURLs?.[figure.id];
+        return { kind: "figure", caption: text, imageURL: translated || figure.imageURL };
+      }
+      const cells = page.blocks.filter(block => block.bbox?.length === 4
+        && block.semanticRole === "table_text"
+        && !captions.some(other => other !== caption && other.bbox && distance(block, other) < distance(block, caption)));
+      const referenceBox = caption.referenceBox;
+      if (!referenceBox && !cells.length) continue;
+      const boxes = referenceBox ? [referenceBox] : cells.map(block => block.bbox);
+      const bbox = [
+        Math.max(0, (Math.min(...boxes.map(box => box[0])) - 5) / page.width),
+        Math.max(0, (Math.min(...boxes.map(box => box[1])) - 5) / page.height),
+        Math.min(1, (Math.max(...boxes.map(box => box[2])) + 5) / page.width),
+        Math.min(1, (Math.max(...boxes.map(box => box[3])) + 5) / page.height)
+      ];
+      const rows = [];
+      for (const cell of cells.filter(block => block.text).sort((a, b) => a.bbox[1] - b.bbox[1])) {
+        const last = rows.at(-1);
+        if (last && cell.bbox[1] - last.top <= 5) last.cells.push(cell);
+        else rows.push({ top: cell.bbox[1], cells: [cell] });
+      }
+      const fallbackTable = rows.length ? document.createElementNS(document.documentElement.namespaceURI, "table") : null;
+      for (const row of rows) {
+        const tr = fallbackTable.insertRow();
+        for (const cell of row.cells.sort((a, b) => a.bbox[0] - b.bbox[0])) {
+          tr.insertCell().textContent = pane === "translation" && state.settings?.translateTables !== false
+            ? cell.translatedText || cell.text : cell.text;
+        }
+      }
+      return { kind: "table", caption: text, fallbackTable, cacheKey: JSON.stringify([pane, page.index, bbox]),
+        asyncImageURL: async () => {
+          const request = { pane, pageNumber: page.index, bbox, nativeReference: true };
+          const result = await hostCall("render-pdf-page-background", request);
+          if (result?.dataURL || pane === "source") return result?.dataURL;
+          return (await hostCall("render-pdf-page-background", { ...request, pane: "source" }))?.dataURL;
+        } };
+    }
+    return null;
+  }
+
   function bindReferenceLinkPreview() {
     let card = document.getElementById("layout-link-preview");
     if (!card) {
@@ -9873,8 +10207,7 @@
       clearTimeout(hideTimer);
       hideTimer = setTimeout(hideCard, 180);
     };
-    const showForLink = link => {
-      const payload = resolveLinkPreviewPayload(link);
+    const showForLink = (link, payload = resolveLinkPreviewPayload(link), anchor = link?.getBoundingClientRect()) => {
       if (!payload) return;
       const currentSerial = ++serial;
       if (activeLink && activeLink !== link) restoreTitle(activeLink);
@@ -9883,7 +10216,15 @@
 
       const content = document.createDocumentFragment();
       let imgEl = null;
-      if (payload.kind === "equation" && payload.equations?.length) {
+      let fallback = null;
+      if (payload.kind === "citation") {
+        for (const text of payload.entries) {
+          const entry = document.createElement("div");
+          entry.className = "layout-link-preview-citation";
+          entry.textContent = text;
+          content.appendChild(entry);
+        }
+      } else if (payload.kind === "equation" && payload.equations?.length) {
         const list = document.createElement("div");
         list.className = "layout-link-preview-equations";
         for (const item of payload.equations) {
@@ -9923,14 +10264,25 @@
         wrap.className = "layout-link-preview-table-wrap";
         wrap.appendChild(payload.table);
         content.appendChild(wrap);
-      } else if (payload.imageURL) {
+      } else if (payload.imageURL || payload.asyncImageURL) {
+        if (payload.fallbackTable) {
+          fallback = document.createElement("div");
+          fallback.className = "layout-link-preview-table-wrap";
+          fallback.appendChild(payload.fallbackTable);
+          content.appendChild(fallback);
+        }
         imgEl = document.createElement("img");
         imgEl.className = "layout-link-preview-image";
         imgEl.alt = payload.caption || "";
-        imgEl.src = payload.imageURL;
+        imgEl.hidden = Boolean(fallback);
+        if (payload.imageURL) imgEl.src = payload.imageURL;
         imgEl.addEventListener("load", () => {
-          if (currentSerial === serial && !card.hidden && activeLink?.isConnected) {
-            positionLinkPreviewCard(card, activeLink.getBoundingClientRect(), activeLink);
+          if (currentSerial === serial && !card.hidden) {
+            if (fallback) {
+              fallback.hidden = true;
+              imgEl.hidden = false;
+            }
+            positionLinkPreviewCard(card, link?.getBoundingClientRect() || anchor, link);
           }
         }, { once: true });
         content.appendChild(imgEl);
@@ -9943,19 +10295,51 @@
       }
       card.replaceChildren(content);
       card.hidden = false;
-      positionLinkPreviewCard(card, link.getBoundingClientRect(), link);
+      positionLinkPreviewCard(card, anchor, link);
       if (imgEl && payload.asyncImageURL) {
         void payload.asyncImageURL().then(url => {
           if (currentSerial !== serial || card.hidden || !imgEl.isConnected || !url || url === imgEl.src) return;
           imgEl.addEventListener("load", () => {
-            if (currentSerial === serial && !card.hidden && activeLink?.isConnected) {
-              positionLinkPreviewCard(card, activeLink.getBoundingClientRect(), activeLink);
+            if (currentSerial === serial && !card.hidden) {
+              positionLinkPreviewCard(card, link?.getBoundingClientRect() || anchor, link);
             }
           }, { once: true });
           imgEl.src = url;
         }).catch(() => {});
       }
     };
+
+    let nativeCrops = new Map();
+    let nativeDocumentKey = "";
+    document.addEventListener("litmtrans-native-reference", event => {
+      const detail = event.detail;
+      const payload = detail?.reference && nativeReferencePayload(detail);
+      if (!payload) {
+        if (!activeLink) scheduleHide();
+        return;
+      }
+      clearTimeout(hideTimer);
+      clearTimeout(showTimer);
+      const documentKey = JSON.stringify([state.data?.item?.documentID, state.data?.parsed?.meta?.parseRevisionID, state.data?.layout?.nativePDF?.revision]);
+      if (nativeDocumentKey !== documentKey) {
+        nativeDocumentKey = documentKey;
+        nativeCrops = new Map();
+      }
+      if (payload.cacheKey) {
+        const render = payload.asyncImageURL;
+        const cache = nativeCrops;
+        payload.asyncImageURL = () => {
+          if (!cache.has(payload.cacheKey)) {
+            cache.set(payload.cacheKey, render().then(url => {
+              if (!url) cache.delete(payload.cacheKey);
+              return url;
+            }, () => { cache.delete(payload.cacheKey); }));
+          }
+          return cache.get(payload.cacheKey);
+        };
+      }
+      showForLink(null, payload, detail.reference.anchor);
+    });
 
     document.addEventListener("mouseover", event => {
       const link = event.target?.closest?.("a[data-layout-reference-target]");
@@ -10016,6 +10400,7 @@
     sentenceHighlightRequest++;
     SentenceHighlight.clear(document);
     void hostCall("reader-sentence-highlight").catch(() => {});
+    if (translatedPDF?.available) void hostCall("reader-sentence-highlight", { pane: "translation" }).catch(() => {});
   }
 
   function updateSentenceHighlightControl() {
@@ -10023,7 +10408,8 @@
     const check = els["sentence-highlight-check"];
     const translation = els["translation-layout"];
     els["sentence-highlight-control"].hidden = !layout;
-    check.disabled = !layout || state.readerView !== "both" || translation.hidden;
+    check.disabled = !layout || state.readerView !== "both"
+      || (state.data?.layout?.nativePDF ? !translatedPDF?.available || !sourcePDFAvailable : translation.hidden);
     const enabled = !check.disabled && check.checked;
     if (enabled === sentenceHighlightEnabled) return;
     sentenceHighlightEnabled = enabled;
@@ -10031,6 +10417,54 @@
     sentenceHighlightRequest++;
     SentenceHighlight.clear(document);
     void hostCall("reader-sentence-highlight", { enabled }).catch(() => {});
+    if (translatedPDF?.available) void hostCall("reader-sentence-highlight", { pane: "translation", enabled }).catch(() => {});
+  }
+
+  function nativePDFMediaAt(pageNumber, point) {
+    const page = state.data?.layout?.model?.pages?.find(page => page.index === pageNumber);
+    if (!page || !point) return null;
+    const matches = page.blocks.filter(block => block.imageURL && block.bbox?.length === 4
+      && SentenceHighlight.contains(block.bbox.map((value, index) => value / (index % 2 ? page.height : page.width)), point));
+    return matches.sort((a, b) => (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1])
+      - (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]))[0] || null;
+  }
+
+  function openBabelDocMedia({ pane, page, point }) {
+    const block = nativePDFMediaAt(page, point);
+    if (!block) return false;
+    const label = block.type === "interline_equation" ? "公式" : "图片";
+    const url = block.imageURL;
+    const displayURL = pane === "translation" ? state.data?.layout?.nativePDF?.figureURLs?.[block.id] : "";
+    openImagePreview({ name: `${block.id}.png`, mimeType: inferImageMimeType(url, "image/png"), url, displayURL,
+      quote: { type: "image", text: label, imageAlt: label, pane, origin: "zotero-reader", readerMode: "layout",
+        page, nativePageIndex: page - 1, blockID: block.id, imageSrc: url, anchorPoint: point, pdfReaderView: state.readerView,
+        nativePDFRevision: pane === "translation" ? state.data?.layout?.nativePDF?.revision : "" }
+    });
+    return true;
+  }
+
+  async function highlightNativePDFPair({ pane, page, point }) {
+    const modelPage = state.data?.layout?.model?.pages?.find(item => item.index === page);
+    if (!modelPage) return;
+    const opposite = pane === "translation" ? "source" : "translation";
+    const pairs = [];
+    for (const block of modelPage.blocks) {
+      if (!block.translatable || !block.text || !block.translatedText || !block.bbox?.length) continue;
+      const box = block.bbox.map((value, index) => value / (index % 2 ? modelPage.height : modelPage.width));
+      if (pane === "source" && !SentenceHighlight.contains(box, point, .018)) continue;
+      const translation = block.translatedText.replace(/<\/?(?:sup|sub|strong|em|b|i)>/gi, "");
+      const { nativeSentenceText } = SentenceHighlight;
+      for (const pair of SentenceHighlight.pairs(nativeSentenceText(block.text), nativeSentenceText(translation))) {
+        pairs.push({ source: { text: block.text.slice(pair.sourceStart, pair.sourceEnd).trim(), box }, translation: { text: translation.slice(pair.start, pair.end).trim(), box } });
+      }
+    }
+    const request = ++sentenceHighlightRequest;
+    try {
+      const found = await hostCall("reader-sentence-highlight", { pane, page, point, native: true, candidates: pairs.map(pair => pair[pane]) });
+      if (request !== sentenceHighlightRequest) return;
+      const match = found && pairs[found.index];
+      await hostCall("reader-sentence-highlight", match ? { pane: opposite, page, native: true, candidates: [match[opposite]] } : { pane: opposite });
+    } catch (_) {}
   }
 
   function sentenceSourceBox(node, page, box = node.litmtransSentenceSource?.box) {
@@ -10434,18 +10868,38 @@
   function revealReferenceQuote(quote) {
     const item = normalizeReferenceQuote(quote);
     if (!item) return;
-    if (item.origin === "zotero-reader" || item.readerMode === "zotero-reader") {
+    const localSource = state.data?.capabilities?.parseProvider === "babeldoc" && item.pane === "source"
+      && item.readerMode === "layout" && item.page > 0;
+    if (localSource || item.origin === "zotero-reader" || item.readerMode === "zotero-reader") {
+      const jump = () => {
+        const page = Math.max(1, Number(item.nativePageIndex ?? -1) + 1 || Number(item.page || 1));
+        const hasCurrentRects = !item.nativePDFRevision || item.nativePDFRevision === state.data?.layout?.nativePDF?.revision;
+        const highlightRects = hasCurrentRects ? item.pdfRects : [];
+        const highlightRawRects = hasCurrentRects ? item.pdfRawRects : [];
+        void hostCall("reader-preview-jump", { pane: item.pane, page, pageRatio: item.anchorPoint?.y ?? item.pdfRects[0]?.y,
+          highlightRects, highlightRawRects, highlightText: item.type === "text" && !highlightRects.length && !highlightRawRects.length ? item.text : "" })
+          .catch(error => toast(error.message || "无法定位PDF引用", "error"));
+      };
+      if (item.pane === "translation") {
+        if (!state.data?.layout?.nativePDF || !switchToReferenceMode({ ...item, readerMode: "layout" })) return;
+        state.readerView = item.pdfReaderView === "translation" ? "translation" : "both";
+        renderReaderView();
+        const request = translatedPDF;
+        void request?.promise.then(() => {
+          if (translatedPDF === request && request.available) jump();
+        });
+        return;
+      }
       // Native-reader selections can now be displayed and selected inside the
       // workbench's embedded PDF. Prefer that already-open left pane so a
       // citation click does not unexpectedly leave this LitMTrans task.
       if (sourcePDFAvailable && switchToReferenceMode({ ...item, readerMode: "layout" })) {
-        const wantedReaderView = item.pdfReaderView || "both";
+        const wantedReaderView = item.pdfReaderView === "source" ? "source" : "both";
         if (state.readerView !== wantedReaderView) {
           state.readerView = wantedReaderView;
           renderReaderView();
         }
-        const page = Math.max(1, Number(item.nativePageIndex ?? -1) + 1 || Number(item.page || 1));
-        void hostCall("reader-preview-jump", { page, highlightRects: item.pdfRects, highlightRawRects: item.pdfRawRects }).catch(error => toast(error.message || "无法定位PDF引用", "error"));
+        jump();
         return;
       }
       // The genuine Zotero tab remains a compatibility fallback when the
@@ -11322,9 +11776,9 @@
   }
 
   function updateParserFields() {
-    const paddle = els["setting-parse-provider"].value === "paddle";
-    els["setting-mineru-fields"].hidden = paddle;
-    els["setting-paddle-fields"].hidden = !paddle;
+    const provider = els["setting-parse-provider"].value;
+    els["setting-mineru-fields"].hidden = provider !== "mineru";
+    els["setting-paddle-fields"].hidden = provider !== "paddle";
   }
 
   function settingsPayload() {
@@ -11660,13 +12114,14 @@
   async function ensureParserTokenForParse(options = {}) {
     const settings = await hostCall("get-settings");
     state.settings = mergePromptLibraryDraft(settings);
+    if (!options.force && !options.ignoreExistingParse && state.data?.parsed?.markdown) return true;
+    const provider = options.parseProvider || settings.parseProvider;
+    if (provider === "babeldoc") return true;
     const expired = options.reason === "expired";
-    const paddle = settings.parseProvider === "paddle";
+    const paddle = provider === "paddle";
     const name = paddle ? "Paddle" : "MinerU";
     const key = paddle ? "paddleToken" : "mineruToken";
     if (!options.force && String(settings?.[key] || "").trim()) return true;
-    if (!options.force && state.data?.parsed?.markdown) return true;
-
     const dialog = els["mineru-token-dialog"];
     const title = els["mineru-token-dialog-title"];
     const description = els["mineru-token-dialog-description"];
@@ -11751,14 +12206,47 @@
     });
   }
 
+  async function selectDocumentParser(message = "", failedProvider = "", attachment = false) {
+    const dialog = document.getElementById("document-parser-dialog");
+    if (dialog.open || state.running.size) return null;
+    const select = document.getElementById("document-parser-provider");
+    const notice = document.getElementById("document-parser-message");
+    const parsed = Boolean(state.data?.parsed?.markdown);
+    notice.hidden = !message;
+    notice.textContent = message;
+    const local = select.querySelector('option[value="babeldoc"]');
+    local.disabled = (!attachment && state.data?.capabilities?.canUseLayoutReader === false)
+      || state.settings?.babelDocStatus?.platformSupported === false;
+    select.value = failedProvider === "babeldoc" ? "mineru" : failedProvider ? (local.disabled ? "mineru" : "babeldoc")
+      : state.data?.parsed?.meta?.parseProvider || state.settings?.parseProvider || "mineru";
+    if (select.selectedOptions[0]?.disabled) select.value = "mineru";
+    document.getElementById("document-parser-title").textContent = attachment ? "选择附件的解析服务" : "选择本文献的解析服务";
+    document.getElementById("document-parser-submit").textContent = attachment ? "解析附件" : parsed ? "重新解析本文献" : "解析本文献";
+    dialog.returnValue = "cancel";
+    const choice = new Promise(resolve => dialog.addEventListener("close", () => {
+      resolve(dialog.returnValue === "parse" ? select.value : "");
+    }, { once: true }));
+    dialog.showModal();
+    return choice;
+  }
+
+  async function chooseDocumentParser(message = "", failedProvider = "") {
+    const parseProvider = await selectDocumentParser(message, failedProvider);
+    if (!parseProvider) return null;
+    return runAction("parse", { parseProvider, force: Boolean(state.data?.parsed?.markdown) }, { success: "文献已解析", offerParserSwitch: false });
+  }
+
   async function runAction(method, payload = {}, options = {}) {
     try {
       lastActionError = "";
       state.reasoning = "";
-      if (method === "parse" && !await ensureParserTokenForParse()) return null;
+      if (method === "parse" && !await ensureParserTokenForParse({ ignoreExistingParse: Boolean(payload.force), parseProvider: payload.parseProvider })) return null;
       const publicationRevision = state.layoutPublicationRevision;
       const result = await hostCall(method, payload);
-      if ((method === "parse" || method === "supplement-paddle-lines") && result?.state) setData(result.state);
+      if (["parse", "supplement-paddle-lines", "regenerate-native-pdf"].includes(method) && result?.state) {
+        setData(result.state);
+        if (method === "regenerate-native-pdf") queueLayoutPDFAttachmentsAfterFinalPublication();
+      }
       else if (method === "translate") {
         state.data.translation = result;
         renderStreamPanes();
@@ -11801,6 +12289,10 @@
         addLog(options.success);
         toast(options.success);
       }
+      if (method === "parse" && result?.state?.capabilities?.parseProvider === "babeldoc") {
+        const missing = result.state.parsed?.meta?.scannedPages?.length;
+        if (missing) toast(`${missing} 页扫描内容未完整提取。可通过「解析服务」改用 MinerU 或 PaddleOCR。`, "warning");
+      }
       return result;
     }
     catch (error) {
@@ -11808,8 +12300,10 @@
         const message = String(error?.message || error);
         lastActionError = message;
         const cacheProtectionPrefix = "DEEPSEEK_FAST_CACHE_PROTECTION:";
-        const paddle = state.settings?.parseProvider === "paddle";
-        const tokenError = paddle ? U.isPaddleTokenCredentialError?.(error) : U.isMinerUTokenCredentialError?.(error);
+        const parser = payload.parseProvider || state.settings?.parseProvider;
+        const isBabelDoc = parser === "babeldoc";
+        const paddle = parser === "paddle";
+        const tokenError = !isBabelDoc && (paddle ? U.isPaddleTokenCredentialError?.(error) : U.isMinerUTokenCredentialError?.(error));
         if (method === "parse" && tokenError) {
           const notice = paddle
             ? "Paddle访问令牌无法通过验证，请前往官网检查或重新获取。"
@@ -11817,7 +12311,7 @@
           lastActionError = notice;
           setStatus(paddle ? "Paddle访问令牌需要更新" : "MinerU访问令牌已过期，请更新", null, "error");
           addLog(notice, "error");
-          const replaced = await ensureParserTokenForParse({ force: true, reason: "expired" });
+          const replaced = await ensureParserTokenForParse({ force: true, reason: "expired", parseProvider: parser });
           if (replaced) return runAction(method, payload, options);
         }
         else if (message.startsWith(cacheProtectionPrefix)) {
@@ -11831,6 +12325,11 @@
           setStatus(message, null, "error");
           toast(message, "error");
           addLog(message, "error");
+          if (method === "parse" && options.offerParserSwitch !== false) {
+            return chooseDocumentParser(message, parser);
+          }
+          if (state.data?.capabilities?.parseProvider === "babeldoc"
+            && ["translate-layout", "manual-translation-import", "regenerate-native-pdf"].includes(method)) await refreshState();
           const configurationField = ["translate", "translate-layout"].includes(method)
             ? translationConfigurationField(message)
             : "";
@@ -12643,14 +13142,19 @@
       return "chunked";
     };
     const startTranslation = async () => {
+      if (state.data?.layout?.canRegenerateNativePDF && !state.data.layout.nativePDF) {
+        return runAction("regenerate-native-pdf", { targetLanguage: state.data.layout.meta?.targetLanguage }, { success: "译文 PDF 已生成" });
+      }
       if (settingsAutoSavedRevision < settingsAutoSaveRevision) {
         try { await flushSettingsAutoSave(false); }
         catch (error) { toast(error?.message || "无法保存翻译设置", "error"); return; }
       }
       const translationMode = await recommendedTranslationModeForLongPDF();
-      if (state.mode === "layout" && state.settings?.translateImages) {
+      let translateImages = state.settings?.translateImages;
+      if (state.mode === "layout" && translateImages) {
         const ready = await ensureImageOCRReady({ mode: "translation" });
         if (!ready.proceed) return;
+        translateImages = ready.translateImages;
       }
       // Parsing is an implementation prerequisite, not a separate reading
       // action. The visible control remains one unambiguous "翻译" button.
@@ -12665,6 +13169,7 @@
         const force = Boolean(
           state.data?.layout?.meta?.complete
           && (Object.keys(state.data?.layout?.translations || {}).length || state.data?.layout?.model?.tableTranslationHash || state.data?.layout?.model?.imageTranslationHash)
+          && (state.data?.parsed?.meta?.parseProvider !== "babeldoc" || state.data?.layout?.nativePDF)
         );
         if (force && !window.confirm("确认重新进行排版翻译？当前译文会继续用于阅读和导出，直到新译文完成并通过校验后自动替换。")) return;
         if (force) {
@@ -12676,7 +13181,7 @@
         const engine = isWeb ? "deepseek_web" : undefined;
         await runAction(
           "translate-layout",
-          { mode: translationMode, force, engine, aiMode: state.aiMode },
+          { mode: translationMode, force, engine, aiMode: state.aiMode, translateImages },
           { success: force ? "新版排版译文已完成" : "排版翻译完成" }
         );
         return;
@@ -12806,6 +13311,13 @@
     });
     els["reconnect-host-button"].addEventListener("click", reconnectHost);
     els["retry-source-pdf-button"].addEventListener("click", retrySourcePDF);
+    els["retry-translation-pdf-button"].addEventListener("click", () => {
+      translatedPDF = null;
+      renderReaderView();
+    });
+    document.getElementById("regenerate-native-pdf-button").addEventListener("click", () => {
+      void runAction("regenerate-native-pdf", { targetLanguage: state.data.layout.meta?.targetLanguage }, { success: "译文 PDF 已生成" });
+    });
     els["stop-button"].addEventListener("click", async () => {
       await hostCall("stop");
       await reconcileOperationState();
@@ -12991,6 +13503,9 @@
       await copyText(text, "提示词已复制");
     });
     els["stream-mode-button"].addEventListener("click", () => {
+      if (state.data?.capabilities?.supportsStreamReader === false) {
+        return toast("当前文献由 BabelDoc 本地解析，仅支持排版阅读", "warning");
+      }
       captureModeScrollPosition();
       state.modeUserSelected = true;
       state.mode = "stream";
@@ -13095,6 +13610,10 @@
     });
     els["supplement-ocr-button"]?.addEventListener("click", () => {
       void runAction("supplement-paddle-lines", {}, { success: "行信息补充完成" });
+    });
+    els["reparse-button"]?.addEventListener("click", () => {
+      const missing = state.data?.capabilities?.parseProvider === "babeldoc" && state.data.parsed?.meta?.scannedPages?.length;
+      void chooseDocumentParser(missing ? `当前解析有 ${missing} 页扫描内容未完整提取。可以改用 MinerU 或 PaddleOCR。` : "");
     });
     els["copy-source-markdown-button"]?.addEventListener("click", () => {
       if (copySourceMarkdownBusy || state.running.has("parse")) return;
@@ -13407,7 +13926,12 @@
     });
     els["chat-document-button"].addEventListener("click", async () => {
       try {
-        const result = await hostCall("chat-add-document", {});
+        let result = await hostCall("chat-add-document", {});
+        if (result?.retryProvider) {
+          const parseProvider = await selectDocumentParser(result.message, result.retryProvider, true);
+          if (!parseProvider || !await ensureParserTokenForParse({ ignoreExistingParse: true, parseProvider })) return;
+          result = await hostCall("chat-add-document", { retry: true, parseProvider });
+        }
         if (result?.cancelled || !result?.document) return;
         if (!state.pendingDocuments.some(item => item.id === result.document.id)) {
           state.pendingDocuments.push(result.document);
@@ -14124,6 +14648,7 @@
     const tempBytes = summary.tempTotalBytes || 0;
     const edgeBytes = summary.edgeLocalTotalBytes || 0;
     const localOCRBytes = summary.localOCRTotalBytes || 0;
+    const babelDocBytes = summary.babelDocTotalBytes || 0;
     const runtimeBytes = summary.runtimeTotalBytes || 0;
     const orphanBytes = Number(summary.orphanedCoreBytes ?? 0);
 
@@ -14137,6 +14662,9 @@
     }
     if (localOCRBytes > 0) {
       segments.push({ key: "local-ocr", label: "图片识别", bytes: localOCRBytes, formatted: summary.localOCRTotalBytesFormatted || formatStorageBytes(localOCRBytes), color: "#ec4899" });
+    }
+    if (babelDocBytes > 0) {
+      segments.push({ key: "babeldoc", label: "BabelDoc 解析包", bytes: babelDocBytes, formatted: formatStorageBytes(babelDocBytes), color: "#6366f1" });
     }
     if (runtimeBytes > 0) {
       segments.push({ key: "runtime", label: "采集运行时", bytes: runtimeBytes, formatted: summary.runtimeTotalBytesFormatted || formatStorageBytes(runtimeBytes), color: "#06b6d4" });

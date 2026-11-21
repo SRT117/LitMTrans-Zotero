@@ -188,9 +188,122 @@
     return text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   }
 
+  const pdfCitation = /\[[\d\s,，;；\-–—]+\]|【[\d\s,，;；\-–—]+】|[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu;
+  const formulaSlot = /\[v\d+\]/gi;
+
+  function nativeSentenceText(text) {
+    return text.replace(pdfCitation, value => " ".repeat(value.length))
+      .replace(formulaSlot, value => " ".repeat(value.length));
+  }
+
+  function pdfReferences(text) {
+    const pattern = /(?:\b(S\d+)\s+fig(?:ure)?\b\.?|(\bfig(?:ure)?s?\.?|\btables?|\beq(?:uation)?s?\.?|图|表|方程|公式|式)\s*[(（]?\s*([SＳ]?[\d０-９]+(?:[.．-][\d０-９]+)*)[a-z]?[)）]?)/gi;
+    return [...String(text || "").matchAll(pattern)].map(match => {
+      const prefix = match[2] || "fig";
+      const kind = /^(?:fig|图)/i.test(prefix) ? "figure" : /^(?:table|表)/i.test(prefix) ? "table" : "equation";
+      return { kind, number: (match[1] || match[3]).normalize("NFKC").toUpperCase(),
+        start: match.index, end: match.index + match[0].length };
+    });
+  }
+
+  function pdfBibliographyBlocks(pages = []) {
+    const blocks = [];
+    let inBibliography = false;
+    for (const page of pages || []) {
+      for (const block of page.blocks) {
+        if (block.type === "title") {
+          inBibliography = /^(?:\d+(?:\.\d+)*[.)]?\s+)?(?:references|bibliography|literature cited|参考文献)[:：]?$/i
+            .test(block.text.trim());
+        } else if (block.type === "ref_text" || (inBibliography && block.type === "text")) {
+          blocks.push({ page, block });
+        }
+      }
+    }
+    return blocks;
+  }
+
+  function pdfBibliography(pages = []) {
+    const text = pdfBibliographyBlocks(pages).map(({ block }) => block.text).join("\n");
+    const entries = new Map();
+    const markers = [...text.matchAll(/(^|\s)(?:\[(\d+)\]|【(\d+)】|(\d+)[.)](?=\s+\p{Lu}))(?=\s)/gu)];
+    let previous;
+    for (const marker of markers) {
+      const number = Number(marker[2] || marker[3] || marker[4]);
+      if (!number || (marker[4] && number !== (previous?.number || 0) + 1)) continue;
+      const start = marker.index + marker[1].length;
+      if (previous) entries.set(String(previous.number), text.slice(previous.start, start).replace(/\s+/g, " ").trim());
+      previous = { number, start };
+    }
+    if (previous) entries.set(String(previous.number), text.slice(previous.start).replace(/\s+/g, " ").trim());
+    return entries;
+  }
+
+  function pdfReferenceLinks(text) {
+    const links = pdfReferences(text);
+    const pattern = /[\[【［]\s*[\d０-９]+(?:\s*[,，;；\-–−—~～]\s*[\d０-９]+)*\s*[\]】］]/g;
+    for (const match of text.matchAll(pattern)) {
+      for (const token of match[0].matchAll(/[\d０-９]+(?:\s*[-–−—~～]\s*[\d０-９]+)?/g)) {
+        const [first, last = first] = token[0].normalize("NFKC").split(/[-–−—~]/).map(Number);
+        if (first <= 0 || last < first || last - first >= 50) continue;
+        const numbers = Array.from({ length: last - first + 1 }, (_, index) => String(first + index));
+        const start = match.index + token.index;
+        links.push({ kind: "citation", number: numbers[0], numbers, start, end: start + token[0].length });
+      }
+    }
+    return links;
+  }
+
+  function pdfReferenceKeys(pages = []) {
+    const keys = new Set([...pdfBibliography(pages).keys()].map(number => `citation:${number}`));
+    for (const page of pages || []) {
+      const hasFigures = page.blocks.some(block => block.imageURL && ["image", "image_body", "chart_body"].includes(block.type));
+      const hasTableCells = page.blocks.some(block => block.semanticRole === "table_text");
+      for (const block of page.blocks) {
+        const number = block.equationNumber;
+        if (block.type === "interline_equation" && block.imageURL && number) keys.add(`equation:${number}`);
+        const kind = block.type === "image_caption" ? "figure" : block.type === "table_caption" ? "table" : "";
+        if (!kind || (kind === "figure" && !hasFigures) || (kind === "table" && !block.referenceBox && !hasTableCells)) continue;
+        const lead = pdfReferences(block.text)[0];
+        if (lead?.kind === kind && lead.start < 4) keys.add(`${kind}:${lead.number}`);
+      }
+    }
+    return keys;
+  }
+
   function pdfTextIndex(layer) {
     if (!layer) return null;
     const { text, nodes } = textOffsets(layer);
+    return { ...pdfKeyOffsets(text), nodes, text };
+  }
+
+  function pdfContentIndex(items, viewport, preserveLineBreaks = false) {
+    if (!viewport?.width || !viewport.height) return null;
+    const boxes = [];
+    let text = "";
+    for (const item of items) {
+      if (item.str && item.transform) {
+        const start = text.length;
+        text += item.str;
+        if (item.width && item.height) {
+          const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+          const w = item.width * viewport.scale / viewport.width;
+          const h = item.height * viewport.scale / viewport.height;
+          boxes.push({ start, end: text.length, x: x / viewport.width, y: y / viewport.height, w, h });
+        }
+      }
+      if (preserveLineBreaks && item.hasEOL) text += " ";
+    }
+    const rects = (start, end) => boxes.filter(box => start < box.end && end > box.start).map(box => {
+      const scale = box.w / (box.end - box.start);
+      return [
+        box.x + Math.max(0, start - box.start) * scale, box.y - .85 * box.h,
+        box.x + Math.min(box.end - box.start, end - box.start) * scale, box.y + .2 * box.h
+      ];
+    });
+    return { ...pdfKeyOffsets(text), text, rects };
+  }
+
+  function pdfKeyOffsets(text) {
     const offsets = [];
     let key = "";
     let offset = 0;
@@ -200,7 +313,7 @@
       key += part;
       offset += char.length;
     }
-    return { key, offsets, nodes };
+    return { key, offsets };
   }
 
   function relativeRects(range, box) {
@@ -224,11 +337,27 @@
       && point.y >= box[1] - padding && point.y <= box[3] + padding;
   }
 
-  function pdfMatches(index, text, box, pageBox) {
+  function pdfMatches(index, text, box, pageBox, native = false) {
     const key = normalize(text);
     if (!index || !key) return [];
     const exact = findPDFRects(index, index.key, key, box, pageBox);
-    if (exact.length || key.length < 24) return exact;
+    if (exact.length) return exact;
+    if (native && index.text) {
+      const citationFree = index.citationFree ||= pdfKeyOffsets(index.text.replace(pdfCitation, value => " ".repeat(value.length)));
+      const withOffsets = { ...index, offsets: citationFree.offsets };
+      const pageKey = citationFree.key;
+      const query = text.replace(pdfCitation, "");
+      const parts = query.split(formulaSlot).map(normalize).filter(Boolean);
+      if (parts.length === 1) {
+        const citationMatches = parts[0] ? findPDFRects(withOffsets, pageKey, parts[0], box, pageBox) : [];
+        if (citationMatches.length) return citationMatches;
+      } else if (parts.join("").length >= 12) {
+        const pattern = new RegExp(parts.join(".{0,24}?"), "gu");
+        const matches = pdfRangeRects(withOffsets, pageKey.matchAll(pattern), box, pageBox);
+        if (matches.length) return matches;
+      }
+    }
+    if (key.length < 24) return [];
 
     // OCR 可能更换英美拼写。等长替换可以复用 PDF 字符偏移。
     const spellingKey = value => value.replace(/([iy])s(?=e|ing|ation)/g, "$1z");
@@ -236,15 +365,25 @@
     return variants.length === 1 ? variants : [];
   }
 
-  function findPDFRects(index, pageKey, key, box, pageBox) {
-    const matches = [];
+  function* exactPDFRanges(pageKey, key) {
     for (let offset = pageKey.indexOf(key); offset >= 0; offset = pageKey.indexOf(key, offset + key.length)) {
+      yield { index: offset, 0: key };
+    }
+  }
+
+  function findPDFRects(index, pageKey, key, box, pageBox) {
+    return pdfRangeRects(index, exactPDFRanges(pageKey, key), box, pageBox);
+  }
+
+  function pdfRangeRects(index, ranges, box, pageBox) {
+    const matches = [];
+    for (const { index: offset, 0: matched } of ranges) {
       const start = index.offsets[offset][0];
-      const end = index.offsets[offset + key.length - 1][1];
-      const rects = relativeRects(textRange(index.nodes, start, end), pageBox);
-      if (rects.length && rects.every(rect => contains(box, {
+      const end = index.offsets[offset + matched.length - 1][1];
+      const rects = index.rects ? index.rects(start, end) : relativeRects(textRange(index.nodes, start, end), pageBox);
+      if (rects.length && (!box || rects.every(rect => contains(box, {
         x: (rect[0] + rect[2]) / 2, y: (rect[1] + rect[3]) / 2
-      }, .012))) matches.push(rects);
+      }, .012)))) matches.push(rects);
     }
     return matches;
   }
@@ -352,5 +491,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfMatches, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, contains, clear, paint, retheme };
 })(this);

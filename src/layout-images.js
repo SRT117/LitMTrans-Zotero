@@ -22,7 +22,8 @@
         if (["table", "table_body"].includes(block.type)) return;
         if (["image_body", "chart_body"].includes(block.type) && validBox(block.bbox)) {
           const asset = block.image_path || (block.lines || []).flatMap(line => line.spans || []).find(span => span.image_path)?.image_path;
-          if (asset) figures.push({ id: `image:${page}:${path}`, page, bbox: [...block.bbox], asset });
+          if (asset) figures.push({ id: `image:${page}:${path}`, page, bbox: [...block.bbox], asset,
+            ...(block.parser?.figureLabels?.length ? { labels: block.parser.figureLabels } : {}) });
           return;
         }
         for (const [index, child] of (block.blocks || []).entries()) visit(child, `${path}.${index}`);
@@ -1038,6 +1039,7 @@
   const MINERU_USE_LOCAL_OCR = true;
 
   function resolveImageOCRMode(parseProvider = "mineru", options = {}) {
+    if (parseProvider === "babeldoc") return "local";
     if (String(parseProvider || "mineru").trim().toLowerCase() === "paddle") return "paddle-api";
     const useLocal = options.mineruUseLocal ?? L.LayoutImages?.mineruUseLocalOCR ?? MINERU_USE_LOCAL_OCR;
     return useLocal ? "local" : "mineru-api";
@@ -1141,11 +1143,12 @@
             const bytes = await this.storage.readBytes(this.storage.path(documentID, ...relative.split("/")));
             const rows = await page.LitMTransLocalOCR.recognize(U.encodeBytesBase64(bytes), /\.png$/i.test(relative) ? "image/png" : "image/jpeg");
             const recognized = JSON.parse(rows);
-            images.push({ ...figure, lines: previous?.lines?.length ? mergeImageLines(previous.lines, recognized) : recognized });
+            const native = previous?.lines?.length ? previous.lines : figure.labels;
+            images.push({ ...figure, lines: native?.length ? mergeImageLines(native, recognized) : recognized });
           } catch (error) {
             U.throwIfAborted(signal);
             emit?.({ type: "log", message: `第 ${index + 1} 张图片识别失败，保留原图。` });
-            images.push({ ...(previous || { ...figure, lines: [] }), ocrFailed: true });
+            images.push({ ...(previous || { ...figure, lines: figure.labels || [] }), ocrFailed: true });
           }
         }
         return images;
@@ -1392,7 +1395,8 @@
       let provider = String(options.parseProvider || meta?.parseProvider || U.getPref("parseProvider", "mineru") || "mineru");
       let mode = resolveImageOCRMode(provider, options);
       const requestedModel = resolveImageOCRModel(provider, options);
-      const initialSupplement = validCache && cached.model !== requestedModel && cached.images.some(image => !image.lines?.length);
+      const nativeTextUpgrade = validCache && provider === "babeldoc" && cached.model === "pdf-text";
+      const initialSupplement = validCache && cached.model !== requestedModel && (nativeTextUpgrade || cached.images.some(image => !image.lines?.length));
       const initialLocalRetry = mode === "local" && validCache && cached.model === requestedModel && cached.images.some(image => image.ocrFailed);
       const initialMineruToken = mode === "mineru-api" ? this.mineru?.secrets?.getMinerUToken() : "";
       const missingOnly = validCache && ["text-crops-v1", "shared-text-crops-v2"].includes(cached.strategy)
@@ -1404,7 +1408,7 @@
       if (!figures.length) return result;
       if (mode === "local" && this.localOCRConsent && this.storage.hasLocalOCRModels && !(await this.storage.hasLocalOCRModels())) {
         const decision = await this.localOCRConsent({ documentID, parseProvider: provider, signal, emit });
-        if (decision === "paddle") {
+        if (decision === "paddle" && provider !== "babeldoc") {
           await this.switchToPaddle?.();
           provider = "paddle";
           mode = "paddle-api";

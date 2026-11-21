@@ -281,7 +281,27 @@
     }
     const localOCR = normalizeLocalOCREntry(value.localOCR);
     if (localOCR) output.localOCR = localOCR;
-    return output.paddle || output.paddleOCR || output.localOCR ? output : null;
+    const babelDocParser = normalizeBabelDocParserEntry(value.babelDocParser ?? value.pdf2zhParser);
+    if (babelDocParser) output.babelDocParser = babelDocParser;
+    return output.paddle || output.paddleOCR || output.localOCR || output.babelDocParser ? output : null;
+  }
+
+  function normalizeBabelDocParserEntry(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const version = String(entry.version || "").trim();
+    const minPluginVersion = String(entry.minPluginVersion || "0").trim();
+    const fileName = String(entry.fileName || "").trim();
+    const sha256 = String(entry.sha256 || "").trim().toLowerCase();
+    const bannedHost = /cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/i;
+    const urls = Array.isArray(entry.urls)
+      ? entry.urls.map(item => String(item || "").trim()).filter(url => /^https:\/\//i.test(url) && !/\s/.test(url) && !bannedHost.test(url))
+      : [];
+    if (!/^v?\d+(?:\.\d+)*$/.test(version) || !/^\d+(?:\.\d+)*$/.test(minPluginVersion)
+      || !/^[A-Za-z0-9._-]{1,128}\.zip$/i.test(fileName) || fileName.includes("..")
+      || !Number.isSafeInteger(entry.size) || entry.size < 1 || !/^[a-f0-9]{64}$/.test(sha256) || !urls.length) {
+      return null;
+    }
+    return { version, minPluginVersion, fileName, size: entry.size, sha256, urls };
   }
 
   const Updater = {

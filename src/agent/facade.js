@@ -264,7 +264,13 @@
     parserProfile(options = {}) {
       const settings = this.controller.getSettings?.() || {};
       const provider = options.options?.parseProvider || options.parseProvider || settings.parseProvider || "mineru";
-      if (!["mineru", "paddle"].includes(provider)) throw new C.AgentError("INVALID_PARSER", "不支持所选文献解析服务");
+      if (!["mineru", "paddle", "babeldoc"].includes(provider)) throw new C.AgentError("INVALID_PARSER", "不支持所选文献解析服务");
+      if (provider === "babeldoc") {
+        return {
+          provider: "babeldoc",
+          model: String(options.options?.parseModel || options.parseModel || "babeldoc-0.6.2-doclayout-yolo")
+        };
+      }
       return { provider: provider === "paddle" ? "PaddleOCR" : "MinerU",
         model: provider === "paddle" ? String(options.options?.parseModel || options.parseModel || settings.paddleModel || "PaddleOCR-VL-1.6") : String(options.options?.modelVersion || options.modelVersion || settings.mineruModel || "vlm") };
     }
@@ -439,8 +445,11 @@
       this.policy.assert("processing", { kind });
       if (kind === "parse") {
         const profile = this.parserProfile(input);
+        const parseProvider = profile.provider === "PaddleOCR"
+          ? "paddle"
+          : (profile.provider === "babeldoc" ? "babeldoc" : "mineru");
         input = { ...input, options: { ...(input.options || input),
-          parseProvider: profile.provider === "PaddleOCR" ? "paddle" : "mineru",
+          parseProvider,
           parseModel: profile.model, modelVersion: profile.model } };
       }
       const approval = await this.ensureExternalApproval(kind, input);
@@ -1041,7 +1050,7 @@
       const translation = Agent.resolveBackgroundAIProfile(this.controller, "translation");
       const chat = Agent.resolveBackgroundAIProfile(this.controller, "chat");
       const parserSettings = C.safeSettings(this.controller);
-      const parserConfigured = Boolean(parserSettings.mineruConfigured || parserSettings.paddleConfigured);
+      const parserConfigured = Boolean(parserSettings.mineruConfigured || parserSettings.paddleConfigured || parserSettings.babelDocConfigured);
       const requestedCategories = new Set((Array.isArray(options.categories) ? options.categories : (options.categories ? [options.categories] : (options.category ? [options.category] : [])))
         .map(value => String(value || "").trim().toLowerCase()).filter(Boolean));
       const categoryOf = operation => {

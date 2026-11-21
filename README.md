@@ -24,7 +24,7 @@
 
 ---
 
-LitMTrans是一个Zotero桌面插件，使用MinerU或PaddleOCR将PDF与CAJ文献解析后用于翻译和AI对话，对扫描版PDF文献也有良好的支持，可将期刊文献和学位论文翻译为流式格式与排版格式并导出译文PDF。可以在Zotero中直接查看原文与译文、翻译表格与图内文字、悬停预览图表公式引用、直接复制公式LaTeX、围绕整篇论文提问，也可以生成带原文证据的要点、思维导图和研究流程图。项目插件本身免费，MinerU或PaddleOCR令牌需用户自行配置（官方提供免费额度），翻译与对话可选内置DeepSeek网页模式、免费机翻或自备AI模型API Key。
+LitMTrans是一个Zotero桌面插件，支持 BabelDoc 本地解析、MinerU 和 PaddleOCR 解析服务，可用于翻译和AI对话。Windows 用户可用本地解析处理带文字层的 PDF，扫描版 PDF 可选云端识别，可将期刊文献和学位论文翻译为流式格式与排版格式并导出译文PDF。可以在Zotero中直接查看原文与译文、翻译表格与图内文字、悬停预览图表公式引用、直接复制公式LaTeX、围绕整篇论文提问，也可以生成带原文证据的要点、思维导图和研究流程图。项目插件本身免费，MinerU或PaddleOCR令牌需用户自行配置（官方提供免费额度），翻译与对话可选内置DeepSeek网页模式、免费机翻或自备AI模型API Key。
 
 > 如需脱离 Zotero 独立运行、或需要导出带有可编辑原生公式（OMML）的 Word 文档，请参考独立桌面客户端：[LitMTrans](https://github.com/SRT117/LitMTrans)。
 
@@ -121,7 +121,11 @@ LitMTrans在请求结构中尽量保持全文和历史消息的前缀稳定，�
 
 [Zotero 中文社区插件商店](https://zotero-chinese.com/plugins/)是第三方社区维护的插件目录。LitMTrans 的收录信息以该页面实际显示为准；尚未显示时请使用下方 GitHub Releases 安装。
 
-首次完整使用通常只需要配置解析服务的访问令牌：MinerU Token（前往[MinerU官网](https://mineru.net)获取）或PaddleOCR访问令牌（前往[百度AI Studio](https://aistudio.baidu.com/account/accessToken)获取）。翻译和AI阅读可直接使用内置DeepSeek网页模式或免费机翻，也可填写自有模型API Key。
+在 Windows 上阅读带文字层的论文时，可在设置的“文献解析”中选择“BabelDoc（本地解析，部分功能不支持）”，下载或导入一次解析包。翻译模型仍在“翻译模型设置”中选择。插件把段落译文交回 BabelDOC 排字，右侧预览其生成的译文，导出时使用 BabelDOC 生成的译文 PDF 或双语 PDF。
+
+工作台的「解析服务」可为当前文献单独切换服务。扫描版PDF可改用MinerU或PaddleOCR。已有译文而PDF生成失败时，可以直接选择「重试生成译文PDF」。
+
+使用云端解析时需配置访问令牌：MinerU Token（前往[MinerU官网](https://mineru.net)获取）或PaddleOCR访问令牌（前往[百度AI Studio](https://aistudio.baidu.com/account/accessToken)获取）。翻译和AI阅读可直接使用内置DeepSeek网页模式或免费机翻，也可填写自有模型API Key。
 
 ### GitHub Releases
 
@@ -141,7 +145,8 @@ LitMTrans在请求结构中尽量保持全文和历史消息的前缀稳定，�
 
 | 模块 | 需要的凭证 | 用途 |
 | --- | --- | --- |
-| 文献解析 | MinerU Token 或 PaddleOCR Token | 正文、表格、公式、图片和版面结构提取 |
+| 本地 PDF 解析 | 无，首次需安装 BabelDoc 解析包 | Windows 上读取 PDF 文字层及版面，用于排版翻译 |
+| 云端文献解析 | MinerU Token 或 PaddleOCR Token | 正文、表格、公式、图片和版面结构提取 |
 | 模型翻译 / AI阅读 | 第三方模型API Key（或DeepSeek网页模式） | 全文翻译、表格/图片翻译、问答、要点和图示生成 |
 | Google/Bing翻译 | 无 | 网络机器翻译 |
 | Edge本地翻译 | 无 | Windows本地翻译 |
@@ -170,15 +175,11 @@ MinerU给出正文、标题、图片、公式、图注等元素及其页面位�
 
 生成页面保留的是栏目和主要视觉元素之间的关系。译文可以在栏内重新流动，因此跨语言文本长度变化不会被限制在原文的每一个小文本框里。
 
-### 与pdf2zh / BabelDOC的实现差异
+### 本地解析与在线解析的排版方式
 
-[PDFMathTranslate/pdf2zh](https://github.com/PDFMathTranslate/PDFMathTranslate)和[BabelDOC](https://github.com/funstory-ai/BabelDOC)会直接利用PDF中已有的字符、字体、坐标和绘图对象，在PDF自身的版面信息上恢复段落、公式和样式，再完成译文排字和PDF生成。文字层完整、制作规范的电子PDF中，直接利用原始PDF对象通常更容易保留字体、公式外观和局部位置，pdf2zh等项目对此已经相当成熟。
+BabelDoc读取原PDF的文字、字形和版面坐标。LitMTrans通过所选翻译服务取得段落译文，再交由BabelDoc排版并生成可选中文本的PDF。扫描版或没有可靠文字层的文献可改用MinerU或PaddleOCR。
 
-LitMTrans的起点是MinerU输出的页面结构，译文随后在浏览器布局层重新组织，LitMTrans的正文换行空间更自由，规范的电子PDF、扫描件、文字层异常或字符编码损坏的文献都是同一套处理流程，LitMTrans对扫描件相比其他项目或许有更高的容忍度。不过LitMTrans的最终排版效果受MinerU解析结果的影响，对于不同的文献，可能出现部分字体大小不一的现象，这是因为部分正文被识别为图注等其他类型导致的。
-
-公式也沿用这套结构化路线：MinerU输出的公式内容重新渲染并保留TeX。它不要求原PDF中的公式字符必须可读，但公式外观不追求逐像素复刻，识别错误也会反映在最终结果中。
-
-这些差异主要来自两套方案对PDF信息的取用方式。对版式要求较高的文献，最终结果仍建议逐页核对。
+在线解析的排版阅读器使用解析服务返回的页面结构，在栏内重排译文。服务返回TeX时，阅读器可以重新渲染并复制公式。BabelDoc路线保留原公式的外观，可在阅读器里查看公式截图。
 
 ---
 

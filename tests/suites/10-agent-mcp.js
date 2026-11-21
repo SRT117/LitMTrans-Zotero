@@ -2190,6 +2190,10 @@ module.exports = function createSuite(env) {
     permissions.mode = "full"; permissions.allowConfiguredServices = false; assert.equal(visible(), false);
     permissions.allowConfiguredServices = true;
     raw.hasPaddleToken = false; assert.equal(visible(), false);
+    raw.babelDocReady = true;
+    assert.equal(visible(), true);
+    assert(facade.visibleTools().find(t => t.name === "litmtrans_start_parse").inputSchema.properties.parseProvider.enum.includes("babeldoc"));
+    raw.babelDocReady = false;
     raw.hasMinerUToken = true; assert.equal(visible(), true);
     raw.parseProvider = "paddle";
     assert.equal(Agent.Contracts.safeSettings(facade.controller).parserConfigured, false);

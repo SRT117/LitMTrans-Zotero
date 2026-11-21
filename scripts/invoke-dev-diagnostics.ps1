@@ -1,13 +1,24 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet("snapshot", "paddle-lines-probe", "reader-theme-probe", "reader-theme-fresh-probe", "multimodal-probe", "document-multimodal-probe", "document-streaming-probe", "chat-roundtrip-probe", "provider-cache-probe", "gemini-transport-probe", "edge-local-probe", "caj-probe", "caj-reader-probe", "caj-storage-probe")]
+    [ValidateSet("snapshot", "paddle-lines-probe", "reader-theme-probe", "reader-theme-fresh-probe", "multimodal-probe", "document-multimodal-probe", "document-streaming-probe", "chat-roundtrip-probe", "provider-cache-probe", "gemini-transport-probe", "edge-local-probe", "caj-probe", "caj-reader-probe", "caj-storage-probe", "babeldoc-probe", "babeldoc-audit")]
     [string]$Operation = "multimodal-probe",
     [ValidateSet("7", "8", "9", "10")]
     [string]$ZoteroMajor = "10",
     [switch]$NoLaunch,
     [switch]$PrintPDF,
+    [switch]$BabelDocMedia,
+    [switch]$BabelDocRepair,
+    [switch]$BabelDocTranslation,
+    [switch]$BabelDocRecheck,
     [string]$SourceAttachmentKey = "",
     [string]$CajDirectory = "",
+    [string]$PackageURL = "",
+    [string]$CustomInstallDir = "",
+    [string]$PackageSha256 = "",
+    [long]$PackageSize = 0,
+    [string[]]$PdfPaths = @(),
+    [ValidateSet("gemini", "edge_local", "free_machine")]
+    [string]$BabelDocTranslationProvider = "gemini",
     [int]$TimeoutSeconds = 210
 )
 
@@ -71,6 +82,10 @@ $command = @{
     imageFileName = $probeFileName
     createdAt = [DateTime]::UtcNow.ToString("o")
     printPDF = [bool]$PrintPDF
+    babelDocMedia = [bool]$BabelDocMedia
+    babelDocRepair = [bool]$BabelDocRepair
+    babelDocTranslation = [bool]($BabelDocTranslation -or $BabelDocRecheck)
+    babelDocRecheck = [bool]$BabelDocRecheck
     sourceAttachmentKey = $SourceAttachmentKey
 }
 if ($Operation -in @("caj-probe", "caj-reader-probe", "caj-storage-probe")) {
@@ -78,6 +93,17 @@ if ($Operation -in @("caj-probe", "caj-reader-probe", "caj-storage-probe")) {
         throw "CAJ sample directory does not exist: $CajDirectory"
     }
     $command.directory = (Resolve-Path -LiteralPath $CajDirectory).Path
+}
+if ($Operation -eq "babeldoc-probe") {
+    $command.translationProvider = $BabelDocTranslationProvider
+    if ($PackageURL) { $command.packageURL = $PackageURL }
+    if ($CustomInstallDir) { $command.customInstallDir = $CustomInstallDir }
+    if ($PackageSha256) { $command.packageSha256 = $PackageSha256 }
+    if ($PackageSize -gt 0) { $command.packageSize = $PackageSize }
+    if ($PdfPaths -and $PdfPaths.Count -gt 0) { $command.pdfPaths = @($PdfPaths) }
+}
+if ($Operation -eq "babeldoc-audit" -and ($BabelDocTranslation -or $BabelDocRecheck) -and $PSBoundParameters.ContainsKey("BabelDocTranslationProvider")) {
+    $command.translationProvider = $BabelDocTranslationProvider
 }
 $temporaryCommand = "$commandPath.tmp"
 [System.IO.File]::WriteAllText($temporaryCommand, ($command | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
@@ -103,7 +129,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
     if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
         $result = Get-Content -LiteralPath $resultPath -Raw -Encoding utf8 | ConvertFrom-Json
         $result | ConvertTo-Json -Depth 20
-        if (-not $result.ok -or ($Operation -in @("multimodal-probe", "document-multimodal-probe", "document-streaming-probe", "chat-roundtrip-probe", "gemini-transport-probe", "edge-local-probe", "caj-probe", "caj-reader-probe", "caj-storage-probe", "deepseek-web-probe") -and -not $result.passed)) {
+        if (-not $result.ok -or ($Operation -in @("multimodal-probe", "document-multimodal-probe", "document-streaming-probe", "chat-roundtrip-probe", "gemini-transport-probe", "edge-local-probe", "caj-probe", "caj-reader-probe", "caj-storage-probe", "deepseek-web-probe", "babeldoc-probe") -and -not $result.passed)) {
             exit 1
         }
         exit 0

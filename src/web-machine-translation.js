@@ -308,6 +308,10 @@
     }
     return output;
   }
+
+  function babeldocFormulaMarkers(text) {
+    return (text.match(/\[v\d+\]/g) || []).sort().join(",");
+  }
   function batchMarker(prefix, id) { return `${prefix}${id}${sha1(`${prefix}:${id}`).slice(0,8)}`; }
   function encodeTranslationBatch(items) { const tokenToItem = new Map(); const parts = items.map(([id,text], i) => { const token = String(i + 1).padStart(6,"0"); tokenToItem.set(token,id); return `[[[${batchMarker("ZXA",token)}]]]\n${text}\n[[[${batchMarker("ZXZ",token)}]]]`; }); return { text: parts.join("\n\n"), tokenToItem }; }
   function parseTranslationBatch(response, tokenToItem) { const parsed = {}; for (const [token,id] of tokenToItem) { const start = `\\[\\s*\\[\\s*\\[\\s*${tolerantPattern(batchMarker("ZXA",token))}\\s*\\]\\s*\\]\\s*\\]`; const end = `\\[\\s*\\[\\s*\\[\\s*${tolerantPattern(batchMarker("ZXZ",token))}\\s*\\]\\s*\\]\\s*\\]`; const m = new RegExp(`${start}\\s*([\\s\\S]*?)\\s*${end}`, "i").exec(String(response || "")); if (!m) return null; parsed[id] = m[1].trim(); } return parsed; }
@@ -523,6 +527,7 @@
       const limit = this.batchLimit(translator);
       const batches = this.packItems(pending, limit);
       if (provider === EDGE) {
+        const formulaSources = options.babeldocFormulaSources;
         let completed = 0;
         const total = pending.length;
         for (let index = 0; index < batches.length; index++) {
@@ -531,7 +536,20 @@
           for (const [id, protectedText] of batch) {
             abort(options.signal);
             const translatedText = await translator.translate(protectedText, options.signal);
-            translations[id] = restoreInlineTokens(translatedText, translations[`__placeholders__${id}`] || []);
+            const placeholders = translations[`__placeholders__${id}`] || [];
+            let output = restoreInlineTokens(translatedText, placeholders);
+            const expected = formulaSources?.get(id);
+            if (expected && babeldocFormulaMarkers(output) !== expected) {
+              try {
+                const retry = await translator.translateByProtectedSegmentsAfterError(
+                  protectedText, new Error("Edge改写了BabelDoc公式标记"), options.signal
+                );
+                output = restoreInlineTokens(retry, placeholders);
+              } catch (error) {
+                rethrowCancellation(error, options.signal);
+              }
+            }
+            translations[id] = output;
             delete translations[`__placeholders__${id}`];
             completed++;
             options.onProgress?.({ completed, total, batchIndex: index + 1, batchCount: batches.length, provider });
@@ -633,7 +651,7 @@
       if (!options.translator && this.isEdge(options)) {
         return this.withEdgeTranslator(options, translator => this.translateRecords(records, { ...options, translator }));
       }
-      const translations = {}, items = [], sources = new Map(), allRecords = [...(records || [])];
+      const translations = {}, items = [], sources = new Map(), babeldocFormulaSources = new Map(), allRecords = [...(records || [])];
       const translator = options.translator || new FallbackMachineTranslator(options.targetLanguage, options.sourceLanguage, options.log);
       let direct = 0;
       for (const record of allRecords) {
@@ -641,6 +659,7 @@
         const id = String(record.block_id ?? record.id ?? "");
         const text = String(record.text || "");
         sources.set(id, text);
+        if (record.babeldoc && record.babeldocPlaceholders) babeldocFormulaSources.set(id, babeldocFormulaMarkers(text));
         const deterministic = headingTranslation(text, options.targetLanguage);
         if (deterministic) {
           translations[id] = deterministic;
@@ -667,6 +686,7 @@
       const result = await this.translateItems(items, {
         ...options,
         translator,
+        babeldocFormulaSources,
         liveUpdate: publishProgress
       });
       Object.assign(translations, result);

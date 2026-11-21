@@ -782,7 +782,7 @@
     async translateByProtectedSegmentsAfterError(source, originalError, signal) {
       const parts = String(source || "").split(/(ZXQH[0-9A-F]{12}HQXZ)/gi);
       if (parts.length < 3) throw originalError;
-      this.log?.("短保护标记重试仍失败，正在保留公式/引文标记并分段使用 Edge 本地翻译…");
+      this.log?.("正在保留公式和引文标记并使用Edge分段翻译…");
       const translated = [];
       try {
         for (let index = 0; index < parts.length; index++) {

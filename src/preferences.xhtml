@@ -12,10 +12,10 @@
     <html:main class="litmtrans-pref-board">
         <html:section class="litmtrans-pref-card litmtrans-pref-card-mineru">
           <html:div class="litmtrans-pref-card-heading litmtrans-parser-section-heading">
-            <html:h2>文献解析</html:h2><html:p>请配置访问令牌，用于解析文献内容，是必要的设置内容。</html:p>
+            <html:h2>文献解析</html:h2><html:p>有文字层的PDF可选本地解析，扫描件可选MinerU或PaddleOCR。</html:p>
           </html:div>
           <html:div class="litmtrans-pref-form-stack">
-            <html:label><html:span>解析服务</html:span><html:select id="litmtrans-pref-parse-provider"><html:option value="mineru">MinerU</html:option><html:option value="paddle">PaddleOCR</html:option></html:select></html:label>
+            <html:label><html:span>解析服务</html:span><html:select id="litmtrans-pref-parse-provider"><html:option value="mineru">MinerU</html:option><html:option value="paddle">PaddleOCR</html:option><html:option value="babeldoc">BabelDoc（本地解析，部分功能不支持）</html:option></html:select></html:label>
             <html:div id="litmtrans-pref-mineru-fields" class="litmtrans-parser-provider-fields">
             <html:label>
               <html:span class="litmtrans-mineru-token-label-line"><html:span>MinerU访问令牌</html:span><html:a href="https://mineru.net/apiManage/token" data-external-url="https://mineru.net/apiManage/token" data-mineru-token-link="true">获取访问令牌（官方免费）</html:a></html:span>
