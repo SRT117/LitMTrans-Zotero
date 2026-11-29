@@ -447,6 +447,39 @@ module.exports = function(env) {
       assert.equal(split.length, 4);
       assert.equal(regimes.slice(split[1].start, split[1].end), merged[1].text);
       assert.equal(pairs("First. Second. Third.", "甲。乙。").length, 1);
+
+      const opening = "The initial pressure is 100 kPa.";
+      const middle = "The shock travels downstream. Its speed increases. The particles heat up. Detonation follows.";
+      const closing = "The results are presented in Section 5.";
+      const original = `${opening} ${middle} ${closing}`;
+      const translatedMiddle = "激波向下游传播，速度增加，颗粒升温，随后发生爆震。";
+      const translated = `初始压力为100 kPa。${translatedMiddle}结果见第5节。`;
+      const groups = pairs(original, translated);
+      assert.deepEqual(Array.from(groups, group => original.slice(group.sourceStart, group.sourceEnd)), [opening, middle, closing]);
+      assert.deepEqual(Array.from(groups, group => translated.slice(group.start, group.end)),
+        ["初始压力为100 kPa。", translatedMiddle, "结果见第5节。"]);
+
+      const multipleSource = [
+        "We start at 100 kPa.", "The shock heats the gas. It reaches 300 K.", "The next stage starts at 2 ms.",
+        "The gas expands. Its speed reaches 600 m/s.", "The test ends at 10 ms."
+      ];
+      const multipleTarget = ["初始压力100 kPa。", "冲击加热气体，温度升到300 K。", "第二阶段从2 ms开始。", "气体膨胀，速度升至600 m/s。", "测试在10 ms结束。"];
+      const fullSource = multipleSource.join(" "), fullTarget = multipleTarget.join("");
+      for (const [left, right, leftGroups, rightGroups] of [
+        [fullSource, fullTarget, multipleSource, multipleTarget],
+        [fullTarget, fullSource, multipleTarget, multipleSource]
+      ]) {
+        const alignedGroups = pairs(left, right);
+        assert.deepEqual(Array.from(alignedGroups, group => group.text), leftGroups);
+        assert.deepEqual(Array.from(alignedGroups, group => right.slice(group.start, group.end)), rightGroups);
+      }
+
+      const ambiguousSource = ["Start at 100 kPa.", "Alpha is 110. Gamma grows. Theta is 120.", "End at 200 kPa."];
+      const ambiguousTarget = ["初值100 kPa。", "甲值为110。乙值为120。", "终值200 kPa。"];
+      const ambiguousText = ambiguousTarget.join("");
+      const partial = pairs(ambiguousSource.join(" "), ambiguousText);
+      assert.deepEqual(Array.from(partial, group => group.text), ambiguousSource);
+      assert.deepEqual(Array.from(partial, group => ambiguousText.slice(group.start, group.end)), ambiguousTarget);
     }
   }
 
@@ -529,7 +562,13 @@ module.exports = function(env) {
     paint(page, rects, { layer: "paper", theme: themes[0] });
     const translationHeight = Number.parseFloat(page.firstElementChild.firstElementChild.style.height);
     paint(page, rects, { theme: themes[0] });
-    assert(Number.parseFloat(page.firstElementChild.firstElementChild.style.height) > translationHeight);
+    const [pdfLine, nextPDFLine] = page.firstElementChild.children;
+    const pdfTop = Number.parseFloat(pdfLine.style.top);
+    const pdfHeight = Number.parseFloat(pdfLine.style.height);
+    assert(pdfHeight > translationHeight);
+    assert(pdfTop >= 10.3, "PDF高亮应下移，缩短字顶上方的留白");
+    assert(pdfTop + pdfHeight >= 12.4, "PDF高亮应覆盖透明文字层下方的字底");
+    assert(pdfTop + pdfHeight < Number.parseFloat(nextPDFLine.style.top), "相邻行仍应分别高亮");
     assert.equal(page.firstElementChild.style.getPropertyValue("--sentence-mark-color"), "rgb(207,223,221)");
 
     paint(page, rects, { theme: themes[1] });

@@ -4,6 +4,7 @@
   const segmenter = typeof Intl.Segmenter === "function"
     ? new Intl.Segmenter(undefined, { granularity: "sentence" }) : null;
   const overlayClass = "litmtrans-sentence-highlight";
+  const alignmentMargin = .25;
 
   function sentences(text) {
     const masked = text.replace(/~(\d+[a-z]?|[a-z]{2,})!/gi, "($1)")
@@ -51,41 +52,77 @@
     return true;
   }
 
-  function mergeAt(list, index, text) {
-    const { start } = list[index];
-    const { end } = list[index + 1];
-    return [...list.slice(0, index), { start, end, text: text.slice(start, end) }, ...list.slice(index + 2)];
-  }
-
-  function alignSingleMerge(source, translation, original, translated) {
-    const mergeSource = original.length > translated.length;
-    const size = text => Math.max(1, normalize(text).length);
-    const ratio = size(source) / size(translation);
-    const options = [];
-    for (let index = 0; index < Math.min(original.length, translated.length); index++) {
-      const left = mergeSource ? mergeAt(original, index, source) : original;
-      const right = mergeSource ? translated : mergeAt(translated, index, translation);
-      if (!numbersAlign(left, right)) continue;
-      const score = left.reduce((total, sentence, i) =>
-        total + Math.abs(Math.log(size(sentence.text) / size(right[i].text) / ratio)), 0);
-      options.push({ left, right, score });
+  function alignedBoundaries(longer, shorter) {
+    const count = shorter.length;
+    const extra = longer.length - count;
+    const longSizes = [0];
+    for (const sentence of longer) longSizes.push(longSizes.at(-1) + normalize(sentence.text).length);
+    const shortSizes = shorter.map(sentence => normalize(sentence.text).length);
+    const ratio = Math.max(1, longSizes.at(-1)) / Math.max(1, shortSizes.reduce((sum, size) => sum + size, 0));
+    const shortNumbers = numberedSentences(shorter);
+    const anchors = [...numberedSentences(longer)].filter(([number, index]) => index >= 0 && shortNumbers.get(number) >= 0)
+      .map(([number, index]) => [index, shortNumbers.get(number)]);
+    const grid = value => Array.from({ length: count + 1 }, () => Array(extra + 1).fill(value));
+    const forward = grid(Infinity), backward = grid(Infinity);
+    // 第i行、第j列表示短侧用完i句，长侧用完i+j句。分界不能拆开共享数字。
+    const allowed = Array.from({ length: count + 1 }, (_, i) => Array.from({ length: extra + 1 }, (_, j) =>
+      anchors.every(([long, short]) => (long < i + j) === (short < i))));
+    const cost = (i, start, end) => {
+      const lengthCost = Math.abs(Math.log(
+        Math.max(1, longSizes[i + 1 + end] - longSizes[i + start]) / Math.max(1, shortSizes[i]) / ratio));
+      // 长度比例相近时，优先保留更多一一对应的句子。
+      return lengthCost + (end > start ? alignmentMargin : 0);
+    };
+    forward[0][0] = 0;
+    backward[count][extra] = 0;
+    for (let i = 0; i < count; i++) {
+      const reverse = count - 1 - i;
+      for (let start = 0; start <= extra; start++) {
+        for (let end = start; end <= extra; end++) {
+          if (Number.isFinite(forward[i][start]) && allowed[i + 1][end]) {
+            forward[i + 1][end] = Math.min(forward[i + 1][end], forward[i][start] + cost(i, start, end));
+          }
+          if (Number.isFinite(backward[reverse + 1][end]) && allowed[reverse][start]) {
+            backward[reverse][start] = Math.min(backward[reverse][start], cost(reverse, start, end) + backward[reverse + 1][end]);
+          }
+        }
+      }
     }
-    const [best, next] = options.sort((a, b) => a.score - b.score);
-    return best && (!next || next.score - best.score >= .25) ? best : null;
+    const best = forward[count][extra];
+    const boundaries = [[0, 0]];
+    for (let i = 1; i < count; i++) {
+      // 如果近似最优的配对对这一处分界有分歧，就把两侧留在同一组。
+      const plausible = forward[i].map((score, j) => score + backward[i][j])
+        .flatMap((score, j) => score < best + alignmentMargin ? [i + j] : []);
+      if (plausible.length === 1) boundaries.push([plausible[0], i]);
+    }
+    boundaries.push([longer.length, count]);
+    return boundaries;
   }
 
   function pairs(source, translation) {
-    let original = sentences(source);
-    let translated = sentences(translation);
+    const original = sentences(source);
+    const translated = sentences(translation);
     if (!original.length || !translated.length) return [];
     const whole = { text: source.trim(), start: 0, end: translation.length, sourceStart: 0, sourceEnd: source.length, region: true };
     const difference = Math.abs(original.length - translated.length);
-    if (difference === 1) {
-      const aligned = alignSingleMerge(source, translation, original, translated);
-      if (!aligned) return [whole];
-      ({ left: original, right: translated } = aligned);
+    if (difference) {
+      const sourceIsLonger = original.length > translated.length;
+      const boundaries = sourceIsLonger ? alignedBoundaries(original, translated) : alignedBoundaries(translated, original);
+      if (boundaries.length === 2 && (difference > 1 || Math.min(original.length, translated.length) > 1)) return [whole];
+      const cuts = sourceIsLonger ? boundaries : boundaries.map(([long, short]) => [short, long]);
+      const groups = cuts.slice(1).map(([sourceLimit, translationLimit], index) => {
+        const [sourceIndex, translationIndex] = cuts[index];
+        const sourceStart = original[sourceIndex].start;
+        const sourceEnd = original[sourceLimit - 1].end;
+        return {
+          start: translated[translationIndex].start, end: translated[translationLimit - 1].end,
+          sourceStart, sourceEnd, text: source.slice(sourceStart, sourceEnd)
+        };
+      });
+      return numbersAlign(groups, groups.map(({ start, end }) => ({ text: translation.slice(start, end) }))) ? groups : [whole];
     }
-    else if (difference || !numbersAlign(original, translated)) return [whole];
+    if (!numbersAlign(original, translated)) return [whole];
     return translated.map(({ start, end }, index) => ({
       start, end, text: original[index].text, sourceStart: original[index].start, sourceEnd: original[index].end
     }));
@@ -483,9 +520,12 @@
       overlay.appendChild(mark);
     }
     else for (const [left, top, right, bottom] of lineRects(rects, page)) {
-      const inset = (bottom - top) * (layer === "pdf" ? .04 : .09);
+      const height = bottom - top;
+      // PDF 的透明文字层矩形偏上，向下补偿以覆盖画布中文字的下缘。
+      const markTop = top + height * (layer === "pdf" ? .2 : .09);
+      const markBottom = bottom + height * (layer === "pdf" ? .25 : -.09);
       const mark = page.ownerDocument.createElement("span");
-      mark.style.cssText = `position:absolute;left:${left * 100}%;top:${(top + inset) * 100}%;width:${(right - left) * 100}%;height:${(bottom - top - 2 * inset) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
+      mark.style.cssText = `position:absolute;left:${left * 100}%;top:${markTop * 100}%;width:${(right - left) * 100}%;height:${(markBottom - markTop) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
       overlay.appendChild(mark);
     }
     page.appendChild(overlay);

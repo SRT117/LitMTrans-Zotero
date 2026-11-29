@@ -10,56 +10,6 @@
   const DIAGRAM_CACHE_MAX_CHARS = LitMTrans.DiagramCache.MAX_CHARS;
   LitMTrans.FEEDBACK_FORM_URL = "https://acnndsd03tis.feishu.cn/share/base/form/shrcn3I4qD4YIyhM6H1KAEQ59zb";
 
-  function paintPDFReferenceInk(link, source, ink) {
-    const box = link.getBoundingClientRect();
-    const area = source.getBoundingClientRect();
-    if (!box.width || !box.height || !area.width || !area.height
-        || box.left < area.left - 1 || box.top < area.top - 1
-        || box.right > area.right + 1 || box.bottom > area.bottom + 1) return;
-    const canvas = link.firstElementChild || link.ownerDocument.createElement("canvas");
-    const scaleX = source.width / area.width, scaleY = source.height / area.height;
-    canvas.width = Math.ceil(box.width * scaleX);
-    canvas.height = Math.ceil(box.height * scaleY);
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.drawImage(source, (box.left - area.left) * scaleX, (box.top - area.top) * scaleY,
-      box.width * scaleX, box.height * scaleY, 0, 0, canvas.width, canvas.height);
-
-    // 用底色到文字墨色的明度差反推字形覆盖率，保留原字形和抗锯齿边缘。
-    const image = context.getImageData(0, 0, canvas.width, canvas.height);
-    const data = image.data;
-    const counts = new Uint32Array(256);
-    const level = offset => Math.round((data[offset] * 3 + data[offset + 1] * 6 + data[offset + 2]) / 10);
-    let lo = 255, hi = 0, paper = -1, paperPixel = 0;
-    for (let offset = 0; offset < data.length; offset += 4) {
-      if (!data[offset + 3]) continue;
-      const value = level(offset);
-      counts[value]++;
-      if (paper < 0 || counts[value] > counts[paper]) {
-        paper = value;
-        paperPixel = offset;
-      }
-      lo = Math.min(lo, value);
-      hi = Math.max(hi, value);
-    }
-    const contrast = paper - lo >= hi - paper ? lo - paper : hi - paper;
-    if (Math.abs(contrast) < 12) return;
-    const paperColor = data.slice(paperPixel, paperPixel + 3);
-    for (let offset = 0; offset < data.length; offset += 4) {
-      if (!data[offset + 3]) continue;
-      const coverage = (level(offset) - paper) / contrast;
-      if (coverage <= 0) {
-        data[offset + 3] = 0;
-        continue;
-      }
-      for (let channel = 0; channel < 3; channel++) {
-        data[offset + channel] = paperColor[channel] + (ink[channel] - paperColor[channel]) * coverage;
-      }
-    }
-    context.putImageData(image, 0, 0);
-    if (!canvas.parentNode) link.appendChild(canvas);
-    return true;
-  }
-
   function webEngineSelected(payload = {}) {
     if (payload.forceAPI === true) return false;
     return U.getPref("chatEngine", DEFAULT_CHAT_ENGINE) === "deepseek_web"
@@ -2409,11 +2359,6 @@
           const page = viewer.getPageView(index - 1)?.div;
           const selector = `[data-reference="${kind}:${number}"]`;
           let link;
-          const hasBlueGlyph = candidate => {
-            const glyphs = candidate.querySelector("canvas");
-            const pixels = glyphs?.getContext("2d").getImageData(0, 0, glyphs.width, glyphs.height).data;
-            return pixels?.some((value, offset) => offset % 4 === 2 && value > pixels[offset - 2] + 55);
-          };
           for (let i = 0; i < 30 && !link; i++) {
             reader.refreshNativePDFReferences?.();
             link = page?.querySelector(selector);
@@ -2433,19 +2378,21 @@
             link = Array.from(page.querySelectorAll(selector)).find(candidate => {
               const rect = candidate.getBoundingClientRect();
               const hit = pdf.document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
-              return hit === candidate && hasBlueGlyph(candidate);
+              return hit === candidate;
             });
             if (!link) await U.sleep(75);
           }
           if (!link) {
-            referencePointAttempts.push([kind, index, "no-visible-blue-text"]);
+            referencePointAttempts.push([kind, index, "no-visible-link"]);
             continue;
           }
           const box = link.getBoundingClientRect();
           const target = pdf.document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
           referencePointAttempts.push([kind, index, target?.dataset.reference || target?.localName || "offscreen"]);
+          const linkStyle = pdf.getComputedStyle(link);
           if (target !== link || link.localName !== "button" || link.getAttribute("href") !== null
-              || pdf.getComputedStyle(link).borderBottomWidth !== "0px") continue;
+              || link.childElementCount || linkStyle.backgroundColor !== "rgba(0, 0, 0, 0)"
+              || linkStyle.borderBottomWidth !== "0px") continue;
           const showsReference = () => !card.hidden
             && (kind === "citation" ? [...card.querySelectorAll(".layout-link-preview-citation")]
               .some(entry => entry.textContent === citation)
@@ -6553,8 +6500,6 @@
           if (document) SentenceHighlight.retheme(document, theme);
           if (this.sendToPage(runtime, { type: "event", payload: { type: "reader-theme", attachmentID, theme } })) {
             lastTheme = identity;
-            runtime.refreshNativePDFReferences?.();
-            runtime.translationReader?.refreshNativePDFReferences?.();
           }
         }
         catch (error) { this.log(`读取 PDF 阅读主题失败: ${error}`); }
@@ -7345,13 +7290,20 @@
           style.textContent = `
             #viewerContainer { overflow: auto !important; }
             .pdfViewer { padding-bottom: 24px !important; }
-            .litmtrans-reference-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
-            .litmtrans-reference-link {
-              position: absolute; display: block; pointer-events: auto; cursor: pointer;
-              margin: 0; padding: 0; border: 0; background: transparent; color: var(--litmtrans-reference-ink);
+            .litmtrans-reference-layer { display: contents; }
+            .litmtrans-reference-tint {
+              display: none; position: absolute; z-index: 1; pointer-events: none;
+              background: #1767bf; mix-blend-mode: screen;
             }
-            .litmtrans-reference-link > canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
-            .litmtrans-reference-link:hover { box-shadow: 0 1px currentColor; }
+            :root[data-litmtrans-reference-white] .litmtrans-reference-tint { display: block; }
+            .litmtrans-reference-link {
+              position: absolute; z-index: 20; display: block; pointer-events: auto; cursor: pointer;
+              appearance: none; margin: 0; padding: 0; border: 0; background: transparent; color: #3b82f6;
+            }
+            .litmtrans-reference-link[data-reference-marker] { box-shadow: inset 0 -1px currentColor; }
+            :root[data-litmtrans-reference-white] .litmtrans-reference-link[data-tinted] { box-shadow: none; }
+            .litmtrans-reference-link:hover,
+            :root[data-litmtrans-reference-white] .litmtrans-reference-link[data-tinted]:hover { box-shadow: 0 1px currentColor; }
             .litmtrans-reference-link:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
           `;
           pdfWindow.document.head.appendChild(style);
@@ -7542,30 +7494,7 @@
             }
             this.sendToPage(runtime, { type: "event", payload: { type: "native-pdf-reference-hover", pane, reference } });
           };
-          const paintReferenceLinks = (page, entry, force) => {
-            const canvas = page.querySelector(".canvasWrapper canvas");
-            if (!canvas?.width || !entry.layer.children.length) return;
-            const workbench = runtime.browser.contentDocument;
-            const color = workbench.defaultView.getComputedStyle(workbench.documentElement)
-              .getPropertyValue("--reader-link").trim() || "#0969da";
-            if (!force && entry.canvas === canvas && entry.color === color) return;
-            const sample = page.ownerDocument.createElement("canvas");
-            sample.width = sample.height = 1;
-            const context = sample.getContext("2d");
-            context.fillStyle = color;
-            context.fillRect(0, 0, 1, 1);
-            const ink = context.getImageData(0, 0, 1, 1).data;
-            entry.layer.style.setProperty("--litmtrans-reference-ink", color);
-            let painted = false;
-            for (const link of entry.layer.children) {
-              if (paintPDFReferenceInk(link, canvas, ink)) painted = true;
-            }
-            if (painted) {
-              entry.canvas = canvas;
-              entry.color = color;
-            }
-          };
-          const renderReferenceLinks = async (pageView, force = false) => {
+          const renderReferenceLinks = async pageView => {
             const pdfPage = pageView?.pdfPage;
             const page = pageView?.div;
             const keys = runtime.nativePDFReferenceKeys;
@@ -7573,13 +7502,8 @@
             const key = [...keys].join("|");
             const textLayer = page.querySelector(".textLayer")?.firstChild?.parentElement;
             const previous = referencePages.get(page);
-            if (previous?.key === key) {
-              if (previous.pending) return;
-              if (previous.layer?.isConnected && previous.textLayer === textLayer) {
-                paintReferenceLinks(page, previous, force);
-                return;
-              }
-            }
+            if (previous?.key === key && previous.textLayer === textLayer
+                && (previous.pending || previous.layer?.isConnected)) return;
             previous?.layer?.remove();
             const entry = { key, textLayer, pending: true };
             referencePages.set(page, entry);
@@ -7592,6 +7516,7 @@
               layer.className = "litmtrans-reference-layer";
               const bibliography = runtime.nativePDFBibliographyBoxes.get(Number(page.dataset.pageNumber)) || [];
               const eligible = ref => (ref.numbers || [ref.number]).every(number => keys.has(`${ref.kind}:${number}`));
+              let measuredRects = false;
               let text = index.text;
               let refs = SentenceHighlight.pdfReferenceLinks(text).filter(eligible);
               let rectsFor = ref => index.rects(ref.start, ref.end);
@@ -7600,6 +7525,7 @@
                 const measured = SentenceHighlight.pdfReferenceLinks(layerText).filter(eligible);
                 const signature = values => values.map(ref => [ref.kind, ...(ref.numbers || [ref.number])].join(":")).join("|");
                 if (measured.length && signature(measured) === signature(refs)) {
+                  measuredRects = true;
                   text = layerText;
                   refs = measured;
                   rectsFor = ref => {
@@ -7622,7 +7548,20 @@
                   link.type = "button";
                   link.tabIndex = segment === 0 ? 0 : -1;
                   link.setAttribute("aria-label", text.slice(ref.start, ref.end));
-                  link.style.cssText = `left:${left * 100}%;top:${top * 100}%;width:${(right - left) * 100}%;height:${(bottom - top) * 100}%`;
+                  const position = `left:${left * 100}%;top:${top * 100}%;width:${(right - left) * 100}%;height:${(bottom - top) * 100}%`;
+                  link.style.cssText = position;
+                  if (translatedPane) {
+                    link.dataset.referenceMarker = "";
+                    // 白底上只给精确定位的字形着色。滤色保留白纸和原字形像素位置。
+                    if (measuredRects) {
+                      const tint = pdfWindow.document.createElement("span");
+                      tint.className = "litmtrans-reference-tint";
+                      tint.setAttribute("aria-hidden", "true");
+                      tint.style.cssText = position;
+                      layer.appendChild(tint);
+                      link.dataset.tinted = "";
+                    }
+                  }
                   const show = () => sendReference(ref, link);
                   const hide = () => sendReference(null);
                   link.addEventListener("mouseenter", show, false, true);
@@ -7639,14 +7578,17 @@
               }
               entry.layer = layer;
               page.appendChild(layer);
-              paintReferenceLinks(page, entry, force);
             } finally {
               entry.pending = false;
             }
           };
           const loadRenderedReferencePage = event => {
+            if (translatedPane) {
+              const paper = this.pdfReaderTheme(readerState).background.toLowerCase();
+              pdfWindow.document.documentElement.toggleAttribute("data-litmtrans-reference-white", /^#(?:fff|ffffff|ffffffff)$/.test(paper));
+            }
             const pageView = pdfViewer.getPageView((event?.pageNumber || pdfViewer.currentPageNumber || 1) - 1);
-            void renderReferenceLinks(pageView, Boolean(event?.source)).catch(error => this.log(`建立PDF引用链接失败：${error?.message || error}`));
+            void renderReferenceLinks(pageView).catch(error => this.log(`建立PDF引用链接失败：${error?.message || error}`));
           };
           readerState.refreshNativePDFReferences = () => {
             if (!runtime.nativePDFReferenceKeys?.size) {
