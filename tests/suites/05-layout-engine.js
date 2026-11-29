@@ -2357,9 +2357,10 @@ function testSingleLineTextInkAbstractRegionBoundary() {
     ${stream('abstract', 'data-abstract-body="1"', 'abstract')}
     ${stream('multiline', 'data-abstract-body="1"', 'text', 'multi')}
     ${stream('inherited', 'data-body-style-inherited="1"')}
+    ${stream('reduced', 'data-text-font-before-reduction="16px"')}
     <div id="title" class="layout-block type-title" style="font-size:16px">标题</div>
     </div></div><div id="source-layout"><div class="layout-page">${stream('original')}</div></div></body></html>`);
-  const protectedIDs = ['body', 'abstract', 'multiline', 'inherited', 'title', 'original'];
+  const protectedIDs = ['body', 'abstract', 'multiline', 'inherited', 'reduced', 'title', 'original'];
   const originals = protectedIDs.map(id => document.getElementById(id).outerHTML);
   const fit = vm.runInNewContext(`${helper}\nfitSingleLineTextInk`, {
     document: { createElement: () => ({ getContext: () => ({}) }) },
@@ -2391,7 +2392,8 @@ async function testManualBodyFontRemainsUnconstrained() {
   const manual = source.slice(source.indexOf('  function applyLayoutBodyFont('), source.indexOf('  function applyLayoutFitSnapshot('));
   const finalize = source.slice(source.indexOf('  function finalizeLayoutTypography('), source.indexOf('  // A layout solve'));
   const solve = source.slice(source.indexOf('  async function runLayoutFit('), source.indexOf('  // The initial paint and ResizeObserver'));
-  const body = { dataset: {}, style: { fontSize: '8px', lineHeight: '1.4' } };
+  const body = { dataset: { styleKind: 'body_text' }, matches: () => false, style: { fontSize: '8px', lineHeight: '1.4',
+    setProperty(_name, value, priority) { this.lineHeight = value; this.priority = priority; } } };
   const sourceBody = { dataset: {}, style: { fontSize: '8px', lineHeight: '1.4' } };
   const rootNode = { classList: { add() {}, remove() {} }, querySelectorAll: () => [layoutPage] };
   const layoutPage = { isConnected: true, clientWidth: 600, clientHeight: 800, dataset: {}, style: {},
@@ -2400,13 +2402,15 @@ async function testManualBodyFontRemainsUnconstrained() {
   const state = { layoutFontPt: 18 };
   let automaticFits = 0;
   let released = 0;
+  let fittedFont = '8px';
   const api = vm.runInNewContext(`${manual}\n${finalize}\n${solve}\n({runLayoutFit, applyLayoutBodyFont})`, {
     state, document: {}, fitLayoutTables() {}, demoteFalseSingleLineText() {}, publishCompactLayoutDebugLabels() {},
+    getComputedStyle: node => ({ fontSize: node.style.fontSize, lineHeight: '14.4px' }),
     layoutFitPageKey: () => 'current', restoreLayoutFitSnapshot: async () => new Set(),
-    fitLayoutPages: () => { automaticFits++; body.style.fontSize = '8px'; body.style.lineHeight = '1.4'; },
-    inheritFinalDualColumnBodyFont: () => assert.equal(body.style.fontSize, '8px', 'style inheritance must finish before the manual override'),
+    fitLayoutPages: () => { automaticFits++; body.style.fontSize = fittedFont; body.style.lineHeight = '1.4'; },
+    inheritFinalDualColumnBodyFont: () => assert.equal(body.style.fontSize, fittedFont, 'style inheritance must finish before the manual override'),
     inheritFinalTextRegionBodyFont() {}, fitLayoutFormulas() {}, fitSingleLineTextInk() {}, clampTranslatedCodeOverflow: () => false,
-    releaseBodyLeading: () => { released++; assert.equal(body.style.fontSize, '8px'); },
+    releaseBodyLeading: () => { released++; assert.equal(body.style.fontSize, fittedFont); },
     saveLayoutFitSnapshot: () => { layoutPage.dataset.layoutFitKey = 'current'; }
   });
   await api.runLayoutFit([layoutPage]);
@@ -2425,6 +2429,15 @@ async function testManualBodyFontRemainsUnconstrained() {
   delete layoutPage.dataset.layoutFitKey;
   await api.runLayoutFit([layoutPage]);
   assert.equal(body.style.fontSize, '8px', 'clearing the manual choice must restore automatic fitting');
+  fittedFont = '10.67px'; // 8pt，按拟合字号保留两位小数。
+  body.dataset.equationDense = '1';
+  delete layoutPage.dataset.layoutFitKey;
+  await api.runLayoutFit([layoutPage]);
+  assert.equal(body.style.fontSize, '10.00px', 'automatic body text at 8pt must shrink by 0.5pt');
+  assert.equal(body.style.lineHeight, '14.4px', 'shrinking must preserve the computed line height in pixels');
+  assert.equal(body.style.priority, 'important', 'fixed leading must override compact equation leading');
+  await api.runLayoutFit([layoutPage]);
+  assert.equal(body.style.fontSize, '10.00px', 'an already fitted page must not be reduced again');
   const engine = source.slice(source.indexOf('  function runLayoutParityEngine('), source.indexOf('  // Route the inspection hook'));
   assert(!engine.includes('applyLayoutBodyFont('), 'the automatic collision engine must never consume manual overrides');
   const fit = source.slice(source.indexOf('  function fitLayoutPages('), source.indexOf('  // A layout solve'));
@@ -2442,6 +2455,39 @@ async function testManualBodyFontRemainsUnconstrained() {
     }
   });
   assert(finalAudit);
+}
+
+function testFinalTextFontReduction() {
+  const { parseHTML } = require('linkedom');
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const helper = source.slice(source.indexOf('  function reduceFinalLayoutTextFont('), source.indexOf('  // A layout solve'));
+  const { document } = parseHTML(`<div id="translation-layout"><div class="layout-page">
+    <div id="body" class="layout-flow-stream" data-style-kind="body_text" style="font-size:12px;line-height:1.4">正文</div>
+    <div id="abstract" class="layout-block layout-text type-abstract" style="font-size:12px;line-height:1.4">摘要 <span class="katex" style="font-size:90%">x</span></div>
+    <div id="caption" class="layout-block layout-text type-image_caption" style="font-size:10.67px;line-height:1.4">图注</div>
+    <div id="small" class="layout-flow-stream" style="font-size:10.66px;line-height:1.4">脚注</div>
+    <div id="title" class="layout-block layout-text type-title" style="font-size:12px">标题</div>
+    <div id="formula" class="layout-block layout-formula type-interline_equation" style="font-size:12px">独立公式</div>
+    <div id="fallback" class="layout-block layout-text type-equation" style="font-size:12px">独立公式文本</div>
+    <div id="number" class="layout-block layout-text type-formula_number" style="font-size:12px">(1)</div>
+  </div></div><div id="source-layout"><div class="layout-page">
+    <div id="original" class="layout-flow-stream" style="font-size:12px">原文</div>
+  </div></div>`);
+  const node = id => document.getElementById(id);
+  const originalMath = node('abstract').querySelector('.katex').outerHTML;
+  const apply = vm.runInNewContext(`${helper}\nreduceFinalLayoutTextFont`, {
+    state: { layoutFontPt: 9 },
+    getComputedStyle: node => ({ fontSize: node.style.fontSize, lineHeight: `${parseFloat(node.style.fontSize) * 1.4}px` })
+  });
+  apply([...document.querySelectorAll('.layout-page')]);
+  assert.equal(node('abstract').style.fontSize, '11.33px');
+  assert.equal(parseFloat(node('abstract').style.lineHeight).toFixed(2), '16.80');
+  assert.equal(node('abstract').querySelector('.katex').outerHTML, originalMath, 'inline math keeps its text-relative size');
+  assert.equal(node('caption').style.fontSize, '10.00px');
+  assert.equal(node('small').style.fontSize, '10.66px');
+  for (const id of ['body', 'title', 'formula', 'fallback', 'number', 'original']) {
+    assert.equal(node(id).style.fontSize, '12px', id);
+  }
 }
 
 function testPaddlePageFurnitureFrameCoordinates() {
@@ -2767,10 +2813,10 @@ function testTitleClusterShrinksUntilEveryTitleFits() {
     textRectsInPage: node => [{ bottom: 10 + node.fontSize }],
     layoutControlFontSize: node => node.fontSize,
     applyGroup: ([node], size) => { node.fontSize = size; },
-    textCollisionDetails: ([node]) => node.fontSize === 15,
+    textCollisionDetails: ([node]) => node.fontSize === 13,
   });
   shrink([[tall, short], [anotherCluster], [articleTitle]]);
-  assert.deepEqual([tall.fontSize, short.fontSize, anotherCluster.fontSize, articleTitle.fontSize], [14.75, 14.75, 20, 18]);
+  assert.deepEqual([tall.fontSize, short.fontSize, anotherCluster.fontSize, articleTitle.fontSize], [12.75, 12.75, 20, 15.5]);
 }
 
 function testInheritedBodyAlignmentSnapshot() {
@@ -2791,8 +2837,19 @@ function testInheritedBodyAlignmentSnapshot() {
   assert.equal(restore([page], snapshot).size, 1);
   assert.equal(node.style.priority, 'important', 'restored equation text must retain its measured leading instead of falling back to compact CSS');
   assert.equal(node.dataset.bodyLeadingBeforeRelease, '1.02', 'restored layouts must remember the automatic leading for a future refit');
+  const paragraph = { style: {} };
+  node.querySelector = () => paragraph;
+  Object.assign(snapshot.pages[0].styles[0], {
+    fontSize: '11.33px', lineHeight: '16.2px', textFontBeforeReduction: '12px', textLeadingBeforeReduction: '1.35',
+    singleLineTop: '-0.25px'
+  });
+  assert.equal(restore([page], snapshot).size, 1);
+  assert.equal(node.style.lineHeight, '16.2px');
+  assert.equal(node.style.priority, 'important');
+  assert.equal(paragraph.style.top, '-0.25px');
   const resetHelper = source.slice(source.indexOf('  function resetBodyLeadingRelease('), source.indexOf('  function releaseBodyLeading('));
   vm.runInNewContext(`${resetHelper}\nresetBodyLeadingRelease(testPages)`, { testPages: [page] });
+  assert.equal(node.style.fontSize, '12px', 'a fresh fit must start from the font before the final reduction');
   assert.equal(node.style.lineHeight, '1.02');
   assert.equal(node.style.priority, '');
   assert.equal(node.dataset.bodyLeadingBeforeRelease, undefined);
@@ -3060,6 +3117,7 @@ async function testDocumentCleanupRemovesGeneratedPDFsAndFontOnly() {
     testLayoutFontMemoryFollowsRulesVersion,
     testSingleLineTextInkAbstractRegionBoundary,
     testManualBodyFontRemainsUnconstrained,
+    testFinalTextFontReduction,
     testBoundedBodyLeadingRelease,
     testProseStartingLeadingBoundaries,
     testPaddlePageFurnitureFrameCoordinates,

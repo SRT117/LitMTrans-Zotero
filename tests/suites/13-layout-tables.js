@@ -817,6 +817,7 @@ module.exports = function (env) {
     const remember = source.slice(source.indexOf("  async function rememberTableDisplay("), source.indexOf("  function queueTableOpenCheck("));
     const open = source.slice(source.indexOf("  function queueTableOpenCheck("), source.indexOf("  async function changeTablePreference("));
     const pdf = source.slice(source.indexOf("  async function createLayoutPDFAttachmentsAfterTranslation("), source.indexOf("  function tableDocumentKey("));
+    const status = source.slice(source.indexOf("  function setStatus("), source.indexOf("  function restoreIdleStatus("));
     for (const scenario of ["deferred", "declined", "accepted", "superseded", "already-current", "recover-no-pdf", "preserve-pending", "unknown-pdf"]) {
       let finishStatus, generated = 0, asked = 0, layoutIdentity = "new";
       const pendingStatus = new Promise(resolve => { finishStatus = resolve; });
@@ -828,9 +829,16 @@ module.exports = function (env) {
       const state = { mode: "layout", readerView: "both", data: { item: { documentID: "paper", ...meta, layoutPDFIdentity: scenario === "already-current" ? "new" : "old" },
         parsed: { hasLayout: true }, layout: { meta: { complete: true }, model: { pages: [{}] } } },
         settings: { targetLanguage: "简体中文", translateTables: scenario !== "declined" }, running: new Set() };
+      const chip = {};
+      let paintedFrames = 0, savedNotices = 0;
       let sandbox;
       sandbox = vm.createContext({ state, document: { hidden: false, querySelector: () => null, body: { dataset: {} } },
-        els: { "translate-tables-check": {} }, setTimeout, updateOperationUI() {}, updateAnnouncementUI() {},
+        els: { "translate-tables-check": {}, "document-state": chip, "progress-label": {} },
+        setTimeout, updateOperationUI() {}, updateAnnouncementUI() {}, normalizeUserMessage: text => text,
+        nextLayoutPaint: async () => {
+          assert.equal(chip.className, "status-chip status-running", "the header must show PDF activity before expensive preparation");
+          paintedFrames++;
+        },
         hostCall: (method, payload) => {
           if (method === "table-translation-status") return pendingStatus;
           if (method === "layout-pdf-attachment-status") return { hasExisting };
@@ -848,15 +856,22 @@ module.exports = function (env) {
           return scenario === "accepted" || scenario === "superseded";
         },
         updateTableDisplay() {},
-        toast: message => assert.fail(message), layoutPDFExportIdentity: () => layoutIdentity, addLog() {},
+        toast: (message, kind) => { assert.equal(kind, "success", message); savedNotices++; },
+        layoutPDFExportIdentity: () => layoutIdentity, addLog() {},
         hasCurrentTranslationForExport: () => true, waitForLayoutPDFReady: async () => true,
         withLayoutPaintPrintRoot: async callback => {
           assert.equal(vm.runInContext("tableInteraction", sandbox), false, "PDF generation must wait until the table interaction lock is released");
+          const expectedStatus = hasExisting ? "正在更新PDF附件…" : "正在生成PDF附件…";
+          assert.equal(chip.textContent, expectedStatus);
+          vm.runInContext('setStatus("可阅读", null, "success")', sandbox);
+          assert.equal(chip.textContent, expectedStatus, "normal status updates must not hide PDF activity");
+          assert.equal(paintedFrames, 2);
           generated++;
           return callback(1, {});
         } });
       vm.runInContext('let startupNoticeGateClosed=true,exportBusy=false,tableInteraction=false,tablePreferenceSaving=false,tablePreferenceRevision=0,tableOpenChecked="",tableOpenResolved="",imageOpenResolved="",tableDecisionQueue=Promise.resolve();\n'
-        + keyAndWait + tasks + remember + pdf + open, sandbox);
+        + keyAndWait + tasks + remember + pdf + open + status, sandbox);
+      vm.runInContext('setStatus("已就绪", null, "success")', sandbox);
       vm.runInContext("queueTableOpenCheck(); queueLayoutPDFAttachmentsAfterFinalPublication();", sandbox);
       await Promise.resolve();
       assert.equal(generated, 0, "an unfinished opening check must defer generation");
@@ -872,6 +887,9 @@ module.exports = function (env) {
       }
       assert.equal(asked, hasExisting ? 1 : 0, scenario);
       assert.equal(generated, ["deferred", "recover-no-pdf", "accepted"].includes(scenario) ? 1 : 0, scenario);
+      assert.equal(chip.textContent, generated ? "可阅读" : "已就绪", "the header must restore the latest document status");
+      assert.equal(chip.className, "status-chip status-success");
+      assert.equal(savedNotices, generated);
       assert.equal(state.data.item.tablePDFPending, Boolean(meta.tablePDFPending), "reader and persisted pending flags must agree");
       if (scenario === "recover-no-pdf") assert.equal(meta.tablePDFPending, false, "reopening without old PDFs must repair a persisted stale flag");
       if (["preserve-pending", "unknown-pdf"].includes(scenario)) assert.equal(meta.tablePDFPending, true, "existing or uncertain PDFs must retain an earlier refusal");
@@ -900,7 +918,7 @@ module.exports = function (env) {
       const sandbox = vm.createContext({ state, document: { hidden: false, querySelector: () => null, body: { dataset: {} } },
         els: { "translate-tables-check": {}, "manual-translation-dialog": { close() {} } }, setTimeout,
         updateOperationUI() {}, updateAnnouncementUI() {}, updateTableDisplay() {}, addLog() {},
-        toast: message => assert.fail(message), tableDecision: async () => true,
+        toast: (message, kind) => assert.equal(kind, "success", message), tableDecision: async () => true,
         hasCurrentTranslationForExport: () => true, layoutPDFExportIdentity: () => "completed-layout:pdf-26",
         createLayoutPDFAttachmentsAfterTranslation: async () => { generated++; return {}; },
         setData: data => { state.data = data; },

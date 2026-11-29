@@ -65,6 +65,8 @@
     // response remains a fallback when that event is lost.
     layoutPublicationRevision: 0,
     layoutPDFGenerationKey: "",
+    layoutPDFAttachmentStatus: "",
+    documentStatus: { text: "正在连接Zotero…", kind: "neutral" },
     reasoning: "",
     expandedReasoningIDs: new Set(),
     pendingImages: [],
@@ -96,7 +98,7 @@
     exportSelectedKind: ""
   };
   // Bump when the print snapshot format changes.
-  const LAYOUT_PDF_EXPORT_REVISION = 30;
+  const LAYOUT_PDF_EXPORT_REVISION = 32;
   let readerPrintSnapshotTask = Promise.resolve();
   // 开发诊断仍保留在日志和状态中，但暂不展示给普通用户。
   const SHOW_DEVELOPMENT_PROBES_IN_USER_UI = false;
@@ -749,6 +751,14 @@
       state.progress = Math.max(0, Math.min(100, Number(progress)));
       els["progress-bar"].style.width = `${state.progress}%`;
     }
+    state.documentStatus = { text, kind };
+    renderDocumentStatus();
+  }
+
+  function renderDocumentStatus() {
+    const { text, kind } = state.layoutPDFAttachmentStatus
+      ? { text: state.layoutPDFAttachmentStatus, kind: "running" }
+      : state.documentStatus;
     const chip = els["document-state"];
     chip.textContent = text;
     chip.title = text;
@@ -3082,8 +3092,12 @@
 
   function resetBodyLeadingRelease(pages) {
     for (const page of pages) {
-      for (const node of page.querySelectorAll('[data-body-leading-before-release]')) {
-        node.style.setProperty('line-height', node.dataset.bodyLeadingBeforeRelease);
+      for (const node of page.querySelectorAll('[data-body-leading-before-release], [data-text-font-before-reduction]')) {
+        const { textFontBeforeReduction, textLeadingBeforeReduction, bodyLeadingBeforeRelease } = node.dataset;
+        if (textFontBeforeReduction !== undefined) node.style.fontSize = textFontBeforeReduction;
+        node.style.setProperty('line-height', bodyLeadingBeforeRelease ?? textLeadingBeforeReduction);
+        delete node.dataset.textFontBeforeReduction;
+        delete node.dataset.textLeadingBeforeReduction;
         delete node.dataset.bodyLeadingBeforeRelease;
       }
     }
@@ -3157,11 +3171,35 @@
     applyLayoutBodyFont(pages);
   }
 
+  function reduceFinalLayoutTextFont(pages) {
+    const selector = '.layout-flow-stream, .layout-block.layout-text';
+    const excluded = '.layout-title, .type-title, .layout-formula, .type-formula_number, .type-interline_equation, .type-equation, .type-inline_equation, .type-block_equation, .type-table_body, .type-chart_body, .type-image_body';
+    const adjustments = [];
+    for (const page of pages) {
+      if (page.closest('#source-layout')) continue;
+      for (const node of page.querySelectorAll(selector)) {
+        if (node.matches(excluded)) continue;
+        if (state.layoutFontPt > 0 && (node.dataset.styleKind === 'body_text' || node.dataset.bodyStyleInherited === '1')) continue;
+        const computed = getComputedStyle(node);
+        const fontPx = parseFloat(computed.fontSize);
+        const pxPerPt = (4 / 3) * Number(node.dataset.layoutFontScale || 1);
+        if (fontPx < 8 * pxPerPt) continue;
+        adjustments.push({ node, fontPx: fontPx - 0.5 * pxPerPt, lineHeight: computed.lineHeight });
+      }
+    }
+    for (const { node, fontPx, lineHeight } of adjustments) {
+      node.dataset.textFontBeforeReduction = node.style.fontSize;
+      node.dataset.textLeadingBeforeReduction = node.style.lineHeight;
+      node.style.setProperty('line-height', lineHeight, node.dataset.equationDense === '1' ? 'important' : '');
+      node.style.fontSize = `${fontPx.toFixed(2)}px`;
+    }
+  }
+
   // A layout solve is expensive because it measures real glyph rectangles.
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 29;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 32;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3256,17 +3294,23 @@
     }
     for (const { page, pageKey, record, nodes } of plans) {
       for (let index = 0; index < nodes.length; index++) {
-        nodes[index].style.fontSize = record.styles[index].fontSize;
-        nodes[index].style.lineHeight = record.styles[index].lineHeight;
-        if (record.styles[index].bodyLeadingBeforeRelease !== undefined) {
-          nodes[index].dataset.bodyLeadingBeforeRelease = record.styles[index].bodyLeadingBeforeRelease;
-          if (nodes[index].dataset.equationDense === '1') {
-            nodes[index].style.setProperty('line-height', record.styles[index].lineHeight, 'important');
-          }
-        } else delete nodes[index].dataset.bodyLeadingBeforeRelease;
-        nodes[index].style.textAlign = record.styles[index].textAlign || '';
-        if (record.styles[index].bodyStyleInherited === '1') nodes[index].dataset.bodyStyleInherited = '1';
-        else delete nodes[index].dataset.bodyStyleInherited;
+        const node = nodes[index];
+        const style = record.styles[index];
+        node.style.fontSize = style.fontSize;
+        node.style.lineHeight = style.lineHeight;
+        node.style.textAlign = style.textAlign || '';
+        for (const key of ['bodyLeadingBeforeRelease', 'textFontBeforeReduction', 'textLeadingBeforeReduction', 'bodyStyleInherited']) {
+          if (style[key] !== undefined) node.dataset[key] = style[key];
+          else delete node.dataset[key];
+        }
+        if (node.dataset.equationDense === '1'
+            && (style.bodyLeadingBeforeRelease !== undefined || style.textFontBeforeReduction !== undefined)) {
+          node.style.setProperty('line-height', style.lineHeight, 'important');
+        }
+        if (style.singleLineTop !== undefined) {
+          const paragraph = node.querySelector(':scope > .flow-para');
+          if (paragraph) paragraph.style.top = style.singleLineTop;
+        }
       }
       page.dataset.layoutFitKey = pageKey;
       restored.add(page);
@@ -3314,6 +3358,10 @@
           key: layoutFitPageKey(page),
           styles: nodes.map(node => ({ fontSize: node.style.fontSize, lineHeight: node.style.lineHeight, textAlign: node.style.textAlign,
             ...(node.dataset.bodyLeadingBeforeRelease !== undefined ? { bodyLeadingBeforeRelease: node.dataset.bodyLeadingBeforeRelease } : {}),
+            ...(node.dataset.textFontBeforeReduction !== undefined ? {
+              textFontBeforeReduction: node.dataset.textFontBeforeReduction, textLeadingBeforeReduction: node.dataset.textLeadingBeforeReduction,
+              singleLineTop: node.querySelector(':scope > .flow-para')?.style.top || undefined
+            } : {}),
             ...(node.dataset.bodyStyleInherited === '1' ? { bodyStyleInherited: '1' } : {}) }))
         };
       })
@@ -3386,6 +3434,7 @@
       finalizeLayoutTypography(pending);
       fitSingleLineTextInk(active);
       if (titleClusters?.length) shrinkTitleClusters(titleClusters);
+      reduceFinalLayoutTextFont(pending);
       saveLayoutFitSnapshot(active);
     }
     finally {
@@ -8531,38 +8580,50 @@
       if (!isCurrent()) return null;
       if (!accepted) return { declined: true };
     }
-    const parseRevisionID = state.data?.parsed?.meta?.parseRevisionID || "";
-    const replaceExisting = hasExisting;
-    if (state.data?.layout?.nativePDF) {
-      return hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, replaceExisting });
-    }
-    const needsExportPane = replaceExisting && (state.mode !== "layout" || state.readerView === "source");
-    const previousMode = state.mode, previousView = state.readerView;
+    const nativePDF = state.data?.layout?.nativePDF;
+    state.layoutPDFAttachmentStatus = hasExisting ? "正在更新PDF附件…" : nativePDF ? "正在挂载PDF附件…" : "正在生成PDF附件…";
+    renderDocumentStatus();
     try {
-      if (needsExportPane) {
-        state.mode = "layout";
-        state.readerView = "both";
-        renderMode();
-        await ensureTranslationLayoutExportPane();
+      // 先让状态显示出来，再准备打印页面和写入附件。
+      await nextLayoutPaint();
+      await nextLayoutPaint();
+      if (!isCurrent()) return null;
+      const parseRevisionID = state.data?.parsed?.meta?.parseRevisionID || "";
+      const replaceExisting = hasExisting;
+      if (nativePDF) {
+        return await hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, replaceExisting });
       }
-      if (!await waitForLayoutPDFReady()) return null;
-      if (!await waitForTableDecisionSlot(documentKey) || !isCurrent() || tablePreferenceSaving) return null;
-      exportBusy = true;
-      updateOperationUI();
+      const needsExportPane = replaceExisting && (state.mode !== "layout" || state.readerView === "source");
+      const previousMode = state.mode, previousView = state.readerView;
       try {
-        return await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
-          (isCurrent() ? hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting }) : null)
-        );
-      } finally {
-        exportBusy = false;
+        if (needsExportPane) {
+          state.mode = "layout";
+          state.readerView = "both";
+          renderMode();
+          await ensureTranslationLayoutExportPane();
+        }
+        if (!await waitForLayoutPDFReady()) return null;
+        if (!await waitForTableDecisionSlot(documentKey) || !isCurrent() || tablePreferenceSaving) return null;
+        exportBusy = true;
         updateOperationUI();
+        try {
+          return await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
+            (isCurrent() ? hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting }) : null)
+          );
+        } finally {
+          exportBusy = false;
+          updateOperationUI();
+        }
+      } finally {
+        if (needsExportPane && documentKey === tableDocumentKey()) {
+          state.mode = previousMode;
+          state.readerView = previousView;
+          renderMode();
+        }
       }
     } finally {
-      if (needsExportPane && documentKey === tableDocumentKey()) {
-        state.mode = previousMode;
-        state.readerView = previousView;
-        renderMode();
-      }
+      state.layoutPDFAttachmentStatus = "";
+      renderDocumentStatus();
     }
   }
 
@@ -8597,6 +8658,7 @@
         state.data.item.tablePDFPending = false;
         state.data.item.imagePDFPending = false;
         addLog(`已在文献条目下生成PDF附件：${attachments.translationTitle}、${attachments.comparisonTitle}`);
+        toast("译文和对照PDF附件已保存", "success");
       } catch (error) {
         if (state.layoutPDFGenerationKey !== key) return;
         state.layoutPDFGenerationKey = "";
@@ -15800,6 +15862,7 @@
     for (const page of pages || []) {
       if (page.closest('#source-layout')) continue;
       for (const node of page.querySelectorAll(selector)) {
+        if (node.dataset.textFontBeforeReduction !== undefined) continue;
         if (node.matches('.from-list, .toc-stream, [data-body-inherited="1"], [data-body-style-inherited="1"]')
             || node.dataset.textRegion) continue;
         const paragraphs = node.querySelectorAll(':scope > .flow-para');
@@ -16674,7 +16737,7 @@
   function shrinkTitleClusters(clusters) {
     const withinTitleBand = node => {
       const box = elementBoxInPage(node);
-      const bottom = box.top + 1.5 * (box.bottom - box.top);
+      const bottom = box.top + 1.3 * (box.bottom - box.top);
       return textRectsInPage(node).every(rect => rect.bottom <= bottom + .01);
     };
     for (const cluster of clusters) {
