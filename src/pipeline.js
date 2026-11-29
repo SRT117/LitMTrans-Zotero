@@ -173,7 +173,6 @@
         if (layout.meta?.complete && Object.keys(layout.translations || {}).length) {
           const pending = await this.storage.readJSON(this.nativeRenderPath(context.documentID, layout.meta.targetLanguage), null);
           layout.canRegenerateNativePDF = !layout.nativePDF || pending?.meta?.sourceFingerprint === layout.meta.sourceFingerprint;
-          layout.canUpdateNativePDF = Boolean(layout.nativePDF && layout.meta.nativeRenderVersion !== LitMTrans.BabelDocService.nativeRenderVersion);
         }
       }
       this.attachImageWidths(parsed, layout.model);

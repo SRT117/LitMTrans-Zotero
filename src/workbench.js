@@ -199,7 +199,7 @@
       "sync-scroll-check", "sentence-highlight-check", "sentence-highlight-control", "translate-tables-check", "translate-tables-control",
       "translate-images-check", "translate-images-control",
       "reader-font-input", "key-points-button", "paper-mindmap-button", "paper-logic-flow-button", "prompt-library-button",
-      "copy-source-markdown-button", "reparse-button", "supplement-ocr-button", "swap-panes-button", "debug-boxes-control", "debug-boxes-check", "reader-split", "source-pane", "translation-pane", "split-handle", "sidebar-split-handle",
+      "copy-source-markdown-button", "supplement-ocr-button", "swap-panes-button", "debug-boxes-control", "debug-boxes-check", "reader-split", "source-pane", "translation-pane", "split-handle", "sidebar-split-handle",
       "source-scroll", "translation-scroll", "source-placeholder", "translation-placeholder", "retry-source-pdf-button", "source-pdf", "source-content", "source-layout", "translation-content",
       "translation-layout", "translation-pdf", "retry-translation-pdf-button", "empty-actions", "empty-parse-only-button", "empty-parse-button", "native-pdf-selection-toolbar", "native-pdf-ask-button",
       "system-messages-button", "system-messages-badge", "system-messages-dialog", "task-messages-list", "system-messages-list", "close-system-messages",
@@ -803,9 +803,6 @@
     els["chat-document-button"].disabled = isChatRunning || isDocRunning;
     if (els["copy-source-markdown-button"]) {
       els["copy-source-markdown-button"].disabled = copySourceMarkdownBusy || state.running.has("parse");
-    }
-    if (els["reparse-button"]) {
-      els["reparse-button"].disabled = running;
     }
     if (els["supplement-ocr-button"]) {
       const detection = state.data?.layout?.model?.lineDetection;
@@ -1451,14 +1448,6 @@
     }
     if (els["copy-source-markdown-button"]) {
       els["copy-source-markdown-button"].hidden = !supportsStream;
-    }
-    if (els["reparse-button"]) {
-      const parserName = { mineru: "MinerU", paddle: "PaddleOCR", babeldoc: "BabelDoc" }[caps.parseProvider];
-      els["reparse-button"].hidden = !caps.canParse;
-      els["reparse-button"].textContent = parserName ? `解析服务 · ${parserName}` : "解析服务";
-      const scannedPages = caps.parseProvider === "babeldoc" ? state.data?.parsed?.meta?.scannedPages?.length : 0;
-      els["reparse-button"].title = scannedPages ? `${scannedPages} 页扫描内容未完整提取，可切换解析服务` : "选择本文献的解析服务";
-      els["reparse-button"].disabled = state.running.size > 0;
     }
   }
 
@@ -3171,7 +3160,13 @@
     applyLayoutBodyFont(pages);
   }
 
+  function usesOnlineLayoutTypography() {
+    const provider = state.data?.parsed?.meta?.parseProvider || state.data?.capabilities?.parseProvider || "mineru";
+    return provider === "mineru" || provider === "paddle";
+  }
+
   function reduceFinalLayoutTextFont(pages) {
+    if (!usesOnlineLayoutTypography()) return;
     const selector = '.layout-flow-stream, .layout-block.layout-text';
     const excluded = '.layout-title, .type-title, .layout-formula, .type-formula_number, .type-interline_equation, .type-equation, .type-inline_equation, .type-block_equation, .type-table_body, .type-chart_body, .type-image_body';
     const adjustments = [];
@@ -3199,7 +3194,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 32;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 34;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -5629,9 +5624,7 @@
     els["retry-translation-pdf-button"].hidden = !native || !visible || translatedPDF?.loading || translatedPDF?.available;
     const regenerate = document.getElementById("regenerate-native-pdf-button");
     if (regenerate) {
-      const update = state.data?.layout?.canUpdateNativePDF && !state.data?.layout?.canRegenerateNativePDF;
-      regenerate.hidden = !state.data?.layout?.canRegenerateNativePDF && !update;
-      regenerate.textContent = update ? "更新译文PDF" : "重试生成译文PDF";
+      regenerate.hidden = !state.data?.layout?.canRegenerateNativePDF;
       regenerate.disabled = state.running.size > 0;
     }
     renderNativePDFSelectionToolbar();
@@ -13656,10 +13649,6 @@
     els["supplement-ocr-button"]?.addEventListener("click", () => {
       void runAction("supplement-paddle-lines", {}, { success: "行信息补充完成" });
     });
-    els["reparse-button"]?.addEventListener("click", () => {
-      const missing = state.data?.capabilities?.parseProvider === "babeldoc" && state.data.parsed?.meta?.scannedPages?.length;
-      void chooseDocumentParser(missing ? `当前解析有 ${missing} 页扫描内容未完整提取。可以改用 MinerU 或 PaddleOCR。` : "");
-    });
     els["copy-source-markdown-button"]?.addEventListener("click", () => {
       if (copySourceMarkdownBusy || state.running.has("parse")) return;
       copySourceMarkdownBusy = true;
@@ -16734,6 +16723,19 @@
     return clusters;
   }
 
+  function clusterLayoutReaderTitles(titles) {
+    if (!usesOnlineLayoutTypography()) {
+      clusterTitleFontSizes(titles, 1.0);
+      return [];
+    }
+    const translatedTitles = titles.filter(node => node.closest('#translation-layout'));
+    clusterTitleFontSizes(titles.filter(node => !node.closest('#translation-layout')), 1.0);
+    const articleTitles = translatedTitles.filter(node => node.classList.contains('main-title'));
+    const sectionTitles = translatedTitles.filter(node => !node.classList.contains('main-title'));
+    const clusters = clusterTitleFontSizes(sectionTitles, 2.0); // 1.5pt
+    return [...clusters, ...articleTitles.map(node => [node])];
+  }
+
   function shrinkTitleClusters(clusters) {
     const withinTitleBand = node => {
       const box = elementBoxInPage(node);
@@ -17382,13 +17384,7 @@
         titleFillAreaThreshold: 0.42,
         titleFillDimensionThreshold: 0.72
       });
-      const titles = scopedNodes('.layout-block.type-title');
-      const translatedTitles = titles.filter(node => node.closest('#translation-layout'));
-      clusterTitleFontSizes(titles.filter(node => !node.closest('#translation-layout')), 1.0);
-      const articleTitles = translatedTitles.filter(node => node.classList.contains('main-title'));
-      const sectionTitles = translatedTitles.filter(node => !node.classList.contains('main-title'));
-      const titleClusters = clusterTitleFontSizes(sectionTitles, 2.0); // 1.5pt
-      titleClusters.push(...articleTitles.map(node => [node]));
+      const titleClusters = clusterLayoutReaderTitles(scopedNodes('.layout-block.type-title'));
       keepShortTitlesOnOneLine('.layout-block.type-title:not(.main-title)', {
         maxCharacters: 12,
         maxBorrowPx: 18,

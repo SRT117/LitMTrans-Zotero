@@ -2460,7 +2460,7 @@ async function testManualBodyFontRemainsUnconstrained() {
 function testFinalTextFontReduction() {
   const { parseHTML } = require('linkedom');
   const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
-  const helper = source.slice(source.indexOf('  function reduceFinalLayoutTextFont('), source.indexOf('  // A layout solve'));
+  const helper = source.slice(source.indexOf('  function usesOnlineLayoutTypography('), source.indexOf('  // A layout solve'));
   const { document } = parseHTML(`<div id="translation-layout"><div class="layout-page">
     <div id="body" class="layout-flow-stream" data-style-kind="body_text" style="font-size:12px;line-height:1.4">正文</div>
     <div id="abstract" class="layout-block layout-text type-abstract" style="font-size:12px;line-height:1.4">摘要 <span class="katex" style="font-size:90%">x</span></div>
@@ -2475,11 +2475,17 @@ function testFinalTextFontReduction() {
   </div></div>`);
   const node = id => document.getElementById(id);
   const originalMath = node('abstract').querySelector('.katex').outerHTML;
+  const meta = { parseProvider: 'babeldoc' };
   const apply = vm.runInNewContext(`${helper}\nreduceFinalLayoutTextFont`, {
-    state: { layoutFontPt: 9 },
+    state: { layoutFontPt: 9, settings: { parseProvider: 'paddle' }, data: { parsed: { meta } } },
     getComputedStyle: node => ({ fontSize: node.style.fontSize, lineHeight: `${parseFloat(node.style.fontSize) * 1.4}px` })
   });
-  apply([...document.querySelectorAll('.layout-page')]);
+  const pages = [...document.querySelectorAll('.layout-page')];
+  const localLayout = pages.map(page => page.outerHTML);
+  apply(pages);
+  assert.deepEqual(pages.map(page => page.outerHTML), localLayout, 'locally parsed text retains its typography');
+  meta.parseProvider = 'paddle';
+  apply(pages);
   assert.equal(node('abstract').style.fontSize, '11.33px');
   assert.equal(parseFloat(node('abstract').style.lineHeight).toFixed(2), '16.80');
   assert.equal(node('abstract').querySelector('.katex').outerHTML, originalMath, 'inline math keeps its text-relative size');
@@ -2802,6 +2808,28 @@ function testFinalBodyFontInheritanceCollisionRollback() {
   assert(solve.indexOf('      finalizeLayoutTypography(pending);') < solve.lastIndexOf('      saveLayoutFitSnapshot(active);'));
 }
 
+function testTitleTypographyUsesDocumentParseProvider() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const provider = source.slice(source.indexOf('  function usesOnlineLayoutTypography('), source.indexOf('  function reduceFinalLayoutTextFont('));
+  const helper = source.slice(source.indexOf('  function clusterLayoutReaderTitles('), source.indexOf('  function shrinkTitleClusters('));
+  const state = { settings: { parseProvider: 'paddle' }, data: { parsed: { meta: {} }, capabilities: { parseProvider: 'babeldoc' } } };
+  const title = (translated, article = false) => ({ closest: () => translated, classList: { contains: () => article } });
+  const original = title(false), section = title(true), article = title(true, true);
+  const titles = [original, section, article];
+  let calls = [];
+  const cluster = vm.runInNewContext(`${provider}\n${helper}\nclusterLayoutReaderTitles`, {
+    state, clusterTitleFontSizes: (nodes, gap) => { calls.push([Array.from(nodes), gap]); return [nodes]; },
+  });
+  assert.equal(cluster(titles).length, 0, 'BabelDoc titles must skip the final shrink');
+  assert.deepEqual(calls, [[titles, 1]]);
+  for (const parseProvider of ['mineru', 'paddle']) {
+    state.data.parsed.meta.parseProvider = parseProvider;
+    calls = [];
+    assert.deepEqual(Array.from(cluster(titles), group => Array.from(group)), [[section], [article]]);
+    assert.deepEqual(calls, [[[original], 1], [[section], 2]]);
+  }
+}
+
 function testTitleClusterShrinksUntilEveryTitleFits() {
   const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
   const helper = source.slice(source.indexOf('  function shrinkTitleClusters('), source.indexOf('  function renderedTextLineCount('));
@@ -3109,6 +3137,7 @@ async function testDocumentCleanupRemovesGeneratedPDFsAndFontOnly() {
     testLayoutPDFAttachmentReplacementKeepsLatest,
     testInheritedBodyAlignmentSnapshot,
     testTitleClusterShrinksUntilEveryTitleFits,
+    testTitleTypographyUsesDocumentParseProvider,
     testDualColumnBodyFontCandidateProtection,
     testOffsetSingleColumnBodyProfile,
     testOffsetBodyUnifiedFitPromotion,
