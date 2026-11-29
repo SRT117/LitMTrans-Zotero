@@ -96,7 +96,7 @@
     exportSelectedKind: ""
   };
   // Bump when the print snapshot format changes.
-  const LAYOUT_PDF_EXPORT_REVISION = 27;
+  const LAYOUT_PDF_EXPORT_REVISION = 30;
   let readerPrintSnapshotTask = Promise.resolve();
   // 开发诊断仍保留在日志和状态中，但暂不展示给普通用户。
   const SHOW_DEVELOPMENT_PROBES_IN_USER_UI = false;
@@ -3142,10 +3142,11 @@
     // Initial pass: shrink-only so oversized un-fitted formulas do not become
     // false body-text barriers during shared font iteration.
     fitLayoutFormulas(pages);
-    runLayoutParityEngine(wraps, false);
+    const titleClusters = runLayoutParityEngine(wraps, false);
     // Post-pass: adapt formulas to bbox and right-align equation numbers.
     fitLayoutFormulas(pages, { expand: true });
     enforceFinalTextCollisionSafety(pages);
+    return titleClusters;
   }
 
   function finalizeLayoutTypography(pages) {
@@ -3160,7 +3161,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 26;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 29;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3381,9 +3382,10 @@
         return;
       }
       // Any invalid page invalidates the shared document solution.
-      fitLayoutPages(pending);
+      const titleClusters = fitLayoutPages(pending);
       finalizeLayoutTypography(pending);
       fitSingleLineTextInk(active);
+      if (titleClusters?.length) shrinkTitleClusters(titleClusters);
       saveLayoutFitSnapshot(active);
     }
     finally {
@@ -8512,68 +8514,97 @@
     }
   }
 
-  async function createLayoutPDFAttachmentsAfterTranslation({ tableUpdate = false } = {}) {
-    if (!tableUpdate && (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending)) return null;
-    if (!hasCurrentTranslationForExport(true)) return;
-    const expectedIdentity = layoutPDFExportIdentity();
-    if (state.data?.layout?.nativePDF) {
-      return hostCall("create-layout-pdf-attachments", { layoutIdentity: expectedIdentity,
-        parseRevisionID: state.data.parsed?.meta?.parseRevisionID || "", targetLanguage: state.data.layout.meta?.targetLanguage });
-    }
-    // The final translation publication precedes the visual settle task by a
-    // few paints. Await it before marking the background attachment export as
-    // printable, so PDFs never preserve the temporary fitting mask.
-    if (!await waitForLayoutPDFReady()) return null;
-    if (expectedIdentity !== layoutPDFExportIdentity()) return null;
-    if (!tableUpdate && (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending)) return null;
-    // This command is only queued after the translation service has emitted
-    // its final publication. It consumes the reader's existing fitted state
-    // and deliberately never starts another visual-fit pass.
-    const layoutIdentity = layoutPDFExportIdentity();
-    if (!layoutIdentity) throw new Error("缺少已完成排版译文的版本标识");
+  async function createLayoutPDFAttachmentsAfterTranslation(documentKey, layoutIdentity) {
+    if (!hasCurrentTranslationForExport(true)) return null;
     const targetLanguage = state.data?.layout?.meta?.targetLanguage || state.settings?.targetLanguage;
+    const isCurrent = () => documentKey === tableDocumentKey() && state.data?.layout?.meta?.complete
+      && state.layoutPDFGenerationKey === `${documentKey}:${layoutIdentity}` && layoutIdentity === layoutPDFExportIdentity();
+    if (!await waitForTableDecisionSlot(documentKey) || !isCurrent()) return null;
+    const { hasExisting } = await hostCall("layout-pdf-attachment-status", { targetLanguage });
+    if (!isCurrent()) return null;
+    if (hasExisting) {
+      if (!await waitForTableDecisionSlot(documentKey) || !isCurrent()) return null;
+      const pages = state.data.layout.model.pages.length;
+      const accepted = await tableDecision(`是否更新条目下的译文PDF和对照PDF？本文共${pages}页，重新生成可能耗时。`, {
+        title: "更新PDF附件", yesLabel: "立即更新", noLabel: "暂不更新",
+      });
+      if (!isCurrent()) return null;
+      if (!accepted) return { declined: true };
+    }
     const parseRevisionID = state.data?.parsed?.meta?.parseRevisionID || "";
-    exportBusy = true;
-    updateOperationUI();
-    try { return await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
-        hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper })
-    ); }
-    finally { exportBusy = false; updateOperationUI(); }
+    const replaceExisting = hasExisting;
+    if (state.data?.layout?.nativePDF) {
+      return hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, replaceExisting });
+    }
+    const needsExportPane = replaceExisting && (state.mode !== "layout" || state.readerView === "source");
+    const previousMode = state.mode, previousView = state.readerView;
+    try {
+      if (needsExportPane) {
+        state.mode = "layout";
+        state.readerView = "both";
+        renderMode();
+        await ensureTranslationLayoutExportPane();
+      }
+      if (!await waitForLayoutPDFReady()) return null;
+      if (!await waitForTableDecisionSlot(documentKey) || !isCurrent() || tablePreferenceSaving) return null;
+      exportBusy = true;
+      updateOperationUI();
+      try {
+        return await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
+          (isCurrent() ? hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting }) : null)
+        );
+      } finally {
+        exportBusy = false;
+        updateOperationUI();
+      }
+    } finally {
+      if (needsExportPane && documentKey === tableDocumentKey()) {
+        state.mode = previousMode;
+        state.readerView = previousView;
+        renderMode();
+      }
+    }
   }
 
   function queueLayoutPDFAttachmentsAfterFinalPublication() {
-    if (state.data?.layout?.canRegenerateNativePDF) return;
-    if (state.data?.parsed?.meta?.parseProvider === "babeldoc" && !state.data?.layout?.nativePDF) return;
-    if (!state.data?.layout?.nativePDF && (tableInteraction || tablePreferenceSaving || state.data?.item?.tablePDFPending || state.data?.item?.imagePDFPending
-      || tableOpenResolved !== tableDocumentKey() || imageOpenResolved !== tableDocumentKey())) return;
-    const model = state.data?.layout?.model;
-    const layoutPDFIdentity = layoutPDFExportIdentity();
-    if (!model?.pages?.length || !layoutPDFIdentity) return;
-    // The complete publication event is the authoritative boundary: all
-    // translations have been persisted and the final page model is available.
-    // Do not rely only on the later bridge response, which can be lost if the
-    // surrounding translation operation finishes while the page is repainting.
-    if (state.data?.item?.layoutPDFIdentity === layoutPDFIdentity) return;
-    const key = `${state.data?.item?.documentID || ""}:${layoutPDFIdentity}`;
-    if (state.layoutPDFGenerationKey === key) return;
+    const layout = state.data?.layout;
+    if (!layout?.meta?.complete || layout.canRegenerateNativePDF) return;
+    if (state.data?.parsed?.meta?.parseProvider === "babeldoc" && !layout.nativePDF) return;
+    const documentKey = tableDocumentKey();
+    if (!layout.nativePDF && (tableOpenResolved !== documentKey || imageOpenResolved !== documentKey)) return;
+    const layoutIdentity = layoutPDFExportIdentity();
+    if (!layout.model?.pages?.length || !layoutIdentity || state.data.item?.layoutPDFIdentity === layoutIdentity) return;
+    const key = `${documentKey}:${layoutIdentity}`;
+    const declinedVersions = state.declinedLayoutPDFVersions ||= new Set();
+    if (state.layoutPDFGenerationKey === key || declinedVersions.has(key)) return;
     state.layoutPDFGenerationKey = key;
-    void (async () => {
+    // 首次打开时先处理表格和图片显示，再按最终版本询问一次。
+    tableDecisionQueue = tableDecisionQueue.then(async () => {
+      if (state.layoutPDFGenerationKey !== key) return;
       try {
-        const attachments = await createLayoutPDFAttachmentsAfterTranslation();
-        if (attachments?.cancelled) addLog("已保留原PDF附件和笔记；新译文可在阅读器中查看或手动导出。");
-        else if (attachments) {
-          if (state.data?.item) state.data.item.layoutPDFIdentity = layoutPDFIdentity;
-          addLog(`已在文献条目下生成PDF附件：${attachments.translationTitle}、${attachments.comparisonTitle}`);
+        const attachments = await createLayoutPDFAttachmentsAfterTranslation(documentKey, layoutIdentity);
+        if (state.layoutPDFGenerationKey !== key) return;
+        if (attachments?.declined) {
+          declinedVersions.add(key);
+          return;
         }
-        else state.layoutPDFGenerationKey = "";
-      }
-      catch (error) {
-        if (state.layoutPDFGenerationKey === key) state.layoutPDFGenerationKey = "";
-        const message = `排版译文已完成，但PDF附件生成失败：${error.message || error}`;
+        if (!attachments || attachments.cancelled) {
+          state.layoutPDFGenerationKey = "";
+          return;
+        }
+        if (documentKey !== tableDocumentKey() || layoutIdentity !== layoutPDFExportIdentity()) return;
+        state.data.item.layoutPDFIdentity = layoutIdentity;
+        state.data.item.tablePDFPending = false;
+        state.data.item.imagePDFPending = false;
+        addLog(`已在文献条目下生成PDF附件：${attachments.translationTitle}、${attachments.comparisonTitle}`);
+      } catch (error) {
+        if (state.layoutPDFGenerationKey !== key) return;
+        state.layoutPDFGenerationKey = "";
+        const message = `PDF附件生成失败：${error.message || error}`;
         addLog(message, "error");
         toast(message, "warning");
       }
-    })();
+    });
   }
 
   function tableDocumentKey() {
@@ -8644,33 +8675,6 @@
     state.data.item.tablePDFPending = Boolean(result.tablePDFPending);
   }
 
-  async function askTablePDFUpdate(key, status) {
-    if (!state.data?.item?.tablePDFPending || !status.hasPDF || !hasCurrentTranslationForExport(true)) return;
-    if (!await waitForTableDecisionSlot(key)) return;
-    const revision = tablePreferenceRevision;
-    if (!await tableDecision("表格显示已切换，是否更新条目下的译文 PDF 和对照 PDF？已有批注的旧附件会保留。")) return;
-    if (key !== tableDocumentKey() || revision !== tablePreferenceRevision) return;
-    const previousMode = state.mode, previousView = state.readerView;
-    let attachments;
-    try {
-      state.mode = "layout";
-      state.readerView = "both";
-      renderMode();
-      await ensureTranslationLayoutExportPane();
-      attachments = await createLayoutPDFAttachmentsAfterTranslation({ tableUpdate: true });
-    } finally {
-      state.mode = previousMode;
-      state.readerView = previousView;
-      renderMode();
-    }
-    if (attachments && !attachments.cancelled) {
-      state.data.item.tablePDFPending = false;
-      state.data.item.imagePDFPending = false;
-      state.data.item.layoutPDFIdentity = layoutPDFExportIdentity();
-      toast("PDF 附件已更新");
-    }
-  }
-
   function queueTableOpenCheck() {
     const key = tableDocumentKey();
     if (tableOpenChecked === key) return;
@@ -8695,7 +8699,6 @@
         const changed = Boolean(status.available && previous !== enabled);
         await rememberTableDisplay(enabled, changed, status);
         updateTableDisplay();
-        if (changed) await askTablePDFUpdate(current, status);
       } finally {
         if (current === tableDocumentKey()) tableOpenResolved = current;
       }
@@ -8760,7 +8763,7 @@
           if (key !== tableDocumentKey()) return;
           if (failure) {
             if (!failure.cancelled) toast(failure.message || String(failure), "error");
-            if (revision === tablePreferenceRevision) await askTablePDFUpdate(key, status);
+            if (revision === tablePreferenceRevision) queueLayoutPDFAttachmentsAfterFinalPublication();
             return;
           }
           setData(result.state);
@@ -8770,7 +8773,7 @@
       } else if (enabled && !status.total && !external) {
         toast("当前文献没有可翻译的结构化表格");
       }
-      if (revision === tablePreferenceRevision) await askTablePDFUpdate(key, status);
+      if (revision === tablePreferenceRevision) queueLayoutPDFAttachmentsAfterFinalPublication();
     });
   }
 
@@ -8779,25 +8782,6 @@
     const result = await hostCall("set-image-display", { enabled, changed, hasPDF: status.hasPDF });
     state.data.item.layoutImageDisplay = enabled;
     state.data.item.imagePDFPending = Boolean(result.imagePDFPending);
-  }
-
-  async function askImagePDFUpdate(key, status) {
-    if (!state.data?.item?.imagePDFPending || !status.hasPDF || !hasCurrentTranslationForExport(true)) return;
-    if (!await waitForTableDecisionSlot(key)) return;
-    const revision = imagePreferenceRevision;
-    if (!await tableDecision("图片显示已切换，是否更新条目下的译文 PDF 和对照 PDF？已有批注的旧附件会保留。", { title: "翻译图片" })) return;
-    if (key !== tableDocumentKey() || revision !== imagePreferenceRevision) return;
-    const mode = state.mode, view = state.readerView;
-    let attachments;
-    try {
-      state.mode = "layout";state.readerView = "both";renderMode();
-      await ensureTranslationLayoutExportPane();
-      attachments = await createLayoutPDFAttachmentsAfterTranslation({ tableUpdate: true });
-    } finally { state.mode = mode;state.readerView = view;renderMode(); }
-    if (attachments && !attachments.cancelled) {
-      state.data.item.imagePDFPending = false;state.data.item.tablePDFPending = false;
-      state.data.item.layoutPDFIdentity = layoutPDFExportIdentity();toast("PDF 附件已更新");
-    }
   }
 
   function queueImageOpenCheck() {
@@ -8825,7 +8809,6 @@
         els["translate-images-check"].checked = enabled;
         const changed = Boolean(status.available && previous !== enabled);
         await rememberImageDisplay(enabled, changed, status);updateTableDisplay();
-        if (changed) await askImagePDFUpdate(current, status);
       } finally { if (current === tableDocumentKey()) imageOpenResolved = current; }
     }).then(() => {
       if (key === tableDocumentKey() && imageOpenResolved === key && state.data?.layout?.meta?.complete) queueLayoutPDFAttachmentsAfterFinalPublication();
@@ -8891,7 +8874,7 @@
           if (result.remaining) toast("部分图片未获得有效译文，已保留原图", "warning");
         }
       } else if (enabled && !status.total && !external) toast("当前文献没有可翻译的图片");
-      if (revision === imagePreferenceRevision) await askImagePDFUpdate(key, status);
+      if (revision === imagePreferenceRevision) queueLayoutPDFAttachmentsAfterFinalPublication();
     });
   }
 
@@ -8917,11 +8900,11 @@
       if (media === "images") {
         const status = await hostCall("image-translation-status");
         await rememberImageDisplay(enabled, true, status);
-        await askImagePDFUpdate(key, status);
+        queueLayoutPDFAttachmentsAfterFinalPublication();
       } else {
         const status = await hostCall("table-translation-status");
         await rememberTableDisplay(enabled, true, status);
-        await askTablePDFUpdate(key, status);
+        queueLayoutPDFAttachmentsAfterFinalPublication();
       }
     });
   }
@@ -13219,7 +13202,7 @@
     els["manual-translation-dialog"].addEventListener("close", () => {
       if (!manualTablesOnly) return;
       manualTablesOnly = false;
-      queueTableTask(async key => askTablePDFUpdate(key, await hostCall("table-translation-status")));
+      queueLayoutPDFAttachmentsAfterFinalPublication();
     });
     const manualStepLabel = index => String(index + 1);
     const renderManualTranslationSteps = () => {
@@ -13271,7 +13254,7 @@
           await rememberTableDisplay(state.settings?.translateTables !== false, true);
           manualTablesOnly = false;
           els["manual-translation-dialog"].close();
-          queueTableTask(async current => askTablePDFUpdate(current, await hostCall("table-translation-status")));
+          queueLayoutPDFAttachmentsAfterFinalPublication();
         } catch (error) { toast(error.message || String(error), "error"); }
         finally { tableInteraction = false; updateOperationUI(); }
         return;
@@ -16658,15 +16641,17 @@
     }
   }
 
-  function clusterTitleFontSizes(selector, maxDifference = 1.0) {
-    const nodes = scopedNodes(selector)
+  function clusterTitleFontSizes(titles, maxDifference) {
+    const nodes = titles
       .filter((node) => node && node.style)
       .map((node) => ({ node, fontSize: layoutControlFontSize(node, 0) }))
       .filter((entry) => entry.fontSize > 0)
       .sort((left, right) => left.fontSize - right.fontSize);
+    const clusters = [];
     let cluster = [];
     let clusterMinimum = 0;
     const applyCluster = () => {
+      if (cluster.length) clusters.push(cluster.map(entry => entry.node));
       if (cluster.length < 2) return;
       for (const entry of cluster) {
         applyGroup([entry.node], clusterMinimum, parseFloat(entry.node.style.lineHeight || entry.node.dataset.lineRatio || '1.12') || 1.12);
@@ -16683,6 +16668,32 @@
       clusterMinimum = entry.fontSize;
     }
     applyCluster();
+    return clusters;
+  }
+
+  function shrinkTitleClusters(clusters) {
+    const withinTitleBand = node => {
+      const box = elementBoxInPage(node);
+      const bottom = box.top + 1.5 * (box.bottom - box.top);
+      return textRectsInPage(node).every(rect => rect.bottom <= bottom + .01);
+    };
+    for (const cluster of clusters) {
+      if (cluster.every(withinTitleBand)) continue;
+      const fontSize = layoutControlFontSize(cluster[0]);
+      const lineRatios = cluster.map(node => Number(node.style.lineHeight));
+      const applySize = size => cluster.forEach((node, index) => applyGroup([node], size, lineRatios[index]));
+      let fits = false;
+      for (let candidateSize = fontSize - .25; candidateSize > 0; candidateSize -= .25) {
+        applySize(candidateSize);
+        fits = cluster.every(withinTitleBand) && !textCollisionDetails(cluster, {
+          avoidPageOverflow: true,
+          checkAllTextForCollisions: true,
+          includeGroupPeers: true,
+        });
+        if (fits) break;
+      }
+      if (!fits) applySize(fontSize);
+    }
   }
 
   function renderedTextLineCount(node, topTolerance = 1.5) {
@@ -17308,7 +17319,13 @@
         titleFillAreaThreshold: 0.42,
         titleFillDimensionThreshold: 0.72
       });
-      clusterTitleFontSizes('.layout-block.type-title', 1.0);
+      const titles = scopedNodes('.layout-block.type-title');
+      const translatedTitles = titles.filter(node => node.closest('#translation-layout'));
+      clusterTitleFontSizes(titles.filter(node => !node.closest('#translation-layout')), 1.0);
+      const articleTitles = translatedTitles.filter(node => node.classList.contains('main-title'));
+      const sectionTitles = translatedTitles.filter(node => !node.classList.contains('main-title'));
+      const titleClusters = clusterTitleFontSizes(sectionTitles, 2.0); // 1.5pt
+      titleClusters.push(...articleTitles.map(node => [node]));
       keepShortTitlesOnOneLine('.layout-block.type-title:not(.main-title)', {
         maxCharacters: 12,
         maxBorrowPx: 18,
@@ -17446,6 +17463,7 @@
         '.layout-flow-stream[data-style-kind="body_text"][data-flow-kind="text"]:not([data-body-inherited="1"])'
       ));
       if (persist) saveFitCache();
+      return titleClusters;
     } catch (error) {
       if (!document.body.classList.contains('layout-debug')) return;
       for (const node of document.querySelectorAll('.layout-flow-stream')) {

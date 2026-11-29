@@ -5182,42 +5182,47 @@
         || String(item?.getNote?.() || "").trim());
     }
 
+    async layoutPDFAttachmentState(context, language) {
+      const registryPath = this.storage.path(context.documentID, "generated-pdfs.json");
+      const savedRegistry = await this.storage.readJSON(registryPath, []);
+      const registry = Array.isArray(savedRegistry) ? savedRegistry : [];
+      const stem = U.safeStem(context.title || context.attachment.attachmentFilename || "document", 90);
+      const targetLanguage = U.safeStem(
+        U.normalizeLanguageName(language || this.getSettings().targetLanguage, "简体中文"),
+        32,
+        "目标语言"
+      );
+      const translationTitle = `${targetLanguage}-译文-${stem}`;
+      const comparisonTitle = `${targetLanguage}-译文对照版-${stem}`;
+      const titles = new Set([translationTitle, comparisonTitle]);
+      const sameTitleIDs = (context.parent?.isRegularItem?.() ? context.parent.getAttachments?.() || [] : [])
+        .map(id => Zotero.Items.get(id))
+        .filter(item => item && !item.deleted && item.id !== context.attachment.id
+          && item.libraryID === context.attachment.libraryID && item.parentID === context.parent.id
+          && item.isAttachment?.() && String(item.attachmentContentType || "").toLowerCase() === "application/pdf"
+          && titles.has(item.getField("title")))
+        .map(item => item.id);
+      const registeredIDs = registry.filter(entry => entry.targetLanguage === targetLanguage).flatMap(entry =>
+        [entry.translationKey, entry.comparisonKey].filter(Boolean).map(key =>
+          Zotero.Items.getByLibraryAndKey(context.attachment.libraryID, key)
+        ).filter(item => item && !item.deleted && item.id !== context.attachment.id).map(item => item.id));
+      const priorIDs = [...new Set([...sameTitleIDs, ...registeredIDs])];
+      return { registryPath, registry, targetLanguage, translationTitle, comparisonTitle, sameTitleIDs, priorIDs };
+    }
+
     async generateLayoutPDFAttachments(runtime, payload = {}) {
       const release = this.storage?.beginActivity?.();
       try {
         const context = await this.attachmentContext(runtime.attachmentID);
         if (U.extension(context.filePath) !== ".pdf") throw new Error("排版译文PDF附件仅支持PDF原文");
-        // The workbench only sends this command from its explicit completed
-        // publication path, after final layout fitting. Passing that immutable
-        // identity avoids re-reading a preference-dependent language path here.
         const layoutPDFIdentity = String(payload.layoutIdentity || "");
         if (!layoutPDFIdentity) throw new Error("缺少已完成排版译文的版本标识");
         const documentMeta = await this.storage.getDocumentMeta(context.documentID);
         const parseRevisionID = LitMTrans.ParserLineage.parseRevisionID(context.documentID, documentMeta);
         if (payload.parseRevisionID && payload.parseRevisionID !== parseRevisionID) throw new Error("解析结果已变化，请刷新文献后重新导出");
-        const registryPath = this.storage.path(context.documentID, "generated-pdfs.json");
-        const savedRegistry = await this.storage.readJSON(registryPath, []);
-        const registry = Array.isArray(savedRegistry) ? savedRegistry : [];
-        const stem = U.safeStem(context.title || context.attachment.attachmentFilename || "document", 90);
-        // The attachment title should identify the translation language, not
-        // its rendering mode.  Use the language carried by the completed
-        // translation so a settings change while the reader remains open does
-        // not mislabel an already translated document.
-        const targetLanguage = U.safeStem(
-          U.normalizeLanguageName(payload.targetLanguage || this.getSettings().targetLanguage, "简体中文"),
-          32,
-          "目标语言"
-        );
-        const translationTitle = `${targetLanguage}-译文-${stem}`;
-        const comparisonTitle = `${targetLanguage}-译文对照版-${stem}`;
-        const titles = new Set([translationTitle, comparisonTitle]);
-        const sameTitleIDs = (context.parent?.isRegularItem?.() ? context.parent.getAttachments?.() || [] : [])
-          .map(id => Zotero.Items.get(id))
-          .filter(item => item && !item.deleted && item.id !== context.attachment.id
-            && item.libraryID === context.attachment.libraryID && item.parentID === context.parent.id
-            && item.isAttachment?.() && String(item.attachmentContentType || "").toLowerCase() === "application/pdf"
-            && titles.has(item.getField("title")))
-          .map(item => item.id);
+        const { registryPath, registry, targetLanguage, translationTitle, comparisonTitle, sameTitleIDs, priorIDs }
+          = await this.layoutPDFAttachmentState(context, payload.targetLanguage);
+        const replaceExisting = payload.replaceExisting === true;
         const candidates = new Set([
           ...sameTitleIDs.map(id => Zotero.Items.get(id)),
           ...registry.flatMap(entry => [entry.translationKey, entry.comparisonKey].filter(Boolean)
@@ -5236,12 +5241,13 @@
           if (translation && !translation.deleted && comparison && !comparison.deleted) {
             const duplicateIDs = sameTitleIDs.filter(id => id !== translation.id && id !== comparison.id
               && !this.generatedPDFHasUserContent(Zotero.Items.get(id)));
-            if (duplicateIDs.length) await Zotero.Items.trashTx(duplicateIDs);
+            if (replaceExisting && duplicateIDs.length) await Zotero.Items.trashTx(duplicateIDs);
             await this.storage.setDocumentMeta(context.documentID, { layoutPDFIdentity, tablePDFPending: false, imagePDFPending: false });
             return { translationAttachmentID: translation.id, comparisonAttachmentID: comparison.id,
               translationTitle, comparisonTitle, cached: true };
           }
         }
+        if (priorIDs.length && !replaceExisting) return { cancelled: true };
         const staging = this.storage.temporaryDir("layoutpdf");
         const translationPath = PathUtils.join(staging, `${translationTitle}.pdf`);
         const comparisonPath = PathUtils.join(staging, `${comparisonTitle}.pdf`);
@@ -5263,11 +5269,7 @@
           }
           const belongsToLanguage = entry => entry.targetLanguage === targetLanguage;
           // 兼容没有归属记录的旧版附件；同名 PDF 与已登记附件在新结果保存后一起替换。
-          const existingIDs = [...new Set([...sameTitleIDs, ...registry.filter(belongsToLanguage).flatMap(entry =>
-            [entry.translationKey, entry.comparisonKey].filter(Boolean).map(key =>
-              Zotero.Items.getByLibraryAndKey(context.attachment.libraryID, key)
-            ).filter(item => item && !item.deleted).map(item => item.id)
-          )])].filter(id => id !== context.attachment.id && !this.generatedPDFHasUserContent(Zotero.Items.get(id)));
+          const existingIDs = priorIDs.filter(id => !this.generatedPDFHasUserContent(Zotero.Items.get(id)));
           if (existingIDs.length && typeof Zotero.Items.trashTx !== "function") throw new Error("无法替换已有的排版PDF附件");
           const createdIDs = [];
           let registryWritten = false;
@@ -8049,6 +8051,12 @@
           const context = await this.attachmentContext(attachmentID);
           await this.storage.setDocumentMeta(context.documentID, { readerMode: mode });
           return { readerMode: mode };
+        }
+
+        case "layout-pdf-attachment-status": {
+          const context = await this.attachmentContext(attachmentID);
+          const { priorIDs } = await this.layoutPDFAttachmentState(context, payload.targetLanguage);
+          return { hasExisting: priorIDs.length > 0 };
         }
 
         case "create-layout-pdf-attachments":

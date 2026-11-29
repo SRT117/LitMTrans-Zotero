@@ -1744,7 +1744,7 @@ function testCompletedLayoutCreatesPDFItemAttachments() {
   assert(workbench.includes('contain:layout paint'), "each complete print page must contain scaled paint to prevent a blank continuation page");
   assert(workbench.includes('hostCall("export-pdf", { pane, layout: true, expectedPages, layoutPaper })'), "manual PDF export must use the same already-scaled print DOM as automatic export");
   assert(workbench.includes('document.body.dataset.printLayout = "false";'), "only stream exports may enable the legacy live-DOM print stylesheet");
-  assert(workbench.includes('hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper })'), "automatic PDF attachments must carry their parse origin and completed translation language");
+  assert(workbench.includes('hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting })'), "attachment exports must carry their parse origin, language and replacement consent");
   assert(!workbench.includes('page:litmtransFrozen${index}'), "frozen PDF pages must not use Gecko's named-page continuation path");
   assert(!controller.includes('page.setSize(width, height);'), "all layout pages must retain the same common print sheet instead of restoring mixed source MediaBoxes");
   assert(!controller.includes('layoutPageSizes'), "mixed per-page source sizes must not be sent into post-print PDF rewriting");
@@ -2000,7 +2000,7 @@ function testLayoutFitParityForTitlesAndGlyphCollision() {
   "short-title borrowing must use Zotero page scaling and exact collision safety");
   assert(workbenchCode.includes("keepShortTitlesOnOneLine('.layout-block.type-title:not(.main-title)'"),
     "short-title borrowing must exclude article titles and ordinary text blocks");
-  assert(workbenchCode.includes("fitLayoutFormulas(pages);\n    runLayoutParityEngine(wraps, false);"),
+  assert(workbenchCode.includes("fitLayoutFormulas(pages);\n    const titleClusters = runLayoutParityEngine(wraps, false);"),
     "formula boxes must converge before they become barriers for the text fitter");
   assert(workbenchCode.includes('formula.style.width = "max-content"'));
   assert(workbenchCode.includes('formula.style.maxWidth = "none"'),
@@ -2752,8 +2752,25 @@ function testFinalBodyFontInheritanceCollisionRollback() {
     assert(probedRatios.every(ratio => ratio >= 1.1), 'compression must not exceed the readable body floor');
   }
   const solve = source.slice(source.indexOf('  async function runLayoutFit('), source.indexOf('  function ensureLayoutFit('));
-  assert(solve.indexOf('      finalizeLayoutTypography(pending);') > solve.indexOf('      fitLayoutPages(pending);'));
+  assert(solve.indexOf('      finalizeLayoutTypography(pending);') > solve.indexOf('      const titleClusters = fitLayoutPages(pending);'));
   assert(solve.indexOf('      finalizeLayoutTypography(pending);') < solve.lastIndexOf('      saveLayoutFitSnapshot(active);'));
+}
+
+function testTitleClusterShrinksUntilEveryTitleFits() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const helper = source.slice(source.indexOf('  function shrinkTitleClusters('), source.indexOf('  function renderedTextLineCount('));
+  const title = (height, isArticleTitle = false) => ({ height, fontSize: 20, style: { lineHeight: '1.2' },
+    classList: { contains: name => isArticleTitle && name === 'main-title' } });
+  const tall = title(20), short = title(10), anotherCluster = title(20), articleTitle = title(12, true);
+  const shrink = vm.runInNewContext(`${helper}\nshrinkTitleClusters`, {
+    elementBoxInPage: node => ({ top: 10, bottom: 10 + node.height }),
+    textRectsInPage: node => [{ bottom: 10 + node.fontSize }],
+    layoutControlFontSize: node => node.fontSize,
+    applyGroup: ([node], size) => { node.fontSize = size; },
+    textCollisionDetails: ([node]) => node.fontSize === 15,
+  });
+  shrink([[tall, short], [anotherCluster], [articleTitle]]);
+  assert.deepEqual([tall.fontSize, short.fontSize, anotherCluster.fontSize, articleTitle.fontSize], [14.75, 14.75, 20, 18]);
 }
 
 function testInheritedBodyAlignmentSnapshot() {
@@ -2838,7 +2855,8 @@ function testLayoutDOIWrapBoundaries() {
 }
 
 async function testLayoutPDFAttachmentReplacementKeepsLatest() {
-  const method = context.LitMTrans.Controller.prototype.generateLayoutPDFAttachments.toString();
+  const prototype = context.LitMTrans.Controller.prototype;
+  const methods = [prototype.generateLayoutPDFAttachments, prototype.layoutPDFAttachmentState].map(method => method.toString());
   const calls = [];
   let oldIDs = [1, 2, 3, 4, 5], failImport = false, failTrash = false, failRegistry = false;
   const titles = { 1: '用户改名后的译文', 2: '用户改名后的对照', 3: '原始PDF', 4: '简体中文-译文-paper', 5: '简体中文-译文-paper' };
@@ -2848,7 +2866,7 @@ async function testLayoutPDFAttachmentReplacementKeepsLatest() {
     { parseRevisionID: 'old-paddle', targetLanguage: '简体中文', translationKey: 'key-5' }
   ];
   let registry = originalRegistry;
-  const create = vm.runInNewContext(`({ ${method} }).generateLayoutPDFAttachments`, {
+  const { generateLayoutPDFAttachments: create, layoutPDFAttachmentState } = vm.runInNewContext(`({ ${methods.join(',')} })`, {
     U: { extension: () => '.pdf', safeStem: value => value, normalizeLanguageName: value => value },
     PathUtils: { join: (...parts) => parts.join('/') },
     LitMTrans: context.LitMTrans,
@@ -2865,9 +2883,9 @@ async function testLayoutPDFAttachmentReplacementKeepsLatest() {
         erase: async ids => calls.push(`erase:${ids.join(',')}`)
       }
     },
-    Services: { prompt: { confirmEx: () => assert.fail('latest PDF replacement needs no confirmation') } }
   });
   const controller = {
+    layoutPDFAttachmentState,
     generatedPDFHasUserContent: context.LitMTrans.Controller.prototype.generatedPDFHasUserContent,
     attachmentContext: async () => ({ filePath: 'paper.pdf', title: 'paper', documentID: 'doc', attachment: { id: 3, libraryID: 1 }, parent: { id: 10, isRegularItem: () => true, getAttachments: () => oldIDs } }),
     getSettings: () => ({ targetLanguage: '简体中文' }),
@@ -2885,7 +2903,9 @@ async function testLayoutPDFAttachmentReplacementKeepsLatest() {
       return { id, key: `key-${id}` };
     }
   };
-  const run = () => create.call(controller, {}, { layoutIdentity: 'new' });
+  const run = (replaceExisting = true) => create.call(controller, {}, { layoutIdentity: 'new', replaceExisting });
+  assert.equal((await run(false)).cancelled, true, 'recorded attachments require consent before printing');
+  assert.deepEqual(calls, []);
   const replaced = await run();
   assert.equal(replaced.translationAttachmentID, 11);
   assert.deepEqual(calls.slice(-3), ['trash:4,5,1,2', 'meta', 'cleanup']);
@@ -2918,12 +2938,13 @@ async function testLayoutPDFAttachmentReplacementKeepsLatest() {
   itemOverrides[8] = { parentID: 20 };
   itemOverrides[9] = { libraryID: 2 };
   itemOverrides[10] = { deleted: true };
+  assert.equal((await run(false)).cancelled, true, 'legacy attachments also require consent before printing');
+  assert.deepEqual(calls, []);
   await run();
-  assert(!calls.includes('confirm'), 'first generation needs no replacement prompt');
   assert(calls.includes('trash:4'), 'replace exact-title legacy PDFs even without an ownership record');
   assert.deepEqual(calls.filter(call => call.startsWith('trash:')), ['trash:4'], 'preserve source, similar titles, non-PDFs, other parents/libraries and trashed items');
   calls.length = 0; oldIDs = [3];
-  await run();
+  assert.equal((await run(false)).translationAttachmentID, 11, 'first generation needs no replacement consent');
   assert(!calls.some(call => call.startsWith('trash:')), 'generation without any old PDF must not remove anything');
   calls.length = 0;
   oldIDs = [1, 2, 3, 4, 5];
@@ -3030,6 +3051,7 @@ async function testDocumentCleanupRemovesGeneratedPDFsAndFontOnly() {
     testLayoutDOIWrapBoundaries,
     testLayoutPDFAttachmentReplacementKeepsLatest,
     testInheritedBodyAlignmentSnapshot,
+    testTitleClusterShrinksUntilEveryTitleFits,
     testDualColumnBodyFontCandidateProtection,
     testOffsetSingleColumnBodyProfile,
     testOffsetBodyUnifiedFitPromotion,

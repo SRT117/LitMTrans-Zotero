@@ -790,14 +790,14 @@ module.exports = function (env) {
   async function failedLayoutPDFCanBeQueuedAgain() {
     const source = fs.readFileSync(path.join(root, "src/workbench.js"), "utf8");
     const pdf = source.slice(source.indexOf("  function queueLayoutPDFAttachmentsAfterFinalPublication("), source.indexOf("  function tableDocumentKey("));
-    const state = { data: { item: { documentID: "paper" }, layout: { model: { pages: [{}] } } } };
+    const state = { data: { item: { documentID: "paper" }, layout: { meta: { complete: true }, model: { pages: [{}] } } } };
     let attempts = 0;
     const sandbox = { state, tableDocumentKey: () => "paper", layoutPDFExportIdentity: () => "new",
       createLayoutPDFAttachmentsAfterTranslation: async () => {
         if (++attempts === 1) throw new Error("排版在PDF准备期间发生变化，请重试");
         return { translationTitle: "译文", comparisonTitle: "对照" };
       }, addLog() {}, toast() {} };
-    vm.runInNewContext('let tableInteraction=false,tablePreferenceSaving=false,tableOpenResolved="paper",imageOpenResolved="paper";\n'
+    vm.runInNewContext('let tableOpenResolved="paper",imageOpenResolved="paper",tableDecisionQueue=Promise.resolve();\n'
       + pdf + '\nthis.queue=queueLayoutPDFAttachmentsAfterFinalPublication;', sandbox);
     sandbox.queue();
     await new Promise(resolve => setImmediate(resolve));
@@ -814,46 +814,68 @@ module.exports = function (env) {
     const source = fs.readFileSync(path.join(root, "src/workbench.js"), "utf8");
     const keyAndWait = source.slice(source.indexOf("  function tableDocumentKey("), source.indexOf("  function tableDecision("));
     const tasks = source.slice(source.indexOf("  function queueTableTask("), source.indexOf("  async function rememberTableDisplay("));
-    const remember = source.slice(source.indexOf("  async function rememberTableDisplay("), source.indexOf("  async function askTablePDFUpdate("));
+    const remember = source.slice(source.indexOf("  async function rememberTableDisplay("), source.indexOf("  function queueTableOpenCheck("));
     const open = source.slice(source.indexOf("  function queueTableOpenCheck("), source.indexOf("  async function changeTablePreference("));
-    const pdf = source.slice(source.indexOf("  function queueLayoutPDFAttachmentsAfterFinalPublication("), source.indexOf("  function tableDocumentKey("));
-    for (const scenario of ["deferred", "declined", "already-current", "recover-no-pdf", "preserve-pending", "unknown-pdf"]) {
-      let finishStatus, generated = 0, asked = 0;
+    const pdf = source.slice(source.indexOf("  async function createLayoutPDFAttachmentsAfterTranslation("), source.indexOf("  function tableDocumentKey("));
+    for (const scenario of ["deferred", "declined", "accepted", "superseded", "already-current", "recover-no-pdf", "preserve-pending", "unknown-pdf"]) {
+      let finishStatus, generated = 0, asked = 0, layoutIdentity = "new";
       const pendingStatus = new Promise(resolve => { finishStatus = resolve; });
+      const hasExisting = ["declined", "accepted", "superseded", "preserve-pending", "unknown-pdf"].includes(scenario);
       let meta = { tablePDFPending: ["recover-no-pdf", "preserve-pending", "unknown-pdf"].includes(scenario) };
       const controller = Object.create(context.LitMTrans.Controller.prototype);
       controller.attachmentContext = async () => ({ documentID: "paper" });
       controller.storage = { setDocumentMeta: async (_, patch) => (meta = { ...meta, ...patch }) };
-      const state = { data: { item: { documentID: "paper", ...meta, layoutPDFIdentity: scenario === "already-current" ? "new" : "old" },
+      const state = { mode: "layout", readerView: "both", data: { item: { documentID: "paper", ...meta, layoutPDFIdentity: scenario === "already-current" ? "new" : "old" },
         parsed: { hasLayout: true }, layout: { meta: { complete: true }, model: { pages: [{}] } } },
         settings: { targetLanguage: "简体中文", translateTables: scenario !== "declined" }, running: new Set() };
       let sandbox;
       sandbox = vm.createContext({ state, document: { hidden: false, querySelector: () => null, body: { dataset: {} } },
         els: { "translate-tables-check": {} }, setTimeout, updateOperationUI() {}, updateAnnouncementUI() {},
-        hostCall: (method, payload) => method === "table-translation-status" ? pendingStatus : controller.dispatch({ attachmentID: 1 }, method, payload),
-        tableDecision: async () => false,
-        updateTableDisplay() {}, askTablePDFUpdate: async () => { asked++; },
-        toast: message => assert.fail(message), layoutPDFExportIdentity: () => "new", addLog() {},
-        createLayoutPDFAttachmentsAfterTranslation: async () => {
+        hostCall: (method, payload) => {
+          if (method === "table-translation-status") return pendingStatus;
+          if (method === "layout-pdf-attachment-status") return { hasExisting };
+          if (method === "create-layout-pdf-attachments") {
+            assert.equal(payload.replaceExisting, hasExisting);
+            return {};
+          }
+          return controller.dispatch({ attachmentID: 1 }, method, payload);
+        },
+        tableDecision: async (_message, options) => {
+          if (options?.title !== "更新PDF附件") return false;
+          asked++;
+          vm.runInContext("queueLayoutPDFAttachmentsAfterFinalPublication(); queueLayoutPDFAttachmentsAfterFinalPublication();", sandbox);
+          if (scenario === "superseded") layoutIdentity = "newer";
+          return scenario === "accepted" || scenario === "superseded";
+        },
+        updateTableDisplay() {},
+        toast: message => assert.fail(message), layoutPDFExportIdentity: () => layoutIdentity, addLog() {},
+        hasCurrentTranslationForExport: () => true, waitForLayoutPDFReady: async () => true,
+        withLayoutPaintPrintRoot: async callback => {
           assert.equal(vm.runInContext("tableInteraction", sandbox), false, "PDF generation must wait until the table interaction lock is released");
           generated++;
-          return {};
+          return callback(1, {});
         } });
-      vm.runInContext('let startupNoticeGateClosed=true,exportBusy=false,tableInteraction=false,tablePreferenceSaving=false,tablePreferenceRevision=0,tableOpenChecked="",tableOpenResolved="",imageOpenResolved="paper|简体中文",tableDecisionQueue=Promise.resolve();\n'
+      vm.runInContext('let startupNoticeGateClosed=true,exportBusy=false,tableInteraction=false,tablePreferenceSaving=false,tablePreferenceRevision=0,tableOpenChecked="",tableOpenResolved="",imageOpenResolved="",tableDecisionQueue=Promise.resolve();\n'
         + keyAndWait + tasks + remember + pdf + open, sandbox);
       vm.runInContext("queueTableOpenCheck(); queueLayoutPDFAttachmentsAfterFinalPublication();", sandbox);
       await Promise.resolve();
       assert.equal(generated, 0, "an unfinished opening check must defer generation");
       finishStatus({ available: scenario === "declined", previousDisplay: scenario === "declined",
-        hasPDF: scenario === "unknown-pdf" ? undefined : ["declined", "preserve-pending"].includes(scenario) });
+        hasPDF: scenario === "unknown-pdf" ? undefined : hasExisting });
       await vm.runInContext("tableDecisionQueue", sandbox);
-      await Promise.resolve();
-      assert.equal(generated, ["deferred", "recover-no-pdf"].includes(scenario) ? 1 : 0, scenario);
+      assert.equal(asked + generated, 0, "PDF updates must wait for the image opening check too");
+      vm.runInContext('imageOpenResolved = tableDocumentKey(); queueLayoutPDFAttachmentsAfterFinalPublication();', sandbox);
+      await vm.runInContext("tableDecisionQueue", sandbox);
+      if (scenario !== "superseded") {
+        vm.runInContext("queueLayoutPDFAttachmentsAfterFinalPublication()", sandbox);
+        await vm.runInContext("tableDecisionQueue", sandbox);
+      }
+      assert.equal(asked, hasExisting ? 1 : 0, scenario);
+      assert.equal(generated, ["deferred", "recover-no-pdf", "accepted"].includes(scenario) ? 1 : 0, scenario);
       assert.equal(state.data.item.tablePDFPending, Boolean(meta.tablePDFPending), "reader and persisted pending flags must agree");
       if (scenario === "recover-no-pdf") assert.equal(meta.tablePDFPending, false, "reopening without old PDFs must repair a persisted stale flag");
       if (["preserve-pending", "unknown-pdf"].includes(scenario)) assert.equal(meta.tablePDFPending, true, "existing or uncertain PDFs must retain an earlier refusal");
       if (scenario === "declined") {
-        assert.equal(asked, 1);
         assert.equal(state.data.item.tablePDFPending, true, "declining the PDF update must continue blocking automatic generation");
       }
     }

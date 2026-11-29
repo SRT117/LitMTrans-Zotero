@@ -622,8 +622,9 @@ module.exports = function createSuite(env) {
       return item;
     };
     try {
-      const runtime = { attachmentID: 20 }, payload = { layoutIdentity: "latest-layout", targetLanguage: "简体中文" };
-      const results = await Promise.all([controller.createLayoutPDFAttachments(runtime, payload), controller.createLayoutPDFAttachments(runtime, payload)]);
+      const runtime = { attachmentID: 20 }, payload = { layoutIdentity: "latest-layout", targetLanguage: "简体中文", replaceExisting: true };
+      const results = await Promise.all([controller.createLayoutPDFAttachments(runtime, payload),
+        controller.createLayoutPDFAttachments(runtime, { ...payload, replaceExisting: false })]);
       assert.equal(printed, 1, "concurrent readers must share the saved result instead of creating duplicate PDFs");
       assert.equal(created, 2);
       assert.equal(results[0].translationAttachmentID, results[1].translationAttachmentID);
@@ -675,7 +676,7 @@ module.exports = function createSuite(env) {
     controller.createLayoutComparisonPDF = async () => {};
     controller.createGeneratedPDFAttachment = async (_context, _file, title) => makeItem(items.size + 100, `new${items.size}`, title);
     try {
-      const runtime = { attachmentID: 20 }, payload = { layoutIdentity: "current-layout" };
+      const runtime = { attachmentID: 20 }, payload = { layoutIdentity: "current-layout", replaceExisting: true };
       await controller.createLayoutPDFAttachments(runtime, payload);
       assert.deepEqual(trashed, [3], "legacy PDFs containing annotations or notes must stay attached");
       assert(!items.get("annotated").deleted && !items.get("noted").deleted);
