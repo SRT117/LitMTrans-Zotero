@@ -259,15 +259,23 @@
     return blocks;
   }
 
+  function pdfBibliographyMarkers(text, firstNumber = 0) {
+    const markers = [];
+    let previous = firstNumber;
+    for (const marker of text.matchAll(/(^|\s)(?:\[(\d+)\]|【(\d+)】|(\d+)[.)](?=\s+\p{Lu}))(?=\s)/gu)) {
+      const number = Number(marker[2] || marker[3] || marker[4]);
+      if (!number || (marker[4] && number !== previous + 1)) continue;
+      markers.push({ number, start: marker.index + marker[1].length, label: marker[0].slice(marker[1].length) });
+      previous = number;
+    }
+    return markers;
+  }
+
   function pdfBibliography(pages = []) {
     const text = pdfBibliographyBlocks(pages).map(({ block }) => block.text).join("\n");
     const entries = new Map();
-    const markers = [...text.matchAll(/(^|\s)(?:\[(\d+)\]|【(\d+)】|(\d+)[.)](?=\s+\p{Lu}))(?=\s)/gu)];
     let previous;
-    for (const marker of markers) {
-      const number = Number(marker[2] || marker[3] || marker[4]);
-      if (!number || (marker[4] && number !== (previous?.number || 0) + 1)) continue;
-      const start = marker.index + marker[1].length;
+    for (const { number, start } of pdfBibliographyMarkers(text)) {
       if (previous) entries.set(String(previous.number), text.slice(previous.start, start).replace(/\s+/g, " ").trim());
       previous = { number, start };
     }
@@ -602,5 +610,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
 })(this);

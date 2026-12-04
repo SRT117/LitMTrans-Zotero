@@ -267,10 +267,13 @@
       return IOUtils.read(path);
     }
 
-    async writeBytes(path, bytes) {
+    async writeBytes(path, bytes, { atomic = false } = {}) {
       await this.ensureDir(PathUtils.parent(path));
       const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-      await IOUtils.write(path, data, { mode: "overwrite" });
+      const options = { mode: "overwrite" };
+      if (atomic) options.tmpPath = `${path}.${U.randomID("pdf")}.tmp`;
+      try { await IOUtils.write(path, data, options); }
+      finally { if (options.tmpPath) await this.removeFile(options.tmpPath); }
       return path;
     }
 

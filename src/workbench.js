@@ -98,7 +98,8 @@
     exportSelectedKind: ""
   };
   // Bump when the print snapshot format changes.
-  const LAYOUT_PDF_EXPORT_REVISION = 33;
+  const LAYOUT_PDF_EXPORT_REVISION = 36;
+  const NATIVE_PDF_EXPORT_REVISION = 2;
   let readerPrintSnapshotTask = Promise.resolve();
   // 开发诊断仍保留在日志和状态中，但暂不展示给普通用户。
   const SHOW_DEVELOPMENT_PROBES_IN_USER_UI = false;
@@ -7463,7 +7464,7 @@
   function layoutPDFExportIdentity() {
     const layoutIdentity = String(state.data?.layout?.meta?.identity || state.data?.layout?.meta?.sourceFingerprint || state.data?.layout?.model?.sourceFingerprint || "");
     const parseRevisionID = String(state.data?.parsed?.meta?.parseRevisionID || "");
-    if (state.data?.layout?.nativePDF) return `${parseRevisionID}:${layoutIdentity}:babeldoc-${U.hashString(state.data.layout.nativePDF.root)}`;
+    if (state.data?.layout?.nativePDF) return `${parseRevisionID}:${layoutIdentity}:pdf-${LAYOUT_PDF_EXPORT_REVISION}:native-${NATIVE_PDF_EXPORT_REVISION}:babeldoc-${U.hashString(state.data.layout.nativePDF.root)}`;
     const tables = state.settings?.translateTables === false ? "" : state.data?.layout?.model?.tableTranslationHash;
     const images = state.settings?.translateImages ? state.data?.layout?.model?.imageTranslationHash : "";
     const retranslationCount = Number(state.data?.layout?.meta?.retranslationCount || 0);
@@ -7888,7 +7889,14 @@
     // Keep the complete reader DOM in source-PDF coordinates. A paint-only
     // transform converts those point-like coordinates to the browser's 96dpi
     // print canvas, while the native paper uses the same physical dimensions.
-    return `@page {size:${paperWidth}px ${paperHeight}px;margin:0}\n#litmtrans-layout-paint-print-root{display:none}\n@media print {
+    return `@page {size:${paperWidth}px ${paperHeight}px;margin:0}
+    #litmtrans-layout-paint-print-root{display:none}
+    @media screen {
+      #litmtrans-layout-paint-print-root[data-measure-links] {
+        display:block; position:fixed; top:0; left:0; width:${paperWidth}px; visibility:hidden; pointer-events:none;
+      }
+    }
+    @media print {
       html, body { margin:0 !important; padding:0 !important; background:#fff !important; overflow:visible !important; }
       body[data-print-snapshot="layout-paint"] > :not(#litmtrans-layout-paint-print-root) { display:none !important; }
       #litmtrans-layout-paint-print-root { display:block !important; width:${paperWidth}px; margin:0; padding:0; }
@@ -7934,13 +7942,62 @@
     }
   }
 
-  async function withLayoutPaintPrintRoot(callback) {
-    const pane = arguments[1];
-    return withReaderPrintSnapshot(() => buildLayoutPaintPrintRoot(callback, pane));
+  function layoutPrintLinks(root, paper) {
+    const pages = [...root.querySelectorAll(".layout-paint-print-page > .layout-page")];
+    const targets = new Map();
+    const anchors = [];
+    const positions = [];
+    const mediaKinds = new Map(pages.flatMap(node =>
+      [...node.querySelectorAll("a[data-layout-reference-target]")].flatMap(anchor => {
+        const { layoutReferenceTarget, layoutReferenceKind } = anchor.dataset;
+        return layoutReferenceKind === "figure" || layoutReferenceKind === "table" ? [[layoutReferenceTarget, layoutReferenceKind]] : [];
+      })));
+    for (const [page, node] of pages.entries()) {
+      const bounds = node.getBoundingClientRect();
+      const point = (x, y) => [(x - bounds.left) / paper.width, (y - bounds.top) / paper.height];
+      const visible = element => !element.closest("[hidden], .layout-awaiting-overlay, .has-pdf-bg [data-bg-redundant='1']")
+        && element.getClientRects().length;
+      for (const element of node.querySelectorAll("[id], .type-title, .type-image_caption, .type-chart_caption, .type-table_caption")) {
+        if (!visible(element)) continue;
+        const { left, top, right, bottom } = element.getBoundingClientRect();
+        const target = { page, point: point(left, top) };
+        const kind = mediaKinds.get(element.id) || (element.matches(".type-table_caption") ? "table"
+          : element.matches(".type-image_caption, .type-chart_caption") ? "figure" : "");
+        if (kind && element.dataset.blockID) target.id = element.dataset.blockID;
+        const media = kind && findLayoutMediaBlockForCaption(element, kind);
+        if (media && visible(media)) {
+          const box = media.getBoundingClientRect();
+          target.region = [...point(Math.min(left, box.left), Math.min(top, box.top)),
+            ...point(Math.max(right, box.right), Math.max(bottom, box.bottom))];
+        }
+        if (element.id) targets.set(element.id, target);
+        if ((kind || element.matches(".type-title")) && element.dataset.blockID) {
+          positions.push({ id: element.dataset.blockID, kind, ...target });
+        }
+      }
+      for (const anchor of node.querySelectorAll("a[href]")) {
+        if (!visible(anchor)) continue;
+        const href = anchor.getAttribute("href");
+        const targetID = anchor.dataset.layoutReferenceTarget || (href.startsWith("#") ? href.slice(1) : "");
+        for (const { left, top, right, bottom, width, height } of anchor.getClientRects()) {
+          if (width && height) anchors.push({ page, rect: [...point(left, top), ...point(right, bottom)], href, targetID });
+        }
+      }
+    }
+    const links = anchors.flatMap(({ page, rect, href, targetID }) => {
+      const target = targets.get(targetID);
+      if (target) return [{ page, rect, target }];
+      return /^(?:https?:\/\/|mailto:|tel:|ftp:\/\/)/i.test(href) ? [{ page, rect, uri: href }] : [];
+    });
+    return { links, positions };
   }
 
-  async function buildLayoutPaintPrintRoot(callback) {
-    const pane = arguments[1] === "source" ? "source" : "translation";
+  async function withLayoutPaintPrintRoot(callback, pane, includeLinks = false) {
+    return withReaderPrintSnapshot(() => buildLayoutPaintPrintRoot(callback, pane, includeLinks));
+  }
+
+  async function buildLayoutPaintPrintRoot(callback, requestedPane, includeLinks) {
+    const pane = requestedPane === "source" ? "source" : "translation";
     const source = pane === "source"
       ? await ensureSourceLayoutExportPane()
       : await ensureTranslationLayoutExportPane();
@@ -8004,7 +8061,13 @@
       document.body.dataset.printSnapshot = "layout-paint";
       await nextLayoutPaint();
       await nextLayoutPaint();
-      return await callback(pages.length, printPaper);
+      let navigation;
+      if (includeLinks) {
+        root.dataset.measureLinks = "1";
+        try { navigation = layoutPrintLinks(root, printPaper); }
+        finally { delete root.dataset.measureLinks; }
+      }
+      return await callback(pages.length, printPaper, navigation?.links, navigation?.positions);
     }
     finally {
       delete document.body.dataset.printSnapshot;
@@ -8481,8 +8544,11 @@
     exportBusy = true;
     updateOperationUI();
     try {
-      const result = state.data?.layout?.nativePDF ? await hostCall("export-layout-comparison-pdf") : await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
-        hostCall("export-layout-comparison-pdf", { expectedPages, layoutPaper })
+      const targetLanguage = state.data?.layout?.meta?.targetLanguage;
+      const result = state.data?.layout?.nativePDF ? await hostCall("export-layout-comparison-pdf", { targetLanguage })
+        : await withLayoutPaintPrintRoot((expectedPages, layoutPaper, pdfLinks, pdfPositions) =>
+          hostCall("export-layout-comparison-pdf", { expectedPages, layoutPaper, pdfLinks, pdfPositions, targetLanguage }),
+          "translation", true
       );
       if (!result?.cancelled) {
         recordSystemMessage(`PDF已导出：${result.path}`);
@@ -8601,8 +8667,9 @@
         exportBusy = true;
         updateOperationUI();
         try {
-          return await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
-            (isCurrent() ? hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting }) : null)
+          return await withLayoutPaintPrintRoot((expectedPages, layoutPaper, pdfLinks, pdfPositions) =>
+            (isCurrent() ? hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, pdfLinks, pdfPositions, replaceExisting }) : null),
+            "translation", true
           );
         } finally {
           exportBusy = false;

@@ -323,7 +323,9 @@ module.exports = function (env) {
       })
     } };
     const method = env.context.LitMTrans.Controller.prototype.createLayoutComparisonPDF;
-    const create = vm.runInNewContext(`({${method}}).createLayoutComparisonPDF`, { PDFLib, global: { Uint8Array } });
+    const create = vm.runInNewContext(`({${method}}).createLayoutComparisonPDF`, {
+      PDFLib, global: { Uint8Array }, COMPARISON_MARGIN: 12, COMPARISON_GUTTER: 10
+    });
     await create.call({ storage: { readBytes: async name => new Uint8Array([name === "source" ? 1 : 2]), writeBytes: async () => {} } }, "source", "translation", "output");
     for (const rows of draws) for (const row of rows) {
       assert.equal(row.width, row.page.width);
@@ -332,6 +334,165 @@ module.exports = function (env) {
     const [left, right] = draws[1];
     assert(Math.abs((left.y + 20) - (right.y + 52.028)) < .001, "corresponding footer positions must align despite bottom print padding");
     assert.equal(sizes[1][1], 866);
+  }
+
+  async function pdfLinksKeepReadableURIAndDestinationPage() {
+    const sandbox = vm.createContext({ LitMTrans: {} });
+    for (const file of ["assets/vendor/pdf-lib/pdf-lib.min.js", "src/pdf-links.js"]) {
+      vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), sandbox);
+    }
+    const result = await vm.runInContext(`(async () => {
+      const { PDFDocument, PDFName, PDFDict, PDFArray, PDFHexString, PDFRawStream, decodePDFRawStream } = PDFLib;
+      const pdf = await PDFDocument.create();
+      const first = pdf.addPage([400, 500]), second = pdf.addPage([400, 450]);
+      LitMTrans.PDFLinks.addLinks(pdf, [
+        { page: 0, rect: [.1, .2, .3, .23], uri: "https://example.com/%E5%9B%BE" },
+        { page: 0, rect: [.1, .25, .2, .28], target: { page: 1, point: [.2, .3] } }
+      ], LitMTrans.PDFLinks.pageFrame, { underline: true });
+      const reread = await PDFDocument.load(await pdf.save());
+      const annotations = reread.getPage(0).node.Annots();
+      const external = annotations.lookup(0, PDFDict).lookup(PDFName.of("A"), PDFDict).lookup(PDFName.of("URI"), PDFHexString);
+      const dest = annotations.lookup(1, PDFDict).lookup(PDFName.of("Dest"), PDFArray);
+      const contents = reread.getPage(0).node.Contents().asArray().map(ref =>
+        String.fromCharCode(...decodePDFRawStream(reread.context.lookup(ref, PDFRawStream)).decode()));
+      return { bytes: [...external.asBytes()], page: dest.get(0).toString(), expectedPage: second.ref.toString(), contents };
+    })()`, sandbox);
+    assert.equal(Buffer.from(result.bytes).toString("ascii"), "https://example.com/%E5%9B%BE");
+    assert.equal(result.page, result.expectedPage);
+    assert(result.contents.some(stream => stream.includes("0.04 0.34 0.73 RG")),
+      "native link styling must be drawn in the page content");
+  }
+
+  async function comparisonOutlinesAndLinksFitTheIntendedMedia() {
+    const sandbox = vm.createContext({ LitMTrans: {} });
+    for (const file of ["assets/vendor/pdf-lib/pdf-lib.min.js", "src/sentence-highlight.js", "src/pdf-links.js"]) {
+      vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), sandbox);
+    }
+    const result = await vm.runInContext(`(async () => {
+      const { PDFDocument, PDFName, PDFDict, PDFArray, PDFHexString } = PDFLib;
+      const pdf = await PDFDocument.create();
+      pdf.addPage([800, 500]);
+      pdf.addPage([800, 500]);
+      const links = LitMTrans.PDFLinks;
+      const { sections, media } = links.comparisonNavigation([
+        { width: 400, height: 500, blocks: [
+          { type: "title", text: "1 Results", translatedText: "1 结果", bbox: [40, 55, 230, 70] },
+          { type: "title", text: "1.1 Validation", translatedText: "1.1 验证", bbox: [40, 85, 230, 100] }
+        ] },
+        { width: 400, height: 500, blocks: [
+          { type: "image_body", imageURL: "figure.png", bbox: [40, 100, 360, 275] },
+          { id: "fig1", type: "image_caption", text: "Figure 1. Layout", translatedText: "图1. 排版", bbox: [60, 280, 330, 300] },
+          { type: "table_caption", text: "Table 2. Results", translatedText: "表2. 结果", bbox: [50, 320, 350, 340],
+            referenceBox: [50, 345, 350, 440] }
+        ] }
+      ], [{ id: "fig1", point: [.15, .59], region: [.1, .22, .9, .62] }]);
+      const frame = offset => () => (x, y) => [offset + x * 400, (1 - y) * 500];
+      const original = { page: 0, rect: [.1, .3, .18, .33], label: "Fig. 1", target: { page: 1, point: [0, 0] } };
+      links.addLinks(pdf, links.focusOriginalMedia([original], media), frame(0));
+      links.addLinks(pdf, links.focusOriginalMedia([original], media, true), frame(400));
+      links.addOutline(pdf, [{ title: "Original bookmark", target: original.target,
+        children: [{ title: "Original child", target: original.target }] }]);
+      links.addOutline(pdf, sections, frame(400));
+      const saved = await PDFDocument.load(await pdf.save());
+      const lookup = (node, key, Model = PDFDict) => node.lookup(PDFName.of(key), Model);
+      const label = node => lookup(node, "Title", PDFHexString).decodeText();
+      const root = lookup(saved.catalog, "Outlines");
+      const old = lookup(root, "First");
+      const first = lookup(old, "Next");
+      const index = lookup(first, "Next");
+      const figures = lookup(index, "First");
+      const tables = lookup(figures, "Next");
+      const figure = lookup(figures, "First");
+      const table = lookup(tables, "First");
+      const array = dict => lookup(dict, "Dest", PDFArray).asArray().map(item => item.toString());
+      const annots = saved.getPage(0).node.Annots();
+      return {
+        old: [label(old), label(lookup(old, "First")), label(lookup(first, "Prev"))],
+        oldDest: array(old),
+        visibleCount: lookup(root, "Count", PDFLib.PDFNumber).asNumber(),
+        titles: [first, lookup(first, "First"), index, figure, table].map(label),
+        figure: array(figure), table: array(table),
+        original: array(annots.lookup(0, PDFDict)), translated: array(annots.lookup(1, PDFDict)),
+        page: saved.getPage(1).ref.toString()
+      };
+    })()`, sandbox);
+    assert.deepEqual(Array.from(result.old), ["Original bookmark", "Original child", "Original bookmark"]);
+    assert.deepEqual(Array.from(result.oldDest), [result.page, "/XYZ", "0", "500", "null"]);
+    assert.equal(result.visibleCount, 3);
+    assert.deepEqual(Array.from(result.titles), [
+      "1 结果 · 1 Results", "1.1 验证 · 1.1 Validation", "图表索引 · Figures and Tables",
+      "图1. 排版 · Figure 1. Layout", "表2. 结果 · Table 2. Results"
+    ]);
+    assert.deepEqual(Array.from(result.original), [result.page, "/FitR", "40", "200", "360", "400"]);
+    assert.deepEqual(Array.from(result.figure), [result.page, "/FitR", "440", "190", "760", "390"]);
+    assert.deepEqual(Array.from(result.translated), Array.from(result.figure));
+    assert.equal(result.table[1], "/FitR");
+  }
+
+  async function comparisonReusesMatchingNativeBookmarks() {
+    const sandbox = vm.createContext({ LitMTrans: {} });
+    for (const file of ["assets/vendor/pdf-lib/pdf-lib.min.js", "src/pdf-links.js"]) {
+      vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), sandbox);
+    }
+    const result = await vm.runInContext(`(async () => {
+      const { PDFDocument, PDFDict, PDFName, PDFNumber, PDFString, PDFHexString } = PDFLib;
+      let pdf = await PDFDocument.create();
+      const leftPage = pdf.addPage([800, 500]);
+      pdf.addPage([800, 500]);
+      const opening = { page: 0, point: [.05, .12] }, later = { page: 1, point: [.05, .1] };
+      const key = PDFName.of;
+      const lookup = (node, name) => node.lookupMaybe(key(name), PDFDict);
+      const root = () => lookup(pdf.catalog, "Outlines");
+      const addOutline = LitMTrans.PDFLinks.addOutline;
+      addOutline(pdf, [
+        { title: "Results", target: opening, children: [{ title: "1.1 Validation", target: opening }] },
+        { title: "Results", target: later }
+      ]);
+      const existing = lookup(root(), "First");
+      const child = lookup(existing, "First");
+      const action = pdf.context.obj({ S: "GoTo", D: [leftPage.ref, "XYZ", 40, 440, null] });
+      existing.delete(key("Dest"));
+      existing.set(key("A"), action);
+      existing.set(key("Count"), PDFNumber.of(1));
+      root().set(key("Count"), PDFNumber.of(3));
+      pdf.catalog.set(key("Names"), pdf.context.obj({ Dests: { Names: [
+        PDFString.of("validation"), [leftPage.ref, "XYZ", 40, 365, null]
+      ] } }));
+      child.set(key("Dest"), PDFString.of("validation"));
+      pdf = await PDFDocument.load(await pdf.save());
+      const generated = [
+        { title: "1 结果 · 1 Results", labels: ["1 结果", "1 Results"], target: { page: 0, point: [.55, .12] }, children: [
+          { title: "1.1 验证 · 1.1 Validation", target: { page: 0, point: [.55, .22] } },
+          { title: "1.2 敏感性 · 1.2 Sensitivity", target: { page: 0, point: [.55, .32] } }
+        ] },
+        { title: "图表索引 · Figures and Tables", target: later }
+      ];
+      addOutline(pdf, generated);
+      addOutline(pdf, generated);
+      pdf = await PDFDocument.load(await pdf.save());
+      const readTitles = parent => {
+        const rows = [];
+        for (let dict = lookup(parent, "First"); dict; dict = lookup(dict, "Next")) {
+          rows.push(dict.lookupMaybe(key("Title"), PDFString, PDFHexString).decodeText());
+        }
+        return rows;
+      };
+      const merged = lookup(root(), "First"), firstChild = lookup(merged, "First");
+      return {
+        parents: readTitles(root()), children: readTitles(merged),
+        destination: lookup(merged, "A").get(key("D")).toString(),
+        named: firstChild.lookup(key("Dest"), PDFString).decodeText(),
+        page: leftPage.ref.toString(),
+        rootCount: root().lookup(key("Count"), PDFNumber).asNumber(),
+        parentCount: merged.lookup(key("Count"), PDFNumber).asNumber()
+      };
+    })()`, sandbox);
+    assert.deepEqual(Array.from(result.parents), ["1 结果 · 1 Results", "Results", "图表索引 · Figures and Tables"]);
+    assert.deepEqual(Array.from(result.children), ["1.1 验证 · 1.1 Validation", "1.2 敏感性 · 1.2 Sensitivity"]);
+    assert.equal(result.destination, `[ ${result.page} /XYZ 40 440 null ]`);
+    assert.equal(result.named, "validation");
+    assert.equal(result.rootCount, 5);
+    assert.equal(result.parentCount, 2);
   }
 
   async function unexpectedPageCountCannotDiscardRealPages() {
@@ -508,7 +669,8 @@ module.exports = function (env) {
   return { sourceOnlyLogosReuseThePDFBackground, coloredBackgroundsAndUncertainFallback, translatedTablesUseNativeBackgroundWithoutChangingOtherMedia, nativePDFRenderingSkipsWindowTheme,
     screenThemeNeverChangesNativePixels, printSnapshotUsesNativeCompressedBackground,
     offscreenCanvasesAreReleasedAndStaleLoadsCannotPublish, concurrentPrintSnapshotsAreSerialized,
-    comparisonUsesOneScaleAndTopAlignment, unexpectedPageCountCannotDiscardRealPages,
+    comparisonUsesOneScaleAndTopAlignment, pdfLinksKeepReadableURIAndDestinationPage,
+    comparisonOutlinesAndLinksFitTheIntendedMedia, comparisonReusesMatchingNativeBookmarks, unexpectedPageCountCannotDiscardRealPages,
     nativeThemeBackgroundDropsObsoleteResults, nativeFigureGroupsAndTableProtection,
     displayBackgroundRequestsRawFigureColors, translatedImagesFollowReaderTheme, translatedImageMemoryAndPrintRestore };
 };

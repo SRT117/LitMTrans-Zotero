@@ -618,6 +618,7 @@ async function testExportSuccessRevealsLocation() {
   controller.storage.temporaryDir = () => "/tmp/compare";
   controller.printWorkbenchPDF = async (value, payload) => { assert.equal(payload.path, "/tmp/compare/translation.pdf"); };
   controller.createLayoutComparisonPDF = async () => {};
+  controller.addLayoutAttachmentLinks = async () => {};
   await controller.exportLayoutComparisonPDF(runtime);
   assert.deepEqual(opened[5], ["/export/paper.pdf"]);
   controller.selectMarkdownExportPath = async () => "";

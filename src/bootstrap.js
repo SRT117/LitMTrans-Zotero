@@ -135,6 +135,7 @@ async function startup({ id, version, rootURI }) {
     "src/release-notes.js",
     "src/utils.js",
     "src/sentence-highlight.js",
+    "src/pdf-links.js",
     "src/diagram-cache.js",
     "src/caj-converter.js",
     "src/storage.js",

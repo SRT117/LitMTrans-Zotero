@@ -117,6 +117,34 @@ async function testLegacyStorageMigration() {
   }
 }
 
+async function testAtomicPDFWritePreservesExistingFileOnError() {
+  const originalIOUtils = context.IOUtils;
+  const target = "/output/comparison.pdf";
+  const files = new Map([[target, [1, 2, 3]]]);
+  let failure = true;
+  context.IOUtils = {
+    async write(file, bytes, { tmpPath }) {
+      assert(tmpPath && tmpPath.startsWith(target + ".") && tmpPath !== target);
+      files.set(tmpPath, Array.from(bytes));
+      if (failure) throw new Error("write interrupted");
+      files.set(file, files.get(tmpPath));
+      files.delete(tmpPath);
+    },
+    async remove(file) { files.delete(file); }
+  };
+  try {
+    const storage = new context.LitMTrans.Storage();
+    storage.ensureDir = async () => {};
+    await assert.rejects(storage.writeBytes(target, [4, 5, 6], { atomic: true }), /write interrupted/);
+    assert.deepEqual([...files], [[target, [1, 2, 3]]]);
+    failure = false;
+    await storage.writeBytes(target, [4, 5, 6], { atomic: true });
+    assert.deepEqual([...files], [[target, [4, 5, 6]]]);
+  } finally {
+    context.IOUtils = originalIOUtils;
+  }
+}
+
 function testLegacySecretMigration() {
   const originalLogins = context.Services.logins;
   context.Services.logins = {
@@ -334,6 +362,7 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
     testMinerUImageAssetValidation,
     testMinerUAutomaticPDFSplit,
     testLegacyStorageMigration,
+    testAtomicPDFWritePreservesExistingFileOnError,
     testLegacySecretMigration,
     testPortableMinerUZipFallback,
     testDeletedZoteroItemsClearDocumentCaches,

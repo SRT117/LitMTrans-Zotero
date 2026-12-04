@@ -263,6 +263,7 @@ function createTestContext() {
     "src/release-notes.js",
     "src/utils.js",
     "src/sentence-highlight.js",
+    "src/pdf-links.js",
     "src/diagram-cache.js",
     "src/storage.js",
     "src/secrets.js",

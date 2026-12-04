@@ -4,6 +4,9 @@
   const LitMTrans = global.LitMTrans = global.LitMTrans || {};
   const U = LitMTrans.Utils;
   const SentenceHighlight = LitMTrans.SentenceHighlight;
+  const PDFLinks = LitMTrans.PDFLinks;
+  const COMPARISON_MARGIN = 12;
+  const COMPARISON_GUTTER = 10;
   const DEFAULT_CHAT_ENGINE = LitMTrans.Constants?.DEFAULT_CHAT_ENGINE || "deepseek_web";
   const CAJ_CACHE_VERSION = 5;
   const DIAGRAM_CACHE_TASK_TYPES = LitMTrans.DiagramCache.TASK_TYPES;
@@ -5028,26 +5031,35 @@
         const outputPath = await this.selectPDFExportPath(runtime.window, defaultName);
         if (!outputPath) return { cancelled: true };
         if (await this.isOriginalAttachmentPath(context, outputPath)) throw new Error("导出路径不能覆盖原始附件");
-        const native = this.babeldoc ? await this.getNativeLayoutPDF(context) : null;
-        if (native) return this.exportNativeLayoutPDF(native, "bilingual.pdf", outputPath);
-        const staging = this.storage.temporaryDir("compare");
-        const translationPath = PathUtils.join(staging, "translation.pdf");
+        const native = this.babeldoc ? await this.getNativeLayoutPDF(context, payload.targetLanguage) : null;
+        const staging = native ? null : this.storage.temporaryDir("compare");
+        const translationPath = native ? PathUtils.join(native.root, "translated.pdf") : PathUtils.join(staging, "translation.pdf");
         try {
-          await this.storage.ensureDir(staging);
-          await this.printWorkbenchPDF(runtime, {
-            pane: "translation",
-            layout: true,
-            path: translationPath,
-            expectedPages: payload.expectedPages,
-            layoutPaper: payload.layoutPaper
-          });
-          await this.createLayoutComparisonPDF(sourcePath, translationPath, outputPath);
+          if (native) {
+            await this.storage.copyFile(PathUtils.join(native.root, "bilingual.pdf"), outputPath);
+          } else {
+            await this.storage.ensureDir(staging);
+            await this.printWorkbenchPDF(runtime, {
+              pane: "translation",
+              layout: true,
+              path: translationPath,
+              expectedPages: payload.expectedPages,
+              layoutPaper: payload.layoutPaper
+            });
+            await this.createLayoutComparisonPDF(sourcePath, translationPath, outputPath);
+          }
+          try {
+            await this.addLayoutAttachmentLinks({ ...context, filePath: sourcePath }, translationPath, outputPath, native,
+              { ...payload, comparisonOnly: true });
+          } catch (error) {
+            this.log("对照PDF导航写入已部分跳过：" + (error?.message || error));
+          }
           const stat = await this.storage.stat(outputPath);
           const opened = await this.openExportLocation(outputPath);
           return { cancelled: false, path: outputPath, size: Number(stat?.size || 0), opened };
         }
         finally {
-          await this.storage.remove(staging, true);
+          if (staging) await this.storage.remove(staging, true);
         }
       }
       finally { release?.(); }
@@ -5138,8 +5150,8 @@
       const output = await PDFLib.PDFDocument.create();
       const count = Math.max(source.getPageCount(), translation.getPageCount());
       if (!count) throw new Error("无法生成空的排版译文对照版PDF");
-      const margin = 12;
-      const gutter = 10;
+      const margin = COMPARISON_MARGIN;
+      const gutter = COMPARISON_GUTTER;
       for (let index = 0; index < count; index++) {
         const sourcePage = index < source.getPageCount() ? await output.embedPage(source.getPage(index)) : null;
         const translatedPage = index < translation.getPageCount() ? await output.embedPage(translation.getPage(index)) : null;
@@ -5162,6 +5174,84 @@
       }
       await this.storage.writeBytes(outputPath, await output.save());
       return outputPath;
+    }
+
+    async addLayoutAttachmentLinks(context, translationPath, comparisonPath, native,
+      { targetLanguage, pdfLinks, pdfPositions, comparisonOnly = false } = {}) {
+      const read = async path => global.Uint8Array.from(await this.storage.readBytes(path));
+      const translationBytes = await read(translationPath);
+      const sourceBytes = await read(context.filePath);
+      const pdfOptions = { ignoreEncryption: true, updateMetadata: false };
+      const translation = await PDFLib.PDFDocument.load(translationBytes, pdfOptions);
+      const translatedPages = translation.getPages();
+      let pages = [];
+      try {
+        const { translations, formulaReplacements, meta } = await this.layout.loadTranslations(context.documentID, targetLanguage);
+        const model = await this.layout.buildBaseModel(context.documentID, translations, formulaReplacements, meta);
+        pages = model?.pages || [];
+      } catch (error) {
+        this.log("PDF书签识别已跳过：" + (error?.message || error));
+      }
+      const { sections, media } = PDFLinks.comparisonNavigation(pages, pdfPositions,
+        native ? [] : translatedPages.map(page => page.getSize()));
+      const mediaByID = new Map(media.filter(item => item.block.id).map(item => [item.block.id, item.target]));
+      let original;
+      let matchedLinks = [];
+      try {
+        const Renderer = LitMTrans.DeepSeekWeb.PDFPageRenderer;
+        const lib = (this._pdfPageRenderer ||= new Renderer(this)).loadOwnPDFJS();
+        if (!lib) throw new Error("无法加载 PDF.js");
+        original = await PDFLinks.withDocument(lib, sourceBytes, PDFLinks.readOriginal);
+        matchedLinks = await PDFLinks.withDocument(lib, translationBytes,
+          doc => PDFLinks.readTranslation(doc, PDFLinks.focusOriginalMedia(original.links, media, true),
+            native ? pages : [], media));
+      } catch (error) {
+        this.log("PDF链接识别已部分跳过：" + (error?.message || error));
+      }
+
+      const translationLinks = [...(pdfLinks || []).map(link => {
+        const target = mediaByID.get(link.target?.id);
+        return !link.target?.region && target?.region ? { ...link, target } : link;
+      }), ...matchedLinks];
+      const translatedLinkStyle = { underline: Boolean(native) };
+      if (!comparisonOnly && translationLinks.length) {
+        PDFLinks.addLinks(translation, translationLinks, PDFLinks.pageFrame, translatedLinkStyle);
+        await this.storage.writeBytes(translationPath, await translation.save(), { atomic: true });
+      }
+      if (!sections.length && !translationLinks.length && !original?.links.length) return;
+      const comparison = await PDFLib.PDFDocument.load(await read(comparisonPath), pdfOptions);
+      const source = await PDFLib.PDFDocument.load(sourceBytes, pdfOptions);
+      const sourcePages = source.getPages();
+      const countsMatch = !native || (sourcePages.length === translatedPages.length && comparison.getPageCount() === translation.getPageCount());
+      if (!countsMatch) return;
+
+      const comparisonFrame = translated => (page, index) => {
+        const originalPage = sourcePages[index], translatedPage = translatedPages[index];
+        const pane = translated ? translatedPage : originalPage;
+        if (!pane) return null;
+        const mapPoint = translated ? PDFLinks.pageFrame(pane) : original?.frames[index];
+        if (!mapPoint) return null;
+        const height = pane.getHeight();
+        if (native) {
+          const crop = pane.getCropBox();
+          const rotated = pane.getRotation().angle % 180 !== 0;
+          const displayWidth = rotated ? crop.height : crop.width;
+          const displayHeight = rotated ? crop.width : crop.height;
+          return (x, y) => [(translated ? page.getWidth() - displayWidth : 0) + x * displayWidth,
+            (page.getHeight() + displayHeight) / 2 - y * displayHeight];
+        }
+        const inset = translated ? page.getWidth() / 2 + COMPARISON_GUTTER / 2 + COMPARISON_MARGIN : COMPARISON_MARGIN;
+        const offsetY = page.getHeight() - COMPARISON_MARGIN - height;
+        return (x, y) => {
+          const [left, bottom] = mapPoint(x, y);
+          return [inset + left, offsetY + bottom];
+        };
+      };
+      PDFLinks.addLinks(comparison, PDFLinks.focusOriginalMedia(original?.links || [], media),
+        comparisonFrame(false), { avoidOverlap: false });
+      PDFLinks.addLinks(comparison, translationLinks, comparisonFrame(true), translatedLinkStyle);
+      PDFLinks.addOutline(comparison, sections, comparisonFrame(true));
+      await this.storage.writeBytes(comparisonPath, await comparison.save(), { atomic: true });
     }
 
     async createLayoutPDFAttachments(runtime, payload = {}) {
@@ -5266,6 +5356,11 @@
               layoutPaper: payload.layoutPaper
             });
             await this.createLayoutComparisonPDF(context.filePath, translationPath, comparisonPath);
+          }
+          try {
+            await this.addLayoutAttachmentLinks(context, translationPath, comparisonPath, native, { ...payload, targetLanguage });
+          } catch (error) {
+            this.log("PDF附件链接写入已部分跳过：" + (error?.message || error));
           }
           const belongsToLanguage = entry => entry.targetLanguage === targetLanguage;
           // 兼容没有归属记录的旧版附件；同名 PDF 与已登记附件在新结果保存后一起替换。

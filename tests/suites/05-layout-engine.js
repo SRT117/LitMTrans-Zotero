@@ -1733,10 +1733,10 @@ function testCompletedLayoutCreatesPDFItemAttachments() {
   assert(workbench.includes('queueLayoutPDFAttachmentsAfterFinalPublication();'), "final layout event must queue PDF attachment generation");
   assert(workbench.includes('if (result?.meta?.complete === true) queueLayoutPDFAttachmentsAfterFinalPublication();'), "the first completed layout response must provide the PDF-generation fallback");
   assert(controller.includes('await this.storage.setDocumentMeta(context.documentID, { layoutPDFIdentity, tablePDFPending: false, imagePDFPending: false })'), "completed PDF exports must persist their identity and resolve pending media changes");
-  assert(workbench.includes('withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>'), "automatic PDF generation must reuse the same complete-page print root as manual export");
+  assert(workbench.includes('withLayoutPaintPrintRoot((expectedPages, layoutPaper, pdfLinks, pdfPositions) =>'), "automatic PDF generation must reuse the same complete-page print root as manual export");
   assert(workbench.includes('async function waitForLayoutPDFReady()'), "PDF exports must wait for the translated layout to finish fitting");
   assert(workbench.includes('if (!await waitForLayoutPDFReady()) return null;'), "automatic attachment exports must defer while the fitting mask is active");
-  assert(workbench.includes('async function withLayoutPaintPrintRoot(callback)'), "PDF export must build an isolated complete-page print root");
+  assert(workbench.includes('async function withLayoutPaintPrintRoot(callback,'), "PDF export must build an isolated complete-page print root");
   assert(workbench.includes('const clone = page.cloneNode(true);'), "PDF export must retain the complete fitted page DOM");
   assert(workbench.includes('const printScale = 96 / 72;'), "source-point page coordinates must be converted to the 96dpi print canvas before printing");
   assert(workbench.includes('clone.style.transform = `scale(${printScale})`;'), "the complete page must receive one paint-only scale without rebuilding text or formulas");
@@ -1744,7 +1744,7 @@ function testCompletedLayoutCreatesPDFItemAttachments() {
   assert(workbench.includes('contain:layout paint'), "each complete print page must contain scaled paint to prevent a blank continuation page");
   assert(workbench.includes('hostCall("export-pdf", { pane, layout: true, expectedPages, layoutPaper })'), "manual PDF export must use the same already-scaled print DOM as automatic export");
   assert(workbench.includes('document.body.dataset.printLayout = "false";'), "only stream exports may enable the legacy live-DOM print stylesheet");
-  assert(workbench.includes('hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, replaceExisting })'), "attachment exports must carry their parse origin, language and replacement consent");
+  assert(workbench.includes('hostCall("create-layout-pdf-attachments", { layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, pdfLinks, pdfPositions, replaceExisting })'), "attachment exports must carry the fitted navigation, parse origin, language and replacement consent");
   assert(!workbench.includes('page:litmtransFrozen${index}'), "frozen PDF pages must not use Gecko's named-page continuation path");
   assert(!controller.includes('page.setSize(width, height);'), "all layout pages must retain the same common print sheet instead of restoring mixed source MediaBoxes");
   assert(!controller.includes('layoutPageSizes'), "mixed per-page source sizes must not be sent into post-print PDF rewriting");
@@ -3008,6 +3008,7 @@ async function testLayoutPDFAttachmentReplacementKeepsLatest() {
       ensureDir: async () => {}, remove: async () => calls.push('cleanup'), setDocumentMeta: async () => calls.push('meta') },
     printWorkbenchPDF: async () => calls.push('print'),
     createLayoutComparisonPDF: async () => calls.push('comparison'),
+    addLayoutAttachmentLinks: async () => {},
     createGeneratedPDFAttachment: async (_context, _file, title) => {
       calls.push(`import:${title}`);
       if (failImport && title.includes('对照版')) throw new Error('import failed');
