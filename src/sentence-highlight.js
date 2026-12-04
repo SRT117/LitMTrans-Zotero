@@ -337,7 +337,10 @@
         box.x + Math.min(box.end - box.start, end - box.start) * scale, box.y + .2 * box.h
       ];
     });
-    return { ...pdfKeyOffsets(text), text, rects };
+    const fragments = boxes.map(({ start, end, x, y, w, h }) => ({
+      start, end, rect: [x, y - .85 * h, x + w, y + .2 * h]
+    }));
+    return { ...pdfKeyOffsets(text), text, rects, fragments };
   }
 
   function pdfKeyOffsets(text) {
@@ -355,10 +358,14 @@
 
   function relativeRects(range, box) {
     if (!range || !box.width || !box.height) return [];
-    return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0).map(rect => [
+    return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0).map(rect => relativeRect(rect, box));
+  }
+
+  function relativeRect(rect, box) {
+    return [
       (rect.left - box.left) / box.width, (rect.top - box.top) / box.height,
       (rect.right - box.left) / box.width, (rect.bottom - box.top) / box.height
-    ]);
+    ];
   }
 
   function pdfPageBox(page) {
@@ -375,9 +382,13 @@
   }
 
   function pdfMatches(index, text, box, pageBox, native = false) {
+    return pdfMatchRanges(index, text, box, pageBox, native).map(match => match.rects);
+  }
+
+  function pdfMatchRanges(index, text, box, pageBox, native) {
     const key = normalize(text);
     if (!index || !key) return [];
-    const exact = findPDFRects(index, index.key, key, box, pageBox);
+    const exact = findPDFRanges(index, index.key, key, box, pageBox);
     if (exact.length) return exact;
     if (native && index.text) {
       const citationFree = index.citationFree ||= pdfKeyOffsets(index.text.replace(pdfCitation, value => " ".repeat(value.length)));
@@ -386,11 +397,11 @@
       const query = text.replace(pdfCitation, "");
       const parts = query.split(formulaSlot).map(normalize).filter(Boolean);
       if (parts.length === 1) {
-        const citationMatches = parts[0] ? findPDFRects(withOffsets, pageKey, parts[0], box, pageBox) : [];
+        const citationMatches = parts[0] ? findPDFRanges(withOffsets, pageKey, parts[0], box, pageBox) : [];
         if (citationMatches.length) return citationMatches;
       } else if (parts.join("").length >= 12) {
         const pattern = new RegExp(parts.join(".{0,24}?"), "gu");
-        const matches = pdfRangeRects(withOffsets, pageKey.matchAll(pattern), box, pageBox);
+        const matches = measurePDFRanges(withOffsets, pageKey.matchAll(pattern), box, pageBox);
         if (matches.length) return matches;
       }
     }
@@ -398,8 +409,62 @@
 
     // OCR 可能更换英美拼写。等长替换可以复用 PDF 字符偏移。
     const spellingKey = value => value.replace(/([iy])s(?=e|ing|ation)/g, "$1z");
-    const variants = findPDFRects(index, spellingKey(index.key), spellingKey(key), box, pageBox);
+    const variants = findPDFRanges(index, spellingKey(index.key), spellingKey(key), box, pageBox);
     return variants.length === 1 ? variants : [];
+  }
+
+  function pdfParagraphMatches(index, candidates, pageBox) {
+    if (index && candidates.length > 1) {
+      const { box } = candidates[0];
+      const paragraph = pdfParagraphSentences(index, box, pageBox);
+      if (paragraph.length === candidates.length) {
+        return paragraph.map(({ start, end }) => {
+          const rects = pdfRects(index, start, end, pageBox).filter(rect => pdfRectInBox(rect, box));
+          return rects.length ? [rects] : [];
+        });
+      }
+    }
+    const ranges = candidates.map(({ text, box }) => pdfMatchRanges(index, text, box, pageBox));
+    return pdfRemainingSentence(index, candidates, ranges, pageBox);
+  }
+
+  function pdfParagraphSentences(index, box, pageBox) {
+    const fragments = index.fragments ||= index.nodes.flatMap(({ node, start }) => {
+      const bounds = node.parentElement.getBoundingClientRect();
+      return bounds.width && bounds.height
+        ? [{ start, end: start + node.length, rect: relativeRect(bounds, pageBox) }] : [];
+    });
+    const inside = fragments.filter(({ rect }) => pdfRectInBox(rect, box));
+    if (!inside.length) return [];
+    // PDF换行保留为空格，段落外的文字不参与分句，字符位置仍可映射回原文。
+    const offset = inside[0].start;
+    let text = "", previous = offset;
+    for (const { start, end } of inside) {
+      text += " ".repeat(start - previous) + index.text.slice(start, end);
+      previous = end;
+    }
+    return sentences(text.replace(/[\r\n]/g, " ")).map(({ start, end }) => ({ start: offset + start, end: offset + end }));
+  }
+
+  function pdfRemainingSentence(index, candidates, ranges, pageBox) {
+    const matches = ranges.map(hits => hits.map(hit => hit.rects));
+    const remaining = ranges.findIndex(hits => hits.length === 0);
+    if (remaining < 0 || ranges.length < 2 || ranges.some((hits, i) => i !== remaining && hits.length !== 1)) return matches;
+    const known = ranges.flat();
+    if (known.some((hit, i) => i && hit.start < known[i - 1].end)) return matches;
+
+    // 其余句子均按原文顺序匹配后，取相邻句子与段落边界之间的剩余文字。
+    const from = ranges[remaining - 1]?.[0].end ?? 0;
+    const to = ranges[remaining + 1]?.[0].start ?? index.text.length;
+    const gap = index.text.slice(from, to);
+    const start = from + gap.match(/^[\s.!?。！？]*/u)[0].length;
+    const end = from + gap.trimEnd().length;
+    if (start < end) {
+      const box = candidates[remaining].box;
+      const rects = pdfRects(index, start, end, pageBox).filter(rect => pdfRectInBox(rect, box));
+      if (rects.length) matches[remaining] = [rects];
+    }
+    return matches;
   }
 
   function* exactPDFRanges(pageKey, key) {
@@ -408,19 +473,25 @@
     }
   }
 
-  function findPDFRects(index, pageKey, key, box, pageBox) {
-    return pdfRangeRects(index, exactPDFRanges(pageKey, key), box, pageBox);
+  function findPDFRanges(index, pageKey, key, box, pageBox) {
+    return measurePDFRanges(index, exactPDFRanges(pageKey, key), box, pageBox);
   }
 
-  function pdfRangeRects(index, ranges, box, pageBox) {
+  function pdfRects(index, start, end, pageBox) {
+    return index.rects ? index.rects(start, end) : relativeRects(textRange(index.nodes, start, end), pageBox);
+  }
+
+  function pdfRectInBox(rect, box, padding = 0) {
+    return contains(box, { x: (rect[0] + rect[2]) / 2, y: (rect[1] + rect[3]) / 2 }, padding);
+  }
+
+  function measurePDFRanges(index, ranges, box, pageBox) {
     const matches = [];
     for (const { index: offset, 0: matched } of ranges) {
       const start = index.offsets[offset][0];
       const end = index.offsets[offset + matched.length - 1][1];
-      const rects = index.rects ? index.rects(start, end) : relativeRects(textRange(index.nodes, start, end), pageBox);
-      if (rects.length && (!box || rects.every(rect => contains(box, {
-        x: (rect[0] + rect[2]) / 2, y: (rect[1] + rect[3]) / 2
-      }, .012)))) matches.push(rects);
+      const rects = pdfRects(index, start, end, pageBox);
+      if (rects.length && (!box || rects.every(rect => pdfRectInBox(rect, box, .012)))) matches.push({ start, end, rects });
     }
     return matches;
   }
@@ -521,9 +592,9 @@
     }
     else for (const [left, top, right, bottom] of lineRects(rects, page)) {
       const height = bottom - top;
-      // PDF 的透明文字层矩形偏上，向下补偿以覆盖画布中文字的下缘。
-      const markTop = top + height * (layer === "pdf" ? .2 : .09);
-      const markBottom = bottom + height * (layer === "pdf" ? .25 : -.09);
+      // PDF 保留少量透明文字层偏移补偿，译文亮块轻微上移以贴近字面。
+      const markTop = top + height * (layer === "pdf" ? .10 : .02);
+      const markBottom = bottom + height * (layer === "pdf" ? .12 : -.16);
       const mark = page.ownerDocument.createElement("span");
       mark.style.cssText = `position:absolute;left:${left * 100}%;top:${markTop * 100}%;width:${(right - left) * 100}%;height:${(markBottom - markTop) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
       overlay.appendChild(mark);
@@ -531,5 +602,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
 })(this);

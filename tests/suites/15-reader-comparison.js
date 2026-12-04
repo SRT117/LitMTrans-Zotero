@@ -560,14 +560,17 @@ module.exports = function(env) {
     assert.equal(page.firstElementChild.firstElementChild.style.width, "3px");
 
     paint(page, rects, { layer: "paper", theme: themes[0] });
-    const translationHeight = Number.parseFloat(page.firstElementChild.firstElementChild.style.height);
+    const translationLine = page.firstElementChild.firstElementChild;
+    const translationTop = Number.parseFloat(translationLine.style.top);
+    const translationHeight = Number.parseFloat(translationLine.style.height);
+    assert(translationTop < 10.1 && translationTop + translationHeight < 11.8, "译文亮块应轻微上移");
     paint(page, rects, { theme: themes[0] });
     const [pdfLine, nextPDFLine] = page.firstElementChild.children;
     const pdfTop = Number.parseFloat(pdfLine.style.top);
     const pdfHeight = Number.parseFloat(pdfLine.style.height);
     assert(pdfHeight > translationHeight);
-    assert(pdfTop >= 10.3, "PDF高亮应下移，缩短字顶上方的留白");
-    assert(pdfTop + pdfHeight >= 12.4, "PDF高亮应覆盖透明文字层下方的字底");
+    assert(pdfTop > 10 && pdfTop < 10.3, "PDF亮块应减小下移幅度");
+    assert(pdfTop + pdfHeight > 12 && pdfTop + pdfHeight < 12.4, "PDF亮块下缘应保留少量补偿");
     assert(pdfTop + pdfHeight < Number.parseFloat(nextPDFLine.style.top), "相邻行仍应分别高亮");
     assert.equal(page.firstElementChild.style.getPropertyValue("--sentence-mark-color"), "rgb(207,223,221)");
 
@@ -610,6 +613,64 @@ module.exports = function(env) {
       { str: layer.textContent, transform: [1, 0, 0, 1, 10, 50], width: 80, height: 8 }
     ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] });
     assert.equal(pdfMatches(contentIndex, nativeQuery, null, pageBox, true)[0][0][0], .1);
+
+    const pdfLines = [
+      "The first sentence. The second sentence. Detailed understanding of the",
+      "reaction mechanism and kinetics of aluminum",
+      "reaction may enable design of explosives with",
+      "higher aluminum content, resulting in signiﬁcantly",
+      "improved energy release without blast perfor-",
+      "mance degradation.",
+      "The next paragraph starts here."
+    ];
+    const linesIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex(pdfLines.map((str, i) => ({
+      str, hasEOL: true, transform: [1, 0, 0, 1, 10, 20 + i * 8], width: str.length, height: 6
+    })), { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    const paragraphBox = [.1, .1, .85, .65];
+    const cachedParagraph = pdfLines.slice(0, -1).join(" ").replace("signiﬁcantly", "much more")
+      .replace("may enable design", "helps design");
+    const translation = "第一句。第二句。最后一句。";
+    const aligned = scope.LitMTrans.SentenceHighlight.pairs(cachedParagraph, translation);
+    assert.equal(aligned.length, 3);
+    const candidates = aligned.map(({ text }) => ({ text, box: paragraphBox }));
+    const { pdfParagraphMatches } = scope.LitMTrans.SentenceHighlight;
+    const sentenceRects = pdfParagraphMatches(linesIndex, candidates, pageBox).map(matches => matches[0]);
+    assert.deepEqual(Array.from(sentenceRects, rects => rects?.length), [1, 1, 6]);
+    const lastSentence = sentenceRects[2];
+    assert(lastSentence[0][0] > sentenceRects[1][0][2]);
+    assert(lastSentence.at(-1)[2] < .3);
+    const missingSecond = { ...candidates[1], text: "Another sentence." };
+    const changed = pdfParagraphMatches(linesIndex, [candidates[0], missingSecond, candidates[2]], pageBox);
+    assert.deepEqual(changed.map(matches => matches[0]), sentenceRects);
+    const unequal = pdfParagraphMatches(linesIndex, [candidates[0], missingSecond, missingSecond, candidates[2]], pageBox);
+    assert.deepEqual(Array.from(unequal, matches => matches.length), [1, 0, 0, 0]);
+
+    const abstract = [
+      "Early time measurements show that this reaction changes rapidly during the experiment.",
+      "Particle size effects are negligible over the measured range under these conditions.",
+      "The final results were recorded for comparison."
+    ];
+    const abstractLayer = document.createElement("div");
+    abstractLayer.innerHTML = abstract.map(text => `<span>${text}</span>`).join("<br>");
+    Array.from(abstractLayer.children).filter(node => node.matches("span")).forEach((node, i) => {
+      const top = 35 + i * 15;
+      node.getBoundingClientRect = () => ({ left: 20, right: 140, top, bottom: top + 10, width: 120, height: 10 });
+    });
+    document.createRange = () => ({
+      setStart(node, offset) { assert.equal(offset, 0); this.node = node; },
+      setEnd(node, offset) { assert.equal(node, this.node); assert.equal(offset, node.length); },
+      getClientRects() { return [this.node.parentElement.getBoundingClientRect()]; }
+    });
+    const abstractIndex = pdfTextIndex(abstractLayer);
+    const imperfect = [abstract[0].replace("this", "thi").replace("during", "durin"),
+      abstract[1].replace("effects", "efect"), abstract[2]].map(text => ({ text, box: paragraphBox }));
+    const recovered = pdfParagraphMatches(abstractIndex, imperfect, pageBox);
+    assert.deepEqual(Array.from(recovered, hits => hits.length), [1, 1, 1]);
+    assert(recovered[0][0][0][1] < recovered[1][0][0][1]);
+    const reworded = ["Initial measurements reflect the reaction rate.", "Size had little impact.", "Results were compared."]
+      .map(text => ({ text, box: paragraphBox }));
+    assert.deepEqual(pdfParagraphMatches(abstractIndex, reworded, pageBox), recovered);
+
     const references = scope.LitMTrans.SentenceHighlight.pdfReferences("See Fig. 3A, Table 1 and Eq. (2). 见图5、表１、式（2.1）和S1 Fig.");
     assert.deepEqual(Array.from(references, item => `${item.kind}:${item.number}`),
       ["figure:3", "table:1", "equation:2", "figure:5", "table:1", "equation:2.1", "figure:S1"]);

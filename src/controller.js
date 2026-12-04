@@ -7703,9 +7703,16 @@
           let contentIndex;
           let hit = null;
           let fallback = null;
+          const paragraphMatches = new Map();
           for (const [index, candidate] of candidates.entries()) {
-            const { text, box, allowFallback, occurrence, region } = candidate;
-            let matches = matchesFor(textIndex, text, box);
+            if (payload.targetIndex !== undefined && payload.targetIndex !== index) continue;
+            const { text, box, allowFallback, occurrence, region, paragraphIndex } = candidate;
+            if (paragraphIndex !== undefined && !paragraphMatches.has(candidate)) {
+              const paragraph = candidates.filter(item => item.paragraphIndex === paragraphIndex);
+              const matches = SentenceHighlight.pdfParagraphMatches(textIndex, paragraph, pageBox);
+              paragraph.forEach((item, i) => paragraphMatches.set(item, matches[i]));
+            }
+            let matches = paragraphMatches.get(candidate) ?? matchesFor(textIndex, text, box);
             if (!matches.length && payload.native && pageView.pdfPage) {
               if (contentIndex === undefined) {
                 const content = await pageView.pdfPage.getTextContent();
@@ -7717,7 +7724,8 @@
             const rects = point
               ? (allowFallback || occurrence !== undefined || matches.length === 1)
                 && matches.find(match => match.some(rect => SentenceHighlight.contains(rect, point, .003)))
-              : (occurrence === undefined ? (matches.length === 1 ? matches[0] : null) : matches[occurrence]);
+              : (matches.length === 1 && (paragraphIndex !== undefined || occurrence === undefined)
+                ? matches[0] : matches[occurrence]);
             if (rects) {
               hit = { index, rects, region };
               break;

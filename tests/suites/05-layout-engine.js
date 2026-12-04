@@ -2411,6 +2411,7 @@ async function testManualBodyFontRemainsUnconstrained() {
     inheritFinalDualColumnBodyFont: () => assert.equal(body.style.fontSize, fittedFont, 'style inheritance must finish before the manual override'),
     inheritFinalTextRegionBodyFont() {}, fitLayoutFormulas() {}, fitSingleLineTextInk() {}, clampTranslatedCodeOverflow: () => false,
     releaseBodyLeading: () => { released++; assert.equal(body.style.fontSize, fittedFont); },
+    fitArticleTitlesWithinFrames: () => {},
     saveLayoutFitSnapshot: () => { layoutPage.dataset.layoutFitKey = 'current'; }
   });
   await api.runLayoutFit([layoutPage]);
@@ -2825,7 +2826,7 @@ function testTitleTypographyUsesDocumentParseProvider() {
   for (const parseProvider of ['mineru', 'paddle']) {
     state.data.parsed.meta.parseProvider = parseProvider;
     calls = [];
-    assert.deepEqual(Array.from(cluster(titles), group => Array.from(group)), [[section], [article]]);
+    assert.deepEqual(Array.from(cluster(titles), group => Array.from(group)), [[section]]);
     assert.deepEqual(calls, [[[original], 1], [[section], 2]]);
   }
 }
@@ -2833,9 +2834,8 @@ function testTitleTypographyUsesDocumentParseProvider() {
 function testTitleClusterShrinksUntilEveryTitleFits() {
   const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
   const helper = source.slice(source.indexOf('  function shrinkTitleClusters('), source.indexOf('  function renderedTextLineCount('));
-  const title = (height, isArticleTitle = false) => ({ height, fontSize: 20, style: { lineHeight: '1.2' },
-    classList: { contains: name => isArticleTitle && name === 'main-title' } });
-  const tall = title(20), short = title(10), anotherCluster = title(20), articleTitle = title(12, true);
+  const title = height => ({ height, fontSize: 20, style: { lineHeight: '1.2' } });
+  const tall = title(20), short = title(10), anotherCluster = title(20);
   const shrink = vm.runInNewContext(`${helper}\nshrinkTitleClusters`, {
     elementBoxInPage: node => ({ top: 10, bottom: 10 + node.height }),
     textRectsInPage: node => [{ bottom: 10 + node.fontSize }],
@@ -2843,8 +2843,35 @@ function testTitleClusterShrinksUntilEveryTitleFits() {
     applyGroup: ([node], size) => { node.fontSize = size; },
     textCollisionDetails: ([node]) => node.fontSize === 13,
   });
-  shrink([[tall, short], [anotherCluster], [articleTitle]]);
-  assert.deepEqual([tall.fontSize, short.fontSize, anotherCluster.fontSize, articleTitle.fontSize], [12.75, 12.75, 20, 15.5]);
+  shrink([[tall, short], [anotherCluster]]);
+  assert.deepEqual([tall.fontSize, short.fontSize, anotherCluster.fontSize], [12.75, 12.75, 20]);
+}
+
+function testArticleTitlesFitWithinTheirOwnFrames() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const helper = source.slice(source.indexOf('  function fitArticleTitlesWithinFrames('), source.indexOf('  function renderedTextLineCount('));
+  const title = rect => ({ fontSize: 16, style: { lineHeight: '1.2' }, rect,
+    getBoundingClientRect: () => ({ left: 10, top: 10, right: 40, bottom: 24 }) });
+  const multiline = title(size => ({ left: 12, top: 10, right: 38, bottom: 10 + size }));
+  const wide = title(size => ({ left: 40 - 2 * size, top: 10, right: 40, bottom: 22 }));
+  const raised = title((size, ratio) => ({ left: 10, top: 9 + size * (ratio - 1.2) / 2, right: 40, bottom: 22 }));
+  const fits = title(() => ({ left: 10, top: 10, right: 40, bottom: 24 }));
+  const original = title(multiline.rect);
+  const fit = vm.runInNewContext(`${helper}\nfitArticleTitlesWithinFrames`, {
+    viewportRectInPage: (_page, rect) => rect,
+    renderedContentRectsInPage: node => [node.rect(node.fontSize, Number(node.style.lineHeight))],
+    layoutControlFontSize: node => node.fontSize,
+    applyGroup: ([node], size, ratio) => { node.fontSize = size; node.style.lineHeight = String(ratio); },
+  });
+  const page = (translated, nodes) => ({ closest: () => translated,
+    querySelectorAll: selector => {
+      assert.equal(selector, '.layout-block.type-title.main-title');
+      return nodes;
+    },
+  });
+  fit([page(true, [multiline, wide, raised, fits]), page(false, [original])]);
+  assert.deepEqual([multiline.fontSize, wide.fontSize, raised.fontSize, fits.fontSize, original.fontSize], [14, 15, 16, 16, 16]);
+  assert(raised.rect(raised.fontSize, Number(raised.style.lineHeight)).top >= 10);
 }
 
 function testInheritedBodyAlignmentSnapshot() {
@@ -3137,6 +3164,7 @@ async function testDocumentCleanupRemovesGeneratedPDFsAndFontOnly() {
     testLayoutPDFAttachmentReplacementKeepsLatest,
     testInheritedBodyAlignmentSnapshot,
     testTitleClusterShrinksUntilEveryTitleFits,
+    testArticleTitlesFitWithinTheirOwnFrames,
     testTitleTypographyUsesDocumentParseProvider,
     testDualColumnBodyFontCandidateProtection,
     testOffsetSingleColumnBodyProfile,

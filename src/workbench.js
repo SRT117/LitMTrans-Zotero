@@ -98,7 +98,7 @@
     exportSelectedKind: ""
   };
   // Bump when the print snapshot format changes.
-  const LAYOUT_PDF_EXPORT_REVISION = 32;
+  const LAYOUT_PDF_EXPORT_REVISION = 33;
   let readerPrintSnapshotTask = Promise.resolve();
   // 开发诊断仍保留在日志和状态中，但暂不展示给普通用户。
   const SHOW_DEVELOPMENT_PROBES_IN_USER_UI = false;
@@ -3194,7 +3194,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 34;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 35;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3430,6 +3430,7 @@
       fitSingleLineTextInk(active);
       if (titleClusters?.length) shrinkTitleClusters(titleClusters);
       reduceFinalLayoutTextFont(pending);
+      fitArticleTitlesWithinFrames(pending);
       saveLayoutFitSnapshot(active);
     }
     finally {
@@ -10511,7 +10512,7 @@
     return box.map((value, index) => value / (index % 2 ? height : width));
   }
 
-  function sentenceCandidates(node, page, box) {
+  function sentenceCandidates(node, page, box, paragraphIndex = 0) {
     const { parts, allowFallback } = node.litmtransSentenceSource;
     const references = page.litmtransSentenceReferences;
     const maskCitations = !node.closest(".refs, .flow-ref, .type-ref_text");
@@ -10537,17 +10538,21 @@
         behindText,
         rects: relativeRects(textRange(nodes, pair.start, pair.end), pageBox)
       };
-    }).filter(candidate => candidate.rects.length);
-    if (allowFallback && candidates.length) {
-      if (candidates.length === 1) candidates[0].source.allowFallback = true;
-      else candidates.push({
+    });
+    if (allowFallback && candidates.length > 1 && candidates.every(candidate => candidate.rects.length)) {
+      for (const candidate of candidates) candidate.source.paragraphIndex = paragraphIndex;
+    }
+    const visible = candidates.filter(candidate => candidate.rects.length);
+    if (allowFallback && visible.length) {
+      if (visible.length === 1) visible[0].source.allowFallback = true;
+      else visible.push({
         source: { text: source.trim(), box, allowFallback: true, region: true },
         behindText,
         rects: relativeRects(textRange(nodes, 0, text.length), pageBox),
         whole: true
       });
     }
-    return candidates;
+    return visible;
   }
 
   function paintLayoutSentence(page, candidate) {
@@ -10569,17 +10574,17 @@
     const pageBox = page.getBoundingClientRect();
     const point = { x: (event.clientX - pageBox.left) / pageBox.width, y: (event.clientY - pageBox.top) / pageBox.height };
     const candidates = box ? sentenceCandidates(node, page, box) : [];
-    const match = candidates.find(candidate => !candidate.whole
+    const targetIndex = candidates.findIndex(candidate => !candidate.whole
       && candidate.rects.some(rect => SentenceHighlight.contains(rect, point)));
-    if (!match) {
+    if (targetIndex < 0) {
       clearSentenceHighlight();
       return false;
     }
     sentenceHighlightRequest++;
-    paintLayoutSentence(page, match);
+    paintLayoutSentence(page, candidates[targetIndex]);
     void hostCall("reader-sentence-highlight", {
       page: Number(page.closest(".layout-page-wrap").dataset.page),
-      candidates: [{ ...match.source, allowFallback: node.litmtransSentenceSource.allowFallback }]
+      targetIndex, candidates: candidates.map(candidate => candidate.source)
     }).catch(() => {});
     return true;
   }
@@ -10601,7 +10606,7 @@
       node, box: sentenceSourceBox(node, page)
     })).filter(({ box }) => box && SentenceHighlight.contains(box, point, .012))
       .sort((a, b) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]))
-      .flatMap(({ node, box }) => sentenceCandidates(node, page, box));
+      .flatMap(({ node, box }, index) => sentenceCandidates(node, page, box, index));
     const request = ++sentenceHighlightRequest;
     SentenceHighlight.clear(document);
     void hostCall("reader-sentence-highlight", {
@@ -16730,10 +16735,8 @@
     }
     const translatedTitles = titles.filter(node => node.closest('#translation-layout'));
     clusterTitleFontSizes(titles.filter(node => !node.closest('#translation-layout')), 1.0);
-    const articleTitles = translatedTitles.filter(node => node.classList.contains('main-title'));
     const sectionTitles = translatedTitles.filter(node => !node.classList.contains('main-title'));
-    const clusters = clusterTitleFontSizes(sectionTitles, 2.0); // 1.5pt
-    return [...clusters, ...articleTitles.map(node => [node])];
+    return clusterTitleFontSizes(sectionTitles, 2.0); // 1.5pt
   }
 
   function shrinkTitleClusters(clusters) {
@@ -16758,6 +16761,31 @@
         if (fits) break;
       }
       if (!fits) applySize(fontSize);
+    }
+  }
+
+  function fitArticleTitlesWithinFrames(pages) {
+    for (const page of pages) {
+      if (!page.closest('#translation-layout')) continue;
+      for (const node of page.querySelectorAll('.layout-block.type-title.main-title')) {
+        const box = viewportRectInPage(page, node.getBoundingClientRect());
+        const lineRatio = parseFloat(node.style.lineHeight || node.dataset.baseLineRatio) || 1.12;
+        let size = layoutControlFontSize(node);
+        let rects = renderedContentRectsInPage(node);
+        while (size > .25) {
+          const topOverflow = box.top - Math.min(box.top, ...rects.map(rect => rect.top));
+          if (topOverflow > .01) {
+            // 混排字体的字形可能伸出首行顶部，补足半行距再检查四边。
+            applyGroup([node], size, lineRatio + 2 * (topOverflow + .1) / size);
+            rects = renderedContentRectsInPage(node);
+          }
+          if (rects.every(rect => rect.left >= box.left - .01 && rect.top >= box.top - .01 &&
+            rect.right <= box.right + .01 && rect.bottom <= box.bottom + .01)) break;
+          size = Math.max(.25, size - .25);
+          applyGroup([node], size, lineRatio);
+          rects = renderedContentRectsInPage(node);
+        }
+      }
     }
   }
 
