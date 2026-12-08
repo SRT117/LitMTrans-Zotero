@@ -219,6 +219,11 @@ async function startup({ id, version, rootURI }) {
   LitMTrans.Utils.repairSharedChatModelPreference();
   LitMTransController = LitMTrans.createController({ id, version, rootURI });
   Zotero.LitMTransController = LitMTransController;
+  LitMTransController.syncPaddleModel({
+    revision: LitMTrans.PaddleInternals.MODEL_CATALOG_REVISION,
+    paddle: { model: LitMTrans.PaddleInternals.DEFAULT_MODEL, minPluginVersion: "2.1.9",
+      apiProtocol: "aistudio-jobs-v2", resultSchema: "paddle-layout-blocks-v1" }
+  });
   await LitMTransController.init();
 
   Zotero.PreferencePanes.register({

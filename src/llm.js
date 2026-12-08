@@ -811,7 +811,7 @@
         layoutChunkChars: INTERNAL_TRANSLATION_DEFAULTS.layoutChunkChars,
         layoutChunkBlocks: INTERNAL_TRANSLATION_DEFAULTS.layoutChunkBlocks,
         parseProvider: U.getPref("parseProvider", "mineru"),
-        paddleModel: U.getPref("paddleModel", "PaddleOCR-VL-1.6"),
+        paddleModel: U.getPref("paddleModel", "PaddleOCR-VL-1.8"),
         mineruModel: "vlm",
         mineruOCR: Boolean(U.getPref("mineruOCR", false)),
         mineruTable: Boolean(U.getPref("mineruTable", true)),

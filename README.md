@@ -24,7 +24,7 @@
 
 ---
 
-LitMTrans是一个Zotero桌面插件，支持 BabelDoc 本地解析、MinerU 和 PaddleOCR 解析服务，可用于翻译和AI对话。Windows 用户可用本地解析处理带文字层的 PDF，扫描版 PDF 可选云端识别，可将期刊文献和学位论文翻译为流式格式与排版格式并导出译文PDF。可以在Zotero中直接查看原文与译文、翻译表格与图内文字、悬停预览图表公式引用、直接复制公式LaTeX、围绕整篇论文提问，也可以生成带原文证据的要点、思维导图和研究流程图。项目插件本身免费，MinerU或PaddleOCR令牌需用户自行配置（官方提供免费额度），翻译与对话可选内置DeepSeek网页模式、免费机翻或自备AI模型API Key。
+LitMTrans是一个Zotero桌面插件，支持 BabelDoc 本地解析、MinerU 和 PaddleOCR 解析服务，可用于翻译和AI对话。Windows、macOS和Linux用户可用本地解析处理带文字层的PDF，扫描版 PDF 可选云端识别，可将期刊文献和学位论文翻译为流式格式与排版格式并导出译文PDF。可以在Zotero中直接查看原文与译文、翻译表格与图内文字、悬停预览图表公式引用、直接复制公式LaTeX、围绕整篇论文提问，也可以生成带原文证据的要点、思维导图和研究流程图。项目插件本身免费，MinerU或PaddleOCR令牌需用户自行配置（官方提供免费额度），翻译与对话可选内置DeepSeek网页模式、免费机翻或自备AI模型API Key。
 
 > 如需脱离 Zotero 独立运行、或需要导出带有可编辑原生公式（OMML）的 Word 文档，请参考独立桌面客户端：[LitMTrans](https://github.com/SRT117/LitMTrans)。
 
@@ -121,7 +121,7 @@ LitMTrans在请求结构中尽量保持全文和历史消息的前缀稳定，�
 
 [Zotero 中文社区插件商店](https://zotero-chinese.com/plugins/)是第三方社区维护的插件目录。LitMTrans 的收录信息以该页面实际显示为准；尚未显示时请使用下方 GitHub Releases 安装。
 
-在 Windows 上阅读带文字层的论文时，可在设置的“文献解析”中选择“BabelDoc（本地解析，部分功能不支持）”，下载或导入一次解析包。翻译模型仍在“翻译模型设置”中选择。插件把段落译文交回 BabelDOC 排字，右侧预览其生成的译文，导出时使用 BabelDOC 生成的译文 PDF 或双语 PDF。
+阅读带文字层的论文时，可在设置的“文献解析”中选择“BabelDoc（本地解析，部分功能不支持）”。首次使用时联网安装独立运行时，并下载或导入[解析资源包](https://github.com/SRT117/LitMTrans-Zotero/releases/tag/babeldoc-parser-v1)。解析在本机完成，翻译模型仍在“翻译模型设置”中选择。译文可导出为保留原版式的译文PDF或双语PDF。
 
 工作台的「解析服务」可为当前文献单独切换服务。扫描版PDF可改用MinerU或PaddleOCR。已有译文而PDF生成失败时，可以直接选择「重试生成译文PDF」。
 
@@ -145,7 +145,7 @@ LitMTrans在请求结构中尽量保持全文和历史消息的前缀稳定，�
 
 | 模块 | 需要的凭证 | 用途 |
 | --- | --- | --- |
-| 本地 PDF 解析 | 无，首次需安装 BabelDoc 解析包 | Windows 上读取 PDF 文字层及版面，用于排版翻译 |
+| 本地 PDF 解析 | 无，首次需安装 BabelDoc 解析包 | 在支持的Windows、macOS和Linux上读取PDF文字层及版面，用于排版翻译 |
 | 云端文献解析 | MinerU Token 或 PaddleOCR Token | 正文、表格、公式、图片和版面结构提取 |
 | 模型翻译 / AI阅读 | 第三方模型API Key（或DeepSeek网页模式） | 全文翻译、表格/图片翻译、问答、要点和图示生成 |
 | Google/Bing翻译 | 无 | 网络机器翻译 |

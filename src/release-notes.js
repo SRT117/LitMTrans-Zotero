@@ -18,6 +18,15 @@
   });
 
   LitMTrans.ReleaseNotes = Object.freeze({
+    "2.1.9": Object.freeze({
+      title: "LitMTrans 2.1.9",
+      entries: Object.freeze([
+        Object.freeze({ title: "跨平台本地PDF解析", detail: "新增BabelDoc，可为带文字层的PDF生成保留原版式的译文PDF和双语PDF。首次使用时下载通用资源和适配当前系统的运行时，下载中断后可重试续传。" }),
+        Object.freeze({ title: "PaddleOCR文档解析", detail: "新任务默认使用PaddleOCR-VL-1.8，已有解析结果和译文可继续使用。" }),
+        Object.freeze({ title: "原译文对照", detail: "新增同句高亮，改善原文和译文之间的定位，并优化译文主标题和字号。" }),
+        Object.freeze({ title: "PDF导出", detail: "改进译文和对照PDF的链接与书签。更新已有PDF附件前会先征求确认。" })
+      ])
+    }),
     "2.1.8": Object.freeze({
       title: "LitMTrans 2.1.8",
       entries: Object.freeze([

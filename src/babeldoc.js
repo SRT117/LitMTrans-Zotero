@@ -6,7 +6,8 @@
   const P = LitMTrans.ParserModel;
 
   const SCHEMA = P?.SCHEMA || "litmtrans-document-v1";
-  const DEFAULT_MODEL = "babeldoc-0.6.2-doclayout-yolo";
+  const DEFAULT_MODEL = "babeldoc-0.6.4-doclayout-yolo";
+  const RUNTIME_VERSION = "0.6.4";
   const BABELDOC_CAPABILITIES = Object.freeze({
     supportsStreamReader: false,
     supportsTableHTML: false,
@@ -310,13 +311,20 @@
       this.deps = deps;
     }
 
+    runtimePlatform() {
+      const descriptor = LitMTrans.Agent.PlatformDescriptor;
+      const platform = descriptor.detect({ os: this.deps.os, arch: this.deps.arch });
+      // Zotero 的 GNU/Linux 构建可能只在 XPCOM ABI 中记录 gcc3。
+      return platform.os === "linux" && platform.abi === "unknown"
+        ? descriptor.forTarget(`linux-${platform.arch}-gnu`) : platform;
+    }
+
     platformSupported() {
-      const osName = String(this.deps.os ?? global.Services?.appinfo?.OS ?? "WINNT");
-      return osName === "WINNT";
+      return Boolean(LitMTrans.Agent.AcquisitionRuntimeManifest.BABELDOC_PYTHON_TARGETS[this.runtimePlatform().target]);
     }
 
     async getStatus(customDir = "") {
-      const base = await this.storage.getBabelDocStatus(customDir);
+      const base = await this.storage.getBabelDocStatus(customDir, this.runtimePlatform().target, RUNTIME_VERSION);
       return {
         ...base,
         platformSupported: this.platformSupported(),
@@ -326,7 +334,7 @@
 
     async ensureInstalled(emit, signal) {
       if (!this.platformSupported()) {
-        throw new Error("BabelDoc本地解析仅支持Windows，请改用MinerU或PaddleOCR");
+        throw new Error("当前系统没有可用的BabelDoc本地运行时，请改用MinerU或PaddleOCR");
       }
       U.throwIfAborted(signal);
       if (this.installation) {
@@ -377,6 +385,8 @@
         command,
         arguments: args,
         workdir: options.cwd || undefined,
+        environment: options.environment,
+        environmentAppend: Boolean(options.environment),
         stdout: "pipe",
         stderr: "pipe"
       });
@@ -427,7 +437,65 @@
     async loadNativePDF(documentID, meta, translations) {
       const relative = this.nativePDFDirectory(meta, translations);
       if (!relative) return null;
-      return this.loadNativeArtifact(documentID, relative.split("/").pop());
+      const native = await this.loadNativeArtifact(documentID, relative.split("/").pop());
+      if (!native) return null;
+      const summary = await this.storage.readJSON(joinPath(native.root, "native-result.json"), {});
+      if (summary.scanOverlayChecked) return native;
+      const key = `${documentID}:${native.revision}`;
+      this.scanCompatibilityJobs ||= new Map();
+      if (!this.scanCompatibilityJobs.has(key)) {
+        const job = this.adaptScannedNativePDF(documentID, native, meta, translations)
+          .catch(() => native).finally(() => this.scanCompatibilityJobs.delete(key));
+        this.scanCompatibilityJobs.set(key, job);
+      }
+      return this.scanCompatibilityJobs.get(key);
+    }
+
+    nativeTranslationPages(raw, meta, translations) {
+      const bibliography = BabelDocAdapter.bibliographyBlockIDs(raw);
+      const cover = BabelDocAdapter.publisherCoverBlockIDs(raw);
+      return raw.pages.map(page => ({ pageIdx: page.pageIdx,
+        fragments: page.blocks.filter(block => block.fragmentOf && translations[block.fragmentOf])
+          .map(({ id, fragmentOf, bbox, text }) => ({ id, fragmentOf, bbox, text })),
+        blocks: page.blocks
+          .filter(block => !bibliography.has(block.id) && !cover.has(block.id) && !block.fragmentOf && (meta.nativeTables !== false || block.role !== "table_text")
+            && block.text && typeof translations[block.id] === "string" && translations[block.id].trim())
+          .map(block => ({ id: block.id, text: block.text, bbox: block.bbox, role: block.role, order: block.order,
+            lines: block.role === "paragraph" ? block.lines?.map(line => line.bbox) : undefined,
+            table: block.role === "table_text", translation: translations[block.id] })) }));
+    }
+
+    async adaptScannedNativePDF(documentID, native, meta, translations) {
+      const revision = `babeldoc-v1-${U.hashString(`scan-overlay-v2:${native.revision}`)}`;
+      const output = this.storage.path(documentID, "layout-translation", revision);
+      const cached = await this.storage.readJSON(joinPath(output, "native-result.json"), null);
+      if (cached?.scanOverlayChecked) return cached.scanOverlays ? await this.loadNativeArtifact(documentID, revision) || native : native;
+      const status = await this.getStatus();
+      if (!status.ready) return native;
+      const raw = await BabelDocAdapter.readRawResult(this.storage, documentID);
+      if (!raw?.pages?.length) return native;
+      const staging = this.storage.temporaryDir("babeldoc-scan");
+      await this.storage.ensureDir(staging);
+      try {
+        const input = joinPath(staging, "translations.json");
+        const worker = joinPath(staging, "babeldoc-worker.py");
+        await this.storage.writeJSON(input, { pages: this.nativeTranslationPages(raw, meta, translations) });
+        await this.storage.writeText(worker, await Zotero.File.getContentsFromURLAsync("chrome://litmtrans/content/src/babeldoc-worker.py", { successCodes: [0, 200] }));
+        const result = await this.spawnCommand(status.pythonPath, ["-I", "-B", worker, "--repair-native", native.root,
+          "--native-translation", input, "--output-dir", staging, "--assets-dir", status.assetsDir], { cwd: status.dir });
+        if (result.exitCode !== 0) return native;
+        const summary = await this.storage.readJSON(joinPath(staging, "native-result.json"), null);
+        if (!summary?.scanOverlayChecked) return native;
+        if (summary.scanOverlays && await this.storage.exists(joinPath(native.root, "figures"))) {
+          await this.storage.copyTree(joinPath(native.root, "figures"), joinPath(staging, "figures"));
+        }
+        await this.storage.remove(input, false);
+        await this.storage.remove(worker, false);
+        await this.moveDirectory(staging, output);
+        return summary.scanOverlays ? await this.loadNativeArtifact(documentID, revision) || native : native;
+      } finally {
+        await this.storage.remove(staging, true).catch(() => {});
+      }
     }
 
     async loadNativeArtifact(documentID, version) {
@@ -460,17 +528,7 @@
       const languages = { 简体中文: "zh-CN", 繁体中文: "zh-TW", 英文: "en", 日文: "ja", 韩文: "ko",
         德文: "de", 法文: "fr", 西班牙文: "es", 意大利文: "it", 葡萄牙文: "pt", 俄文: "ru" };
       const targetLanguage = languages[U.normalizeLanguageName(meta.targetLanguage)] || meta.targetLanguage;
-      const bibliography = BabelDocAdapter.bibliographyBlockIDs(raw);
-      const cover = BabelDocAdapter.publisherCoverBlockIDs(raw);
-      const pages = raw.pages.map(page => ({ pageIdx: page.pageIdx,
-        fragments: page.blocks.filter(block => block.fragmentOf && translations[block.fragmentOf])
-          .map(({ id, fragmentOf, bbox, text }) => ({ id, fragmentOf, bbox, text })),
-        blocks: page.blocks
-        .filter(block => !bibliography.has(block.id) && !cover.has(block.id) && !block.fragmentOf && (meta.nativeTables !== false || block.role !== "table_text")
-          && block.text && typeof translations[block.id] === "string" && translations[block.id].trim())
-        .map(block => ({ id: block.id, text: block.text, bbox: block.bbox, role: block.role, order: block.order,
-          lines: block.role === "paragraph" ? block.lines?.map(line => line.bbox) : undefined,
-          table: block.role === "table_text", translation: translations[block.id] })) }));
+      const pages = this.nativeTranslationPages(raw, meta, translations);
       const output = this.storage.path(context.documentID, ...relative.split("/"));
       const staging = this.storage.temporaryDir("babeldoc");
       await this.storage.ensureDir(staging);
@@ -481,7 +539,7 @@
         const worker = await Zotero.File.getContentsFromURLAsync("chrome://litmtrans/content/src/babeldoc-worker.py", { successCodes: [0, 200] });
         await this.storage.writeText(workerPath, worker);
         await this.storage.writeJSON(inputPath, { pages, figures, targetLanguage });
-        const result = await this.spawnCommand(status.pythonPath, ["-B", workerPath, "--input", context.filePath,
+        const result = await this.spawnCommand(status.pythonPath, ["-I", "-B", workerPath, "--input", context.filePath,
           "--output-dir", staging, "--assets-dir", status.assetsDir, "--native-translation", inputPath], { cwd: status.dir, signal });
         U.throwIfAborted(signal);
         if (result.exitCode !== 0) {
@@ -502,16 +560,46 @@
       }
     }
 
-    async verifyRuntime(dir, signal = null) {
-      const pythonPath = joinPath(dir, "runtime", "python", "python.exe");
-      const workerPath = joinPath(dir, "worker", "parse_pdf.py");
-      const assetsDir = joinPath(dir, "assets");
+    async installRuntime(dir, emit, signal) {
+      const agent = LitMTrans.Agent;
+      const platform = this.runtimePlatform();
+      const config = agent.AcquisitionRuntimeManifest.BABELDOC_PYTHON_TARGETS[platform.target];
+      const adapter = new agent.UvManagedPythonRuntimeAdapter(platform, config);
+      const { downloadAssetFromSources, runProcess, rebaseRuntimePath } = agent.ManagedRuntimeInternals;
+      const runtime = joinPath(dir, "runtime");
+      const pythonHome = joinPath(dir, "python");
+      emit?.({ type: "status", phase: "babeldoc-install", progress: 88, message: "正在安装本地Python运行时..." });
+      const paths = await adapter.installPython({ storage: this.storage, staging: runtime, downloadAssetFromSources,
+        extractZip: (_storage, archive, destination) => this.extractZipSafe(archive, destination),
+        runProcess, readJSON: (storage, path) => storage.readJSON(path, null), signal,
+        installPackages: async (uvExecutable, python) => {
+          // 缩短解释器和原生依赖的路径，避免Windows加载DLL时触及MAX_PATH。
+          await this.moveDirectory(python.pythonHome, pythonHome);
+          const executable = rebaseRuntimePath(python.pythonHome, pythonHome, python.executable);
+          const packages = rebaseRuntimePath(python.pythonHome, pythonHome, python.packageRoot);
+          emit?.({ type: "status", phase: "babeldoc-install", progress: 91, message: "正在安装BabelDoc依赖..." });
+          const result = await this.spawnCommand(uvExecutable, [
+            "--no-config", "--no-cache", "--no-progress", "pip", "install",
+            "--python", executable, "--target", packages, "--only-binary", ":all:",
+            "--index-url", "https://pypi.org/simple", `babeldoc==${RUNTIME_VERSION}`, "bitstring==4.4.0", "pymupdf<2"
+          ], { cwd: dir, signal, environment: { UV_CONCURRENT_DOWNLOADS: "8", UV_HTTP_TIMEOUT: "90" } });
+          if (result.exitCode !== 0) {
+            throw new Error(`BabelDoc依赖安装失败：${String(result.stderr || result.stdout || "").trim()}`);
+          }
+        }
+      });
+      const python = rebaseRuntimePath(paths.pythonHome, pythonHome, paths.executable).slice(dir.length + 1).replace(/\\/g, "/");
+      await this.storage.remove(runtime, true);
+      await this.storage.writeJSON(joinPath(dir, "python-runtime.json"), { target: platform.target, version: RUNTIME_VERSION, python });
+    }
+
+    async verifyRuntime({ dir, pythonPath, workerPath, assetsDir }, signal = null) {
       for (const required of [pythonPath, workerPath, joinPath(assetsDir, "models", "doclayout_yolo_docstructbench_imgsz1024.onnx")]) {
         if (!await this.storage.exists(required)) {
           throw new Error(`解析包文件不完整，缺少：${fileNameOf(required)}`);
         }
       }
-      const result = await this.spawnCommand(pythonPath, ["-B", workerPath, "--check", "--assets-dir", assetsDir], {
+      const result = await this.spawnCommand(pythonPath, ["-I", "-B", workerPath, "--check", "--assets-dir", assetsDir], {
         cwd: dir,
         signal
       });
@@ -522,7 +610,7 @@
       const lastLine = lines[lines.length - 1] || "";
       let parsed;
       try { parsed = JSON.parse(lastLine); } catch (_) {}
-      if (!parsed?.ok) {
+      if (!parsed?.ok || parsed.babeldocVersion !== RUNTIME_VERSION) {
         throw new Error(`本地解析环境未就绪：${lastLine || result.stderr || "未知响应"}`);
       }
       return parsed;
@@ -557,9 +645,9 @@
       throw new Error("无法校验安装包 SHA-256");
     }
 
-    async downloadToFile(urls, destPath, { expectedSize = 0, emit = null, signal = null } = {}) {
+    async downloadToFile(urls, destPath, { expectedSize = 0, emit = null, signal = null, resume = false } = {}) {
       if (typeof this.deps.downloadToFile === "function") {
-        return this.deps.downloadToFile(urls, destPath, { expectedSize, emit, signal });
+        return this.deps.downloadToFile(urls, destPath, { expectedSize, emit, signal, resume });
       }
       const candidates = (Array.isArray(urls) ? urls : [urls]).map(u => String(u || "").trim()).filter(Boolean);
       if (!candidates.length) throw new Error("未配置有效的解析包下载地址");
@@ -569,11 +657,18 @@
         U.throwIfAborted(signal);
         try {
           emit?.({ type: "status", phase: "babeldoc-install", progress: 2, message: "正在连接下载通道..." });
-          const response = await fetch(url, { signal });
+          const offset = resume ? (await this.storage.stat(destPath))?.size || 0 : 0;
+          const response = await fetch(url, offset ? { signal, headers: { Range: `bytes=${offset}-` } } : { signal });
           if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+          const append = offset > 0 && response.status === 206;
+          if (resume && response.status === 206 && (!append
+            || response.headers.get("content-range") !== `bytes ${offset}-${expectedSize - 1}/${expectedSize}`)) {
+            await response.body?.cancel();
+            throw new Error("解析包下载的断点位置不匹配");
+          }
 
           const headerLength = Number(response.headers?.get?.("content-length") || 0);
-          const totalBytes = headerLength > 0 ? headerLength : Number(expectedSize || 0);
+          const totalBytes = resume ? expectedSize : headerLength || Number(expectedSize || 0);
           const canStreamNative = Boolean(
             response.body?.getReader
             && typeof Cc !== "undefined" && typeof Ci !== "undefined"
@@ -582,13 +677,13 @@
           );
 
           await this.storage.ensureDir(parentDirOf(destPath));
-          let loadedBytes = 0;
+          let loadedBytes = append ? offset : 0;
 
           if (canStreamNative) {
             const reader = response.body.getReader();
             const file = createNSFile(destPath);
             const fos = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
-            fos.init(file, 0x02 | 0x08 | 0x20, 0o644, 0);
+            fos.init(file, 0x02 | 0x08 | (append ? 0x10 : 0x20), 0o644, 0);
             const bos = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
             bos.setOutputStream(fos);
             let lastReportAt = 0;
@@ -625,7 +720,10 @@
           } else {
             const buf = new Uint8Array(await response.arrayBuffer());
             loadedBytes = buf.byteLength;
-            if (typeof this.storage.writeBytes === "function") {
+            if (append) {
+              await IOUtils.write(destPath, buf, { mode: "append" });
+              loadedBytes += offset;
+            } else if (typeof this.storage.writeBytes === "function") {
               await this.storage.writeBytes(destPath, buf);
             } else {
               await IOUtils.write(destPath, buf);
@@ -639,14 +737,33 @@
               message: `下载完成 (${(loadedBytes / 1048576).toFixed(1)} MB)`
             });
           }
+          if (resume && loadedBytes !== expectedSize) {
+            if (loadedBytes > expectedSize) await this.storage.remove(destPath, false);
+            throw new Error("解析包下载大小不匹配");
+          }
           return loadedBytes;
         } catch (error) {
-          await this.storage.removeFile?.(destPath).catch(() => {});
+          if (!resume) await this.storage.removeFile?.(destPath).catch(() => {});
           U.throwIfAborted(signal);
           lastError = error;
         }
       }
       throw new Error(`解析包下载失败（${lastError?.message || "下载源不可用"}），可在设置中导入本地解析包`);
+    }
+
+    async downloadOfflineArchive(asset, cache, emit, signal) {
+      U.throwIfAborted(signal);
+      const cached = joinPath(cache, `${asset.sha256}.zip`);
+      const size = (await this.storage.stat(cached))?.size || 0;
+      if (size > asset.size) await this.storage.remove(cached, false);
+      if (size !== asset.size) {
+        await this.downloadToFile([asset.url], cached, { expectedSize: asset.size, emit, signal, resume: true });
+      }
+      if (await this.sha256File(cached) !== asset.sha256) {
+        await this.storage.remove(cached, false);
+        throw new Error("解析包SHA-256校验失败，请重试下载");
+      }
+      return cached;
     }
 
     async extractZipSafe(zipFilePath, destDir) {
@@ -676,9 +793,25 @@
             await this.storage.ensureDir(parent);
             ensuredDirs.add(parent);
           }
-          const outFile = createNSFile(outPath);
-          if (outFile.exists()) outFile.remove(false);
-          reader.extract(entryName, outFile);
+          if (outPath.length >= 260) {
+            // nsIZipReader.extract 无法创建超出 Windows MAX_PATH 的目标文件。
+            const input = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+            input.setInputStream(reader.getInputStream(entryName));
+            try {
+              await this.storage.writeBytes(outPath, new Uint8Array(input.readByteArray(entry.realSize)));
+            } finally {
+              input.close();
+            }
+          } else {
+            try {
+              const output = createNSFile(outPath);
+              reader.extract(entryName, output);
+              // uv 的 Windows ZIP 带只读属性，解包后需要能清理安装器。
+              if (global.Services?.appinfo?.OS === "WINNT") output.permissions = 0o644;
+            } catch (error) {
+              throw new Error(`无法解压解析包文件 ${entryName}: ${error?.message || error}`);
+            }
+          }
           if (++extractedCount % 500 === 0) {
             await new Promise(resolve => setTimeout(resolve, 0));
           }
@@ -734,7 +867,7 @@
 
     async installPackageFiles(options, emit, signal) {
       if (!this.platformSupported()) {
-        throw new Error("BabelDoc 本地解析包当前仅支持 Windows 系统");
+        throw new Error("当前系统没有可用的BabelDoc本地运行时");
       }
       U.throwIfAborted(signal);
 
@@ -745,15 +878,25 @@
       if (!parentDir) throw new Error("无法解析目标安装目录的父路径");
       await this.storage.ensureDir(parentDir);
 
-      const suffix = U.randomID("babeldoc");
+      const suffix = U.randomID("").replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
       const tempZipPath = options.zipPath ? "" : joinPath(parentDir, `.babeldoc-pkg-${suffix}.zip`);
-      const archivePath = options.zipPath ? String(options.zipPath).trim() : tempZipPath;
-      const stagingDir = joinPath(parentDir, `.babeldoc-staging-${suffix}`);
+      let archivePath = options.zipPath ? String(options.zipPath).trim() : tempZipPath;
+      const stagingDir = joinPath(parentDir, `.bd-${suffix}`);
       const backupDir = joinPath(parentDir, `.babeldoc-backup-${suffix}`);
+      const offline = config.offline;
+      const runtimePackage = offline?.runtimes?.[this.runtimePlatform().target];
+      if (offline && !runtimePackage) throw new Error("下载通道尚未提供当前平台的BabelDoc运行时");
+      const cache = joinPath(parentDir, ".babeldoc-downloads", config.sha256);
+      const expectedSha = String(options.expectedSha256 || config.sha256).trim().toLowerCase();
+      const resumeAssets = !options.zipPath && offline && !options.url && !options.urls && expectedSha === config.sha256;
       let movedBackup = false;
 
       try {
-        if (!options.zipPath) {
+        if (resumeAssets) {
+          archivePath = await this.downloadOfflineArchive({
+            url: config.downloadURLs?.[0] || config.urls[0], size: config.size, sha256: config.sha256
+          }, cache, emit, signal);
+        } else if (!options.zipPath) {
           const urls = options.urls || (options.url ? [options.url] : config.downloadURLs);
           await this.downloadToFile(urls, archivePath, {
             expectedSize: options.expectedSize ?? config.size,
@@ -764,10 +907,11 @@
           throw new Error("指定的本地解析包压缩文件不存在");
         }
 
-        const expectedSha = String(options.expectedSha256 || config.sha256).trim().toLowerCase();
-        emit?.({ type: "status", phase: "babeldoc-install", progress: 82, message: "正在校验解析包完整性 (SHA-256)..." });
-        if (await this.sha256File(archivePath) !== expectedSha) {
-          throw new Error("解析包 SHA-256 校验失败，文件可能已损坏或版本不匹配");
+        if (!resumeAssets) {
+          emit?.({ type: "status", phase: "babeldoc-install", progress: 82, message: "正在校验解析包完整性 (SHA-256)..." });
+          if (await this.sha256File(archivePath) !== expectedSha) {
+            throw new Error("解析包 SHA-256 校验失败，文件可能已损坏或版本不匹配");
+          }
         }
 
         U.throwIfAborted(signal);
@@ -775,15 +919,24 @@
         await this.extractZipSafe(archivePath, stagingDir);
 
         const pkgManifest = await this.storage.readJSON(joinPath(stagingDir, "package-manifest.json"), null);
-        if (!LitMTrans.Storage.isBabelDocPackageManifest(pkgManifest)) {
+        if (!LitMTrans.Storage.isBabelDocPackageManifest(pkgManifest) || pkgManifest.arch !== "any") {
           throw new Error("压缩包不是有效的 LitMTrans BabelDoc 本地解析包");
+        }
+        if (runtimePackage) {
+          const downloadedRuntime = await this.downloadOfflineArchive(runtimePackage, cache, emit, signal);
+          await this.extractZipSafe(downloadedRuntime, stagingDir);
+        } else {
+          await this.installRuntime(stagingDir, emit, signal);
         }
         const staged = await this.getStatus(stagingDir);
         if (!staged.ready) throw new Error(`解析包文件不完整，缺少${staged.missingFiles.join("、")}`);
+        if (runtimePackage && this.runtimePlatform().os !== "windows" && typeof Cc !== "undefined") {
+          createNSFile(staged.pythonPath).permissions = 0o755;
+        }
 
         if (!options.skipVerify) {
           emit?.({ type: "status", phase: "babeldoc-install", progress: 93, message: "正在校验本地 Python 与版面模型..." });
-          await this.verifyRuntime(stagingDir, signal);
+          await this.verifyRuntime(staged, signal);
         }
 
         if (this.runtimeJobs?.size) await Promise.allSettled([...this.runtimeJobs]);
@@ -813,6 +966,7 @@
         }
 
         const status = await this.getStatus(targetDir);
+        if (runtimePackage) await this.storage.remove(cache, true).catch(() => {});
         emit?.({ type: "status", phase: "babeldoc-install", progress: 100, message: "BabelDoc 本地解析包安装完成" });
         return status;
       } finally {
@@ -872,7 +1026,7 @@
         const result = await this.spawnCommand(
           status.pythonPath,
           [
-            "-B",
+          "-I", "-B",
             workerPath,
             "--input",
             filePath,

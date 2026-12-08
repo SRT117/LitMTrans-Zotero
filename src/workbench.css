@@ -1055,9 +1055,9 @@ button.chat-document-record:hover { border-color: var(--accent); background: var
 .composer-tools .button, .chat-composer #chat-send-button { min-height: 29px; padding: 4px 8px; font-size: 10px; white-space: nowrap; }
 .context-status { order: 3; flex: 1 0 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; }
 .chat-composer #chat-send-button { margin-left: auto; flex: 0 0 auto; }
-.chat-composer #chat-send-button.is-loading { display: inline-flex; align-items: center; gap: 5px; cursor: wait; opacity: .88; }
-.chat-composer #chat-send-button.is-loading::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; border-top-color: transparent; animation: chat-button-spin .75s linear infinite; flex: 0 0 auto; }
-@keyframes chat-button-spin { to { transform: rotate(360deg); } }
+.chat-composer #chat-send-button.is-loading, #render-manual-translation:disabled { display: inline-flex; align-items: center; gap: 5px; cursor: wait; opacity: .88; }
+.chat-composer #chat-send-button.is-loading::before, #render-manual-translation:disabled::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; border-top-color: transparent; animation: button-spin .75s linear infinite; flex: 0 0 auto; }
+@keyframes button-spin { to { transform: rotate(360deg); } }
 .chat-attachments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin-bottom: 7px; }
 .chat-attachment { min-width: 0; padding: 0; border: 1px solid var(--line); background: var(--surface); cursor: zoom-in; }
 .chat-attachment img { display: block; width: 100%; max-height: 150px; object-fit: contain; background: var(--surface-3); }

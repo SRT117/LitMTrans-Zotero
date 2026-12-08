@@ -183,6 +183,27 @@ if (localOCR) {
     throw new Error("本地OCR模型目录无效，已阻断发布");
   }
 }
+const babelDocParser = parserModels.babelDocParser;
+if (babelDocParser && (
+  !/^\d+(?:\.\d+)+$/.test(babelDocParser.version)
+  || !/^\d+(?:\.\d+)+$/.test(babelDocParser.minPluginVersion)
+  || !/^litmtrans-babeldoc-parser-assets-v\d+\.zip$/.test(babelDocParser.fileName)
+  || !Number.isSafeInteger(babelDocParser.size) || babelDocParser.size <= 0
+  || !/^[a-f0-9]{64}$/.test(babelDocParser.sha256)
+  || !Array.isArray(babelDocParser.urls) || !babelDocParser.urls.length
+  || !babelDocParser.urls.every(url => /^https:\/\//i.test(url) && new URL(url).pathname.endsWith("/" + babelDocParser.fileName))
+)) {
+  throw new Error("BabelDoc解析包目录无效，已阻断发布");
+}
+if (process.argv.includes("--require-offline-babeldoc")) {
+  const offline = babelDocParser?.offline;
+  const targets = ["windows-x64", "macos-x64", "macos-arm64", "linux-x64-gnu", "linux-arm64-gnu"];
+  if (targets.some(target => {
+    const runtime = offline?.runtimes?.[target];
+    return !Number.isSafeInteger(runtime?.size) || runtime.size < 1
+      || !/^[a-f0-9]{64}$/.test(runtime.sha256 || "") || !/^https:\/\/[^\s]+$/i.test(runtime.url || "");
+  })) throw new Error("Gitee发布缺少有效的BabelDoc通用资源包或平台运行时，已阻断发布");
+}
 const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8"));
 const zotero = manifest.applications?.zotero;
 if (!zotero?.id || !zotero.strict_min_version || !zotero.strict_max_version) {

@@ -28,6 +28,22 @@ jobs:
           "LITMTRANS_RELEASE_UPDATE_URL=https://gitee.com/${{ github.repository }}/raw/main/update.json" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: npm ci
       - run: npm run build:windows
+      - name: Verify the BabelDoc parser release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $parser = (Get-Content docs/parser-models.json -Raw | ConvertFrom-Json).babelDocParser
+          if ($parser) {
+            $tag = ([uri]$parser.urls[0]).Segments[-2].TrimEnd('/')
+            $releaseJson = gh release view $tag --json isDraft,assets
+            if ($LASTEXITCODE -ne 0) { throw "Publish the independent BabelDoc parser release first." }
+            $release = $releaseJson | ConvertFrom-Json
+            $asset = $release.assets | Where-Object { $_.name -ceq $parser.fileName }
+            if ($release.isDraft -or $asset.size -ne $parser.size -or $asset.digest -ne "sha256:$($parser.sha256)") {
+              throw "The public BabelDoc parser asset does not match docs/parser-models.json."
+            }
+          }
       - name: Create update manifest
         shell: pwsh
         run: |

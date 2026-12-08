@@ -272,7 +272,7 @@
         };
       }
       return { provider: provider === "paddle" ? "PaddleOCR" : "MinerU",
-        model: provider === "paddle" ? String(options.options?.parseModel || options.parseModel || settings.paddleModel || "PaddleOCR-VL-1.6") : String(options.options?.modelVersion || options.modelVersion || settings.mineruModel || "vlm") };
+        model: provider === "paddle" ? String(options.options?.parseModel || options.parseModel || settings.paddleModel || "PaddleOCR-VL-1.8") : String(options.options?.modelVersion || options.modelVersion || settings.mineruModel || "vlm") };
     }
 
     async processingCapacity() {

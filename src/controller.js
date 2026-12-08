@@ -772,7 +772,7 @@
       if (!models || !this.version) return false;
       let changed = false;
       for (const [role, pref, revision, fallback] of [
-        ["paddle", "paddleModel", "paddleModelCatalogRevision", "PaddleOCR-VL-1.6"],
+        ["paddle", "paddleModel", "paddleModelCatalogRevision", "PaddleOCR-VL-1.8"],
         ["paddleOCR", "paddleOCRModel", "paddleOCRModelCatalogRevision", "PP-OCRv6"]
       ]) {
         const entry = models[role];
@@ -8635,8 +8635,8 @@
         chatAPIKey: this.secrets.getLLMKey(chat.provider),
         mineruToken: this.secrets.getMinerUToken(),
         paddleToken: this.secrets.getPaddleToken?.() || "",
-        parseProvider: U.getPref("parseProvider", "mineru"),
-        paddleModel: U.getPref("paddleModel", "PaddleOCR-VL-1.6"),
+        parseProvider: this.parser.preferredProvider(),
+        paddleModel: U.getPref("paddleModel", "PaddleOCR-VL-1.8"),
         babelDocParserDir: this.storage.babelDocParserDir?.() || "",
         babelDocDefaultDir: this.storage.defaultBabelDocParserDir?.() || "",
         babelDocParserPackageURL: U.getPref("babelDocParserPackageURL", ""),

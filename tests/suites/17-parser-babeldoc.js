@@ -77,8 +77,8 @@ module.exports = function createSuite(env) {
       return Storage.prototype.getBabelDocConfig.call(this);
     }
 
-    async getBabelDocStatus(customDir = "") {
-      return Storage.prototype.getBabelDocStatus.call(this, customDir);
+    async getBabelDocStatus(...args) {
+      return Storage.prototype.getBabelDocStatus.call(this, ...args);
     }
 
     async moveDir(srcDir, dstDir) {
@@ -266,8 +266,7 @@ module.exports = function createSuite(env) {
     const storage = new BabelDocTestStorage("/profile");
     const customDir = "/custom/my-babeldoc-dir";
     const entries = [
-      ["package-manifest.json", JSON.stringify({ schema: "litmtrans-babeldoc-parser-v1", version: "1.0.0", babeldocVersion: "0.6.2" })],
-      ["runtime/python/python.exe", "MZ-fake-python"],
+      ["package-manifest.json", JSON.stringify({ schema: "litmtrans-babeldoc-parser-v1", version: "1.2.0", arch: "any" })],
       ["worker/parse_pdf.py", "print('ok')"],
       ["assets/models/doclayout_yolo_docstructbench_imgsz1024.onnx", "ONNX"],
       ["assets/cmap/Identity-H.json", "{}"],
@@ -292,7 +291,8 @@ module.exports = function createSuite(env) {
     try {
       let checkCalls = 0;
       const service = new BabelDocService(storage, {
-        os: "WINNT",
+        os: "Darwin",
+        arch: "arm64",
         extractZip: async (_zipPath, destDir) => {
           for (const [name, data] of entries) {
             const target = context.PathUtils.join(destDir, name);
@@ -307,12 +307,19 @@ module.exports = function createSuite(env) {
         spawn: async (_cmd, args) => {
           if (args.includes("--check")) {
             checkCalls++;
-            return { exitCode: 0, stdout: JSON.stringify({ ok: true, babeldocVersion: "0.6.2" }), stderr: "" };
+            return { exitCode: 0, stdout: JSON.stringify({ ok: true, babeldocVersion: "0.6.4" }), stderr: "" };
           }
           return { exitCode: 1, stdout: "", stderr: "unexpected" };
         }
       });
 
+      service.installRuntime = async dir => {
+        const python = "python/bin/python3.13";
+        await storage.writeText(context.PathUtils.join(dir, ...python.split("/")), "fake-python");
+        await storage.writeJSON(context.PathUtils.join(dir, "python-runtime.json"), {
+          target: "macos-arm64", version: "0.6.4", python
+        });
+      };
       const initialStatus = await service.getStatus();
       assert.equal(initialStatus.ready, false);
 
@@ -444,19 +451,23 @@ module.exports = function createSuite(env) {
 
   async function testUpdaterControllerAndAgentSupportBabelDoc() {
     const validSha = "b94a424795f5f1606b6764b1927c560e63c4813f6a0f2b507eb4963e4be50a76";
+    const baseURL = "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1";
+    const runtime = { url: `${baseURL}/litmtrans-babeldoc-python-windows-x64.zip`, size: 243248546, sha256: validSha };
     const models = Updater.normalizeParserModels({
-      revision: 4,
+      revision: 6,
       babelDocParser: {
-        version: "1.0.0",
-        minPluginVersion: "2.0.0",
-        fileName: "litmtrans-babeldoc-parser-win-x64-v1.zip",
-        size: 336524728,
+        version: "1.2.0",
+        minPluginVersion: "2.1.9",
+        fileName: "litmtrans-babeldoc-parser-assets-v1.zip",
+        size: 223988119,
         sha256: validSha,
-        urls: ["https://gitee.com/SRT117/LitMTrans-Zotero/releases/download/pdf2zh-parser-v1/litmtrans-pdf2zh-parser-win-x64-v1.zip"]
+        urls: [`${baseURL}/litmtrans-babeldoc-parser-assets-v1.zip`],
+        offline: { runtimes: { "windows-x64": runtime } }
       }
     });
-    assert.equal(models.babelDocParser.fileName, "litmtrans-babeldoc-parser-win-x64-v1.zip");
-    assert.equal(models.babelDocParser.size, 336524728);
+    assert.equal(models.babelDocParser.fileName, "litmtrans-babeldoc-parser-assets-v1.zip");
+    assert.equal(models.babelDocParser.size, 223988119);
+    assert.equal(models.babelDocParser.offline.runtimes["windows-x64"].url, runtime.url);
 
     const normalizedReady = Agent.Contracts.safeSettings({
       getSettings: () => ({ parseProvider: "babeldoc", babelDocReady: true }),
@@ -483,9 +494,9 @@ module.exports = function createSuite(env) {
 
     const parserOpts = new DocumentParserService(new BabelDocTestStorage(), {}, {}, {}).options({ parseProvider: "babeldoc" });
     assert.equal(parserOpts.parseProvider, "babeldoc");
-    assert.equal(parserOpts.parseModel, "babeldoc-0.6.2-doclayout-yolo");
+    assert.equal(parserOpts.parseModel, "babeldoc-0.6.4-doclayout-yolo");
 
-    const fakeCtrl = { version: "2.1.8" };
+    const fakeCtrl = { version: "2.1.9" };
     const oldCat = U.getPref("babelDocCatalog", "");
     const oldRev = U.getPref("babelDocCatalogRevision", 0);
     const oldDig = U.getPref("babelDocCatalogBuiltinDigest", "");
@@ -495,11 +506,83 @@ module.exports = function createSuite(env) {
         babelDocParser: models.babelDocParser
       });
       assert.equal(synced, true);
-      assert.equal(JSON.parse(U.getPref("babelDocCatalog", "{}")).sha256, validSha);
+      const saved = JSON.parse(U.getPref("babelDocCatalog", "{}"));
+      assert.equal(saved.sha256, validSha);
+      assert.deepEqual(saved.offline.runtimes["windows-x64"], runtime);
     } finally {
       U.setPref("babelDocCatalog", oldCat);
       U.setPref("babelDocCatalogRevision", oldRev);
       U.setPref("babelDocCatalogBuiltinDigest", oldDig);
+    }
+  }
+
+  async function testBabelDocSingleDownloadResumesInterruptedStream() {
+    const storage = new BabelDocTestStorage();
+    const archive = Buffer.from("first-part-and-rest-of-zip");
+    const offset = 10;
+    const calls = [];
+    const saved = { fetch: context.fetch, Cc: context.Cc, Ci: context.Ci };
+    let responseMode = "interrupted";
+    context.Ci = {};
+    context.Cc = {
+      "@mozilla.org/file/local;1": { createInstance: () => ({ initWithPath(path) { this.path = path; } }) },
+      "@mozilla.org/network/file-output-stream;1": { createInstance: () => ({
+        init(file, flags) {
+          this.path = file.path;
+          if (!(flags & 0x10)) storage.bytes.set(this.path, new Uint8Array());
+        },
+        close() {}
+      }) },
+      "@mozilla.org/binaryoutputstream;1": { createInstance: () => ({
+        setOutputStream(stream) { this.stream = stream; },
+        writeByteArray(bytes) {
+          const previous = storage.bytes.get(this.stream.path) || new Uint8Array();
+          storage.bytes.set(this.stream.path, new Uint8Array(Buffer.concat([previous, bytes])));
+        },
+        close() {}
+      }) }
+    };
+    context.fetch = async (_url, options) => {
+      const range = options.headers?.Range || options.headers?.range || null;
+      calls.push(range);
+      const mode = responseMode;
+      const status = mode === "resume" || mode === "wrong-range" ? 206 : 200;
+      const bytes = status === 206 ? archive.subarray(offset) : mode === "interrupted" ? archive.subarray(0, offset) : archive;
+      let read = 0;
+      return {
+        ok: true, status,
+        headers: { get(name) {
+          if (name.toLowerCase() === "content-range" && status === 206) return `bytes ${mode === "wrong-range" ? offset - 1 : offset}-${archive.length - 1}/${archive.length}`;
+          if (name.toLowerCase() === "content-length") return String(status === 206 ? bytes.length : archive.length);
+          return null;
+        } },
+        body: { getReader: () => ({ async read() {
+          if (read++ === 0) return { done: false, value: new Uint8Array(bytes) };
+          if (mode === "interrupted") throw new Error("connection interrupted");
+          return { done: true };
+        } }) }
+      };
+    };
+    try {
+      const service = new BabelDocService(storage);
+      const options = { expectedSize: archive.length, resume: true };
+      await assert.rejects(service.downloadToFile(["https://example.test/archive.zip"], "/archive", options));
+      assert.deepEqual(Buffer.from(await storage.readBytes("/archive")), archive.subarray(0, offset));
+      responseMode = "resume";
+      await service.downloadToFile(["https://example.test/archive.zip"], "/archive", options);
+      assert.deepEqual(calls, [null, `bytes=${offset}-`]);
+      assert.deepEqual(Buffer.from(await storage.readBytes("/archive")), archive);
+
+      await storage.writeBytes("/archive", archive.subarray(0, offset));
+      responseMode = "wrong-range";
+      await assert.rejects(service.downloadToFile(["https://example.test/archive.zip"], "/archive", options));
+      assert.deepEqual(Buffer.from(await storage.readBytes("/archive")), archive.subarray(0, offset));
+      responseMode = "full";
+      await service.downloadToFile(["https://example.test/archive.zip"], "/archive", options);
+      assert.equal(calls.at(-1), `bytes=${offset}-`);
+      assert.deepEqual(Buffer.from(await storage.readBytes("/archive")), archive);
+    } finally {
+      Object.assign(context, saved);
     }
   }
 
@@ -733,6 +816,7 @@ module.exports = function createSuite(env) {
     testBabelDocTranslationUsesLocalImageOCR,
     testBabelDocAdapterAndLayoutNonMerging,
     testBabelDocPackageHTTPInstallCustomDirAndRollback,
+    testBabelDocSingleDownloadResumesInterruptedStream,
     testDocumentLevelCapabilityGatingAndHistoricalDocs,
     testUpdaterControllerAndAgentSupportBabelDoc
   };

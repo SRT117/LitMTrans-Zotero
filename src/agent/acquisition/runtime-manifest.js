@@ -215,5 +215,18 @@
     return row ? { ...row } : null;
   }
 
-  Agent.AcquisitionRuntimeManifest = { LAST_KNOWN_GOOD_MANIFEST, TARGET_MANIFESTS, manifest, targetManifest };
+  const BABELDOC_PYTHON_TARGETS = Object.freeze({
+    "windows-x64": uvManagedTarget({
+      target: "windows-x64", pythonTriple: "x86_64-pc-windows-msvc", pythonExecutableName: "python.exe",
+      uvFilename: "uv-x86_64-pc-windows-msvc.zip", uvArchiveFormat: "zip", uvExecutablePath: "uv.exe",
+      uvSHA256: "cae6a3bc25239f83dffb467a4b180508d9da23986c04639ebfa44e43e6a84bff",
+      pythonSHA256: "63d263ab0162f34a241a56dc5b283c22d6e131f5516117e6a921350c69ba7d4f"
+    }),
+    "macos-arm64": TARGET_MANIFESTS["macos-arm64"],
+    "macos-x64": TARGET_MANIFESTS["macos-x64"],
+    "linux-arm64-gnu": TARGET_MANIFESTS["linux-arm64-gnu"],
+    "linux-x64-gnu": TARGET_MANIFESTS["linux-x64-gnu"]
+  });
+
+  Agent.AcquisitionRuntimeManifest = { LAST_KNOWN_GOOD_MANIFEST, TARGET_MANIFESTS, BABELDOC_PYTHON_TARGETS, manifest, targetManifest };
 })(this);

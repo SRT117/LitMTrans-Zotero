@@ -11299,7 +11299,10 @@
     state.chatRenderMarkdown = settings.chatRenderMarkdown !== false;
     els["setting-chat-api-key"].value = settings.chatAPIKey || "";
     els["setting-mineru-token"].value = settings.mineruToken || "";
-    els["setting-parse-provider"].value = settings.parseProvider || "mineru";
+    const parseProvider = els["setting-parse-provider"];
+    const localParser = parseProvider.querySelector('option[value="babeldoc"]');
+    localParser.hidden = localParser.disabled = settings.babelDocStatus?.platformSupported === false;
+    parseProvider.value = settings.parseProvider || "mineru";
     els["setting-paddle-token"].value = settings.paddleToken || "";
     updateParserFields();
     els["setting-mineru-model"].value = "vlm";
@@ -13367,49 +13370,58 @@
         setStatus("翻译命令已复制", null, "success");
       }
     });
-    els["render-manual-translation"].addEventListener("click", async () => {
+    const manualRenderButton = els["render-manual-translation"];
+    manualRenderButton.addEventListener("click", async () => {
       const response = els["manual-translation-response"].value;
       if (!response.trim()) { setStatus("请先粘贴AI的回答", null, "neutral"); return; }
-      if (manualTablesOnly) {
-        try {
-          const key = tableDocumentKey();
-          tableInteraction = true;
-          const result = await hostCall("translate-tables", { manual: true, responses: response,
-            expectedFingerprint: manualTableContext.fingerprint, targetLanguage: manualTableContext.targetLanguage });
-          if (key !== tableDocumentKey()) return;
-          setData(result.state);
-          await rememberTableDisplay(state.settings?.translateTables !== false, true);
-          manualTablesOnly = false;
-          els["manual-translation-dialog"].close();
-          queueLayoutPDFAttachmentsAfterFinalPublication();
-        } catch (error) { toast(error.message || String(error), "error"); }
-        finally { tableInteraction = false; updateOperationUI(); }
-        return;
-      }
-      const mode = state.mode === "layout" ? "layout" : "stream";
-      manualTranslationSteps[activeManualTranslationStep].response = response;
-      const responses = manualTranslationSteps.map(step => step.response).filter(Boolean);
-      if (mode === "layout") {
-        try {
-          const merged = await hostCall("manual-translation-merge-response", { mode, translations: manualLayoutTranslations, response });
-          manualLayoutTranslations = merged?.translations || manualLayoutTranslations;
-          setStatus(`已合并 ${Object.keys(manualLayoutTranslations).length}/${merged?.totalBlocks || "?"} 个文本块`, null, "running");
-        } catch (error) {
-          lastActionError = String(error?.message || error);
-        }
-      }
-      const result = await runAction("manual-translation-import", { mode, responses: mode === "layout" ? manualLayoutTranslations : responses }, { success: "手动译文已渲染" });
-      if (result) {
-        els["manual-translation-dialog"].close();
-        return;
-      }
+      const idleLabel = manualRenderButton.textContent;
+      manualRenderButton.disabled = true;
+      manualRenderButton.textContent = "正在渲染…";
       try {
-        const recovery = await hostCall("manual-translation-recovery-command", { mode, responses: mode === "layout" ? manualLayoutTranslations : responses });
-        manualTranslationSteps.push({ command: String(recovery?.command || ""), response: "", responseHint: lastActionError || "上一轮回答未能渲染，请按左侧补救命令继续。" });
-        activeManualTranslationStep = manualTranslationSteps.length - 1;
-        renderManualTranslationSteps();
-        setStatus(`第 ${manualTranslationSteps.length} 轮补救命令已生成`, null, "running");
-      } catch (error) { toast(String(error?.message || error), "error"); }
+        if (manualTablesOnly) {
+          try {
+            const key = tableDocumentKey();
+            tableInteraction = true;
+            const result = await hostCall("translate-tables", { manual: true, responses: response,
+              expectedFingerprint: manualTableContext.fingerprint, targetLanguage: manualTableContext.targetLanguage });
+            if (key !== tableDocumentKey()) return;
+            setData(result.state);
+            await rememberTableDisplay(state.settings?.translateTables !== false, true);
+            manualTablesOnly = false;
+            els["manual-translation-dialog"].close();
+            queueLayoutPDFAttachmentsAfterFinalPublication();
+          } catch (error) { toast(error.message || String(error), "error"); }
+          finally { tableInteraction = false; updateOperationUI(); }
+          return;
+        }
+        const mode = state.mode === "layout" ? "layout" : "stream";
+        manualTranslationSteps[activeManualTranslationStep].response = response;
+        const responses = manualTranslationSteps.map(step => step.response).filter(Boolean);
+        if (mode === "layout") {
+          try {
+            const merged = await hostCall("manual-translation-merge-response", { mode, translations: manualLayoutTranslations, response });
+            manualLayoutTranslations = merged?.translations || manualLayoutTranslations;
+            setStatus(`已合并 ${Object.keys(manualLayoutTranslations).length}/${merged?.totalBlocks || "?"} 个文本块`, null, "running");
+          } catch (error) {
+            lastActionError = String(error?.message || error);
+          }
+        }
+        const result = await runAction("manual-translation-import", { mode, responses: mode === "layout" ? manualLayoutTranslations : responses }, { success: "手动译文已渲染" });
+        if (result) {
+          els["manual-translation-dialog"].close();
+          return;
+        }
+        try {
+          const recovery = await hostCall("manual-translation-recovery-command", { mode, responses: mode === "layout" ? manualLayoutTranslations : responses });
+          manualTranslationSteps.push({ command: String(recovery?.command || ""), response: "", responseHint: lastActionError || "上一轮回答未能渲染，请按左侧补救命令继续。" });
+          activeManualTranslationStep = manualTranslationSteps.length - 1;
+          renderManualTranslationSteps();
+          setStatus(`第 ${manualTranslationSteps.length} 轮补救命令已生成`, null, "running");
+        } catch (error) { toast(String(error?.message || error), "error"); }
+      } finally {
+        manualRenderButton.textContent = idleLabel;
+        manualRenderButton.disabled = false;
+      }
     });
     els["empty-parse-only-button"]?.addEventListener("click", () => {
       if (state.running.size > 0) return;

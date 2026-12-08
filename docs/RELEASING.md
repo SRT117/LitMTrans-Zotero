@@ -136,6 +136,25 @@ https://github.com/syt2/zotero-addons-scraper
 
 保留旧 Release 和旧 XPI，不要覆盖已经发布的文件。发布后确认 `releases/latest/download/update.json` 指向最新正式版本。
 
+### BabelDoc跨平台解析资源
+
+GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包。Gitee通道继续同步XPI和更新清单，首次启用解析器时应从国内分发端下载通用资源与当前平台的完整Python运行时。插件支持Windows x64、macOS Intel与Apple Silicon、Linux glibc x64与ARM64。
+
+1. 本地运行 `python scripts/build-babeldoc-parser-package.py --source-root <离线资源目录>`。使用输出的 `manifest.json` 核对 `docs/parser-models.json` 和插件内置清单中的文件名、字节数和SHA-256。更新解析包时使用新资产版本和URL，保留旧资产供旧版插件使用。
+2. 将 `litmtrans-babeldoc-parser-assets-v1.zip` 作为独立Release附件。资源包内提供许可声明，配套工作脚本及打包脚本可在同一Release的源码归档中获取。详细来源见[解析包第三方许可](licensing/babeldoc-parser.md)。
+3. 获准公开发布后，先将独立解析包Release公开标为预发行，并在未登录状态核对下载和SHA-256。再推送插件版本Tag。插件发版工作流会核对解析包公开状态、大小和SHA-256。解析包Release不会触发Gitee镜像。
+4. 用正式XPI在隔离Zotero中验证首次下载、解析和输出PDF，并验证旧版升级后缓存仍可读。插件发布成功后再切换正式自动更新入口。
+
+#### 国内通道的完整安装包
+
+Gitee继续提供插件XPI和更新清单；BabelDoc离线资源使用GitCode Release附件。每个通用资源包和平台运行时各上传一个完整ZIP，保留旧清单仍引用的资产。
+
+1. 为每个平台准备装好依赖的独立Python目录，记录所用wheel版本并保留许可文件。转分发BabelDOC、PyMuPDF与MuPDF时随发行资产提供与实际版本对应的源码，并在附件说明中标明源码和许可证的获取位置。工作脚本直接导入这些库，发布前确认组合许可边界；插件主体的MIT声明不替代这些组件的许可。先在目标平台验证工作脚本可以导入依赖并处理样例PDF。
+   当前2.1.9离线运行时的源码材料位于`dist/babeldoc-parser/litmtrans-babeldoc-sources-2.1.9.zip`，包含BabelDOC、PyMuPDF、MuPDF、Levenshtein源码及五个平台的Python依赖版本清单。发布前需核对其余依赖、组合许可边界和源码附件的公开下载地址；变更运行时版本后重新核对并更新附件。
+2. 在已生成通用资源ZIP的输出目录调用 `python scripts/build-babeldoc-parser-package.py --offline-base-url <GitCode Release附件下载路径> --runtime windows-x64=<Python目录>`，重复传入`--runtime`覆盖其余平台。脚本生成完整运行时ZIP和`parser-models-offline.json`，清单记录每个ZIP的GitCode下载地址、大小和SHA-256。
+3. 将通用资源ZIP和全部平台运行时ZIP上传至对应GitCode Release，保证清单中的地址与实际附件一致。将生成的清单保存为`docs/parser-models-gitee.json`供Gitee更新工作流使用。
+4. 在未登录状态检查所有附件可下载，并核对大小和SHA-256。验证普通网络下首次安装，以及中断下载后恢复、无海外网络时的解析和PDF输出。
+
 ## 7. 本地图片识别模型包（`local-ocr-v1`）
 
 `PP-OCRv6 tiny` 模型与 ONNX Runtime WASM 资源未直接打入 XPI（约 36 MB），而是在用户首次开启“翻译图片”时按 `docs/parser-models.json` 中的渠道顺序自动下载并做 SHA-256 校验（优先 Gitee Release `local-ocr-v1`，失败时自动回退国内镜像与 GitHub Release）：

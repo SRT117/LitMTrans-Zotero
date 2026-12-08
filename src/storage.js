@@ -59,15 +59,14 @@
     return `fnv1a-${(hash >>> 0).toString(16).padStart(8, "0")}`;
   })();
 
-  const BABELDOC_PARSER_BUILTIN_REVISION = 2;
+  const BABELDOC_PARSER_BUILTIN_REVISION = 4;
   const BABELDOC_PARSER_DEFAULTS = Object.freeze({
-    version: "1.1.0",
-    fileName: "litmtrans-pdf2zh-parser-win-x64-v1.zip",
-    size: 491754850,
-    sha256: "28b79c7370a84e15b19bd038dd95d3fcc5f33fdfb1bcd21f37b8c503257f6e54",
+    version: "1.2.0",
+    fileName: "litmtrans-babeldoc-parser-assets-v1.zip",
+    size: 223990657,
+    sha256: "e41e3a197001040c1e2cfda84003b771f8719e1d9e6f59135c3e993ff9205c5b",
     urls: [
-      "https://gitee.com/SRT117/LitMTrans-Zotero/releases/download/pdf2zh-parser-v1/litmtrans-pdf2zh-parser-win-x64-v1.zip",
-      "https://github.com/SRT117/LitMTrans-Zotero/releases/download/pdf2zh-parser-v1/litmtrans-pdf2zh-parser-win-x64-v1.zip"
+      "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-parser-assets-v1.zip"
     ]
   });
 
@@ -1276,7 +1275,8 @@
           fileName: String(remote.fileName || defaults.fileName),
           size: remote.size,
           sha256: String(remote.sha256).toLowerCase(),
-          urls: remoteUrls
+          urls: remoteUrls,
+          offline: remote.offline
         }
         : defaults;
       const customURL = String(U.getPref?.("babelDocParserPackageURL", "") || "").trim();
@@ -1289,12 +1289,16 @@
       };
     }
 
-    async getBabelDocStatus(customDir = "") {
+    async getBabelDocStatus(customDir = "", target = "", runtimeVersion = "") {
       const config = this.getBabelDocConfig();
       const defaultDir = this.defaultBabelDocParserDir();
       const dir = String(customDir || this.babelDocParserDir() || defaultDir).trim() || defaultDir;
       const manifestPath = PathUtils.join(dir, "package-manifest.json");
-      const pythonPath = PathUtils.join(dir, "runtime", "python", "python.exe");
+      const runtime = await this.readJSON(PathUtils.join(dir, "python-runtime.json"), null);
+      const relativePython = String(runtime?.python || "");
+      const validRuntime = runtime?.target === target && runtime?.version === runtimeVersion
+        && /^python\/(?:bin\/python3\.13|python\.exe)$/.test(relativePython);
+      const pythonPath = validRuntime ? PathUtils.join(dir, ...relativePython.split("/")) : "";
       const workerPath = PathUtils.join(dir, "worker", "parse_pdf.py");
       const assetsDir = PathUtils.join(dir, "assets");
       const onnxPath = PathUtils.join(assetsDir, "models", "doclayout_yolo_docstructbench_imgsz1024.onnx");
@@ -1303,7 +1307,7 @@
 
       const checks = [
         ["package-manifest.json", manifestPath, "file"],
-        ["runtime/python/python.exe", pythonPath, "file"],
+        ["本地Python运行时", pythonPath, "file"],
         ["worker/parse_pdf.py", workerPath, "file"],
         ["assets/models/doclayout_yolo_docstructbench_imgsz1024.onnx", onnxPath, "file"],
         ["assets/cmap", cmapDir, "dir"],
@@ -1311,7 +1315,7 @@
       ];
       const missingFiles = [];
       for (const [label, target, kind] of checks) {
-        const exists = await this.exists(target);
+        const exists = target && await this.exists(target);
         if (!exists) {
           missingFiles.push(label);
           continue;
@@ -1334,7 +1338,7 @@
         isCustomDir: dir !== defaultDir,
         version: String(manifest?.version || config.version || ""),
         availableVersion: config.version,
-        babeldocVersion: String(manifest?.babeldocVersion || "0.6.2"),
+        babeldocVersion: String(runtime?.version || manifest?.babeldocVersion || ""),
         missingFiles,
         packageSize: config.size,
         packageFileName: config.fileName,

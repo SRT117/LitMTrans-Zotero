@@ -1264,7 +1264,7 @@ async function testDomesticUpdaterPriorityAndMainWindowNotice() {
 }
 
 async function testPaddleModelCatalogSync() {
-  const values = new Map();
+  const values = new Map([["paddleModel", "PaddleOCR-VL-1.6"]]);
   const catalog = (revision, model, extra = {}) => ({ revision, paddle: {
     model, minPluginVersion: "2.1.3", apiProtocol: "aistudio-jobs-v2", resultSchema: "paddle-layout-blocks-v1", ...extra
   } });

@@ -24,15 +24,20 @@
     }
 
     options(values = {}) {
-      const provider = String(values.parseProvider || U.getPref("parseProvider", "mineru"));
+      const provider = String(values.parseProvider || this.preferredProvider());
       if (!["mineru", "paddle", "babeldoc"].includes(provider)) throw new Error("不支持所选文献解析服务");
       return { ...values, parseProvider: provider,
         parseModel: provider === "paddle"
-          ? String(values.parseModel || U.getPref("paddleModel", "PaddleOCR-VL-1.6"))
+          ? String(values.parseModel || U.getPref("paddleModel", "PaddleOCR-VL-1.8"))
           : (provider === "babeldoc"
-            ? String(values.parseModel || "babeldoc-0.6.2-doclayout-yolo")
+            ? String(values.parseModel || "babeldoc-0.6.4-doclayout-yolo")
             : ""),
         modelVersion: values.modelVersion || "vlm" };
+    }
+
+    preferredProvider() {
+      const preferred = U.getPref("parseProvider", "mineru");
+      return preferred === "babeldoc" && this.babeldoc?.platformSupported?.() === false ? "mineru" : preferred;
     }
 
     async loadParsed(itemOrID) {
@@ -133,8 +138,13 @@
         if (options.parseProvider === "paddle" && U.extension(filePath) !== ".pdf") {
           throw new Error("Paddle解析目前支持PDF文件，请将此文件转换为PDF后重试");
         }
-        if (options.parseProvider === "babeldoc" && U.extension(filePath) !== ".pdf") {
-          throw new Error("BabelDoc 本地解析仅支持带文字层的 PDF。请在设置中改用 MinerU，或先转换为带文字层的 PDF。");
+        if (options.parseProvider === "babeldoc") {
+          if (this.babeldoc?.platformSupported?.() === false) {
+            throw new Error("当前系统没有可用的BabelDoc本地运行时，请改用MinerU或PaddleOCR");
+          }
+          if (U.extension(filePath) !== ".pdf") {
+            throw new Error("BabelDoc 本地解析仅支持带文字层的 PDF。请在设置中改用 MinerU，或先转换为带文字层的 PDF。");
+          }
         }
         U.throwIfAborted(signal);
         archive = await this.archive(documentID);

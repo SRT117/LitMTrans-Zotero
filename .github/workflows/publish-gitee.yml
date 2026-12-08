@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   publish:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'v')
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -53,13 +54,17 @@ jobs:
           if [ -f docs/announcements.json ]; then
             ANNOUNCEMENTS_ARGS+=(--announcements docs/announcements.json)
           fi
+          PARSER_ARGS=(--require-offline-babeldoc)
+          if [ -f docs/parser-models-gitee.json ]; then
+            PARSER_ARGS+=(--parser-models docs/parser-models-gitee.json)
+          fi
           node scripts/create-update-manifest.mjs \
             --repository "$GITEE_REPOSITORY" \
             --tag "$RELEASE_TAG" \
             --xpi "$XPI" \
             --out dist/gitee/update.json \
             --download-base "https://gitee.com/$GITEE_REPOSITORY/releases/download" \
-            "${ANNOUNCEMENTS_ARGS[@]}"
+            "${ANNOUNCEMENTS_ARGS[@]}" "${PARSER_ARGS[@]}"
 
       - name: Sync source and tag to Gitee
         run: |

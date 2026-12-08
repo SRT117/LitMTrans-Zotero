@@ -240,7 +240,10 @@ var LitMTransControllerPreferences = {
       this.renderReferencePaths();
       this.$("mineru-token").value = settings.mineruToken || "";
       this.$("paddle-token").value = settings.paddleToken || "";
-      this.$("parse-provider").value = settings.parseProvider || "mineru";
+      const parseProvider = this.$("parse-provider");
+      const localParser = parseProvider.querySelector('option[value="babeldoc"]');
+      localParser.hidden = localParser.disabled = settings.babelDocStatus?.platformSupported === false;
+      parseProvider.value = settings.parseProvider || "mineru";
       this.updateParserFields();
       this.$("mineru-model").value = "vlm";
       if (this.$("caj-double-click-action")) this.$("caj-double-click-action").value = settings.cajDoubleClickAction || "ask";

@@ -301,7 +301,16 @@
       || !Number.isSafeInteger(entry.size) || entry.size < 1 || !/^[a-f0-9]{64}$/.test(sha256) || !urls.length) {
       return null;
     }
-    return { version, minPluginVersion, fileName, size: entry.size, sha256, urls };
+    const output = { version, minPluginVersion, fileName, size: entry.size, sha256, urls };
+    if (entry.offline) {
+      const { runtimes } = entry.offline;
+      const runtimeEntries = Object.entries(runtimes || {});
+      if (!runtimeEntries.length || runtimeEntries.some(([, runtime]) =>
+        !Number.isSafeInteger(runtime?.size) || runtime.size < 1
+        || !/^[a-f0-9]{64}$/.test(runtime.sha256 || "") || !/^https:\/\/[^\s]+$/i.test(runtime.url || ""))) return null;
+      output.offline = { runtimes };
+    }
+    return output;
   }
 
   const Updater = {

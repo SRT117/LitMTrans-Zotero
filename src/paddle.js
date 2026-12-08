@@ -6,7 +6,9 @@
   const H = L.HTTP;
   const P = L.ParserModel;
   const API = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs";
-  const DEFAULT_MODEL = "PaddleOCR-VL-1.6";
+  const DEFAULT_MODEL = "PaddleOCR-VL-1.8";
+  const MODEL_CATALOG_REVISION = 5;
+  const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
   const DEFAULT_OPTIONS = Object.freeze({ useDocOrientationClassify: false, useDocUnwarping: false, useChartRecognition: false, mergeLayoutBlocks: false });
 
   function safeError(error) {
@@ -201,13 +203,13 @@
       if (!token) throw new Error("尚未配置Paddle访问令牌");
       if (!/^[\x21-\x7E]+$/.test(token)) throw new Error("Paddle访问令牌包含无效字符");
       const stat = await this.storage.stat(filePath);
-      if (stat?.size && stat.size > 200 * 1024 * 1024) {
-        throw new Error(`文档大小（${(stat.size / (1024 * 1024)).toFixed(1)} MB）超过限制，Paddle单次解析最多支持 200 MB`);
+      if (stat?.size > MAX_UPLOAD_BYTES) {
+        throw new Error(`文档大小（${(stat.size / (1024 * 1024)).toFixed(1)} MB）超过限制，Paddle上传PDF最多支持50 MB`);
       }
-      const model = String(options.parseModel || options.paddleModel || DEFAULT_MODEL).trim();
+      let model = String(options.parseModel || options.paddleModel || DEFAULT_MODEL).trim();
       const bytes = await this.storage.readBytes(filePath);
-      if (bytes.length > 200 * 1024 * 1024) {
-        throw new Error(`文档大小（${(bytes.length / (1024 * 1024)).toFixed(1)} MB）超过限制，Paddle单次解析最多支持 200 MB`);
+      if (bytes.length > MAX_UPLOAD_BYTES) {
+        throw new Error(`文档大小（${(bytes.length / (1024 * 1024)).toFixed(1)} MB）超过限制，Paddle上传PDF最多支持50 MB`);
       }
       if (!global.PDFLib?.PDFDocument) throw new Error("当前宿主缺少PDF页面读取组件");
       const pdf = await global.PDFLib.PDFDocument.load(global.Uint8Array.from(bytes), { ignoreEncryption: true, updateMetadata: false });
@@ -220,9 +222,12 @@
         throw new Error(`文档共 ${sizes.length} 页，超过Paddle单次解析上限（最多支持 1000 页），请先拆分后重试`);
       }
       const parseOptions = options.isOCR ? { ...DEFAULT_OPTIONS, useOcrForImageBlock: true } : DEFAULT_OPTIONS;
-      const identity = U.hashString(`${options.sourceIdentity || filePath}|${bytes.length}|${model}|${JSON.stringify(parseOptions)}`);
-      const persist = task => taskPath ? this.storage.writeJSON(taskPath, { ...task, identity, model, provider: "paddle" }) : Promise.resolve();
+      const identityFor = name => U.hashString(`${options.sourceIdentity || filePath}|${bytes.length}|${name}|${JSON.stringify(parseOptions)}`);
       let task = taskPath ? await this.storage.readJSON(taskPath, null) : null;
+      if (!options.force && task?.jobID && task.model && ["pending", "running", "done"].includes(task.state)
+        && task.identity === identityFor(task.model)) model = task.model;
+      const identity = identityFor(model);
+      const persist = task => taskPath ? this.storage.writeJSON(taskPath, { ...task, identity, model, provider: "paddle" }) : Promise.resolve();
       try {
         if (!task?.jobID || task.identity !== identity || ["failed", "published"].includes(task.state)) {
           emit?.({ type: "progress", phase: "paddle-upload", progress: 5, message: "正在上传文献到Paddle" });
@@ -254,5 +259,5 @@
   }
 
   L.PaddleService = PaddleService;
-  L.PaddleInternals = { API, DEFAULT_MODEL, DEFAULT_OPTIONS, multipart };
+  L.PaddleInternals = { API, DEFAULT_MODEL, MODEL_CATALOG_REVISION, DEFAULT_OPTIONS, multipart };
 })(this);

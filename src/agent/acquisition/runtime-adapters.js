@@ -219,7 +219,9 @@
         if (String(details?.pythonVersion || "") !== version) throw new Error(`托管 Python 版本不符合目标清单：${details?.pythonVersion || "unknown"}`);
         if (!containedPath(staging, details?.packageRoot)) throw new Error("托管 Python site-packages 路径越出隔离安装目录");
         await storage.ensureDir(details.packageRoot);
-        return { ...paths, executable, packageRoot: details.packageRoot, pythonHome: details.prefix, pythonVersion: details.pythonVersion };
+        const installed = { ...paths, executable, packageRoot: details.packageRoot, pythonHome: details.prefix, pythonVersion: details.pythonVersion };
+        await context.installPackages?.(uvExecutable, installed);
+        return installed;
       }
       finally {
         for (const [path, recursive] of [[probePath, false], [downloadsManifestPath, false], [archivePath, false], [uvRoot, true]]) {

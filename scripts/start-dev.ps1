@@ -25,6 +25,12 @@ $agentUserPrefs = if (Test-Path -LiteralPath $agentUserJs) { Get-Content -Litera
 $agentUserPrefs = [regex]::Replace($agentUserPrefs, '(?m)^user_pref\("extensions\.litmtrans\.agentPort",.*\r?\n?', '')
 $agentTestPort = 19880 + [int]$ZoteroMajor
 $agentUserPrefs += "`nuser_pref(`"extensions.litmtrans.agentPort`", $agentTestPort);`n"
+$sharedParser = Join-Path $projectRoot ".zotero-dev\shared\babeldoc-parser"
+if (Test-Path -LiteralPath (Join-Path $sharedParser "python-runtime.json") -PathType Leaf) {
+    $agentUserPrefs = [regex]::Replace($agentUserPrefs, '(?m)^user_pref\("extensions\.litmtrans\.babelDocParserDir",.*\r?\n?', '')
+    $parserPathJson = ConvertTo-Json -InputObject $sharedParser -Compress
+    $agentUserPrefs += "user_pref(`"extensions.litmtrans.babelDocParserDir`", $parserPathJson);`n"
+}
 [System.IO.File]::WriteAllText($agentUserJs, $agentUserPrefs, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "测试目标：Zotero $($testVersion.Version)" -ForegroundColor Green

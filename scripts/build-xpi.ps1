@@ -99,13 +99,16 @@ try {
             throw "XPI missing required runtime file: $required"
         }
     }
+    if ($entries -notcontains "src/babeldoc-worker.py") {
+        throw "XPI missing required runtime file: src/babeldoc-worker.py"
+    }
     $forbidden = @($entries | Where-Object {
         $_ -match '(^|/)\.env(?:\.[^/]*)?$' -or
         $_ -match '(^|/)\.mutagen(?:\.yml(?:\.lock)?)?$' -or
         $_ -match '(^|/)(?:\.zotero-dev|\.serena|\.vscode|\.npm-cache|\.playwright-cli|node_modules|profile|cookies?|sessions?|session-storage|runtime|runtime-state)(/|$)' -or
         $_ -match '(^|/)node_modules/' -or
         ($_.ToLowerInvariant().EndsWith('.pdf') -and $_ -ne 'assets/docs/token-guide.pdf') -or
-        $_ -match '\.(?:py|pyc)$'
+        ($_.ToLowerInvariant() -match '\.(?:py|pyc)$' -and $_ -cne 'src/babeldoc-worker.py')
     })
     if ($forbidden.Count) {
         throw "XPI contains forbidden file: $($forbidden -join ', ')"

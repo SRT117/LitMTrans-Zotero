@@ -349,7 +349,7 @@ module.exports = function createSuite(env) {
           submits++;
           const body = Buffer.from(options.body).toString();
           assert(body.includes('"useDocUnwarping":false'));
-          assert(body.includes("PaddleOCR-VL-1.6"));
+          assert(body.includes("PaddleOCR-VL-1.8"));
           return { code: 0, data: { jobId: "job-test" } };
         }
         return { code: 0, data: { state: "done", resultUrl: { jsonUrl: "https://example.invalid/result" } } };
@@ -368,6 +368,18 @@ module.exports = function createSuite(env) {
       assert.equal((await layout.buildModel("1-TEST", {}, {})).pages.length, 1);
       await service.parse({ libraryID: 1, key: "TEST" }, "/source.pdf", { parseProvider: "mineru" });
       assert.equal(submits, 1);
+
+      const priorModel = "PaddleOCR-VL-1.6";
+      const taskPath = "/paddle-1.6-task.json";
+      const bytes = await storage.readBytes("/source.pdf");
+      const parseOptions = PaddleInternals.DEFAULT_OPTIONS;
+      await storage.writeJSON(taskPath, {
+        jobID: "prior-job", state: "running", model: priorModel,
+        identity: U.hashString(`/source.pdf|${bytes.length}|${priorModel}|${JSON.stringify(parseOptions)}`)
+      });
+      const resumed = await paddle.prepare("/source.pdf", "/resume", {}, null, null, taskPath);
+      assert.equal(resumed.model, priorModel);
+      assert.equal(submits, 1, "模型升级后继续读取已提交的任务");
     }
     finally { H.requestJSON = oldJSON; H.requestBytes = oldDownload; }
   }
@@ -433,7 +445,7 @@ module.exports = function createSuite(env) {
     try {
       await assert.rejects(
         paddle.prepare("/large.pdf", "/stage"),
-        /超过限制，Paddle单次解析最多支持 200 MB/
+        /超过限制，Paddle上传PDF最多支持50 MB/
       );
     } finally {
       storage.stat = originalStat;

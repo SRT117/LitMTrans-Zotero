@@ -109,7 +109,7 @@
       settings.chatEngine = String(raw.chatEngine || "");
       settings.parseProvider = String(raw.parseProvider || "mineru");
       settings.parseModel = settings.parseProvider === "paddle"
-        ? String(raw.paddleModel || "PaddleOCR-VL-1.6")
+        ? String(raw.paddleModel || "PaddleOCR-VL-1.8")
         : (settings.parseProvider === "babeldoc"
           ? String(raw.babelDocModel || "babeldoc-0.6.2-doclayout-yolo")
           : String(raw.mineruModel || "vlm"));

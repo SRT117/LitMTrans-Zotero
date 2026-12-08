@@ -30,7 +30,7 @@ pref("extensions.litmtrans.translationReferencePaths", "[]");
 pref("extensions.litmtrans.customTranslationInstruction", "");
 pref("extensions.litmtrans.cajDoubleClickAction", "ask");
 pref("extensions.litmtrans.parseProvider", "mineru");
-pref("extensions.litmtrans.paddleModel", "PaddleOCR-VL-1.6");
+pref("extensions.litmtrans.paddleModel", "PaddleOCR-VL-1.8");
 pref("extensions.litmtrans.paddleModelCatalogRevision", 0);
 pref("extensions.litmtrans.paddleOCRModel", "PP-OCRv6");
 pref("extensions.litmtrans.paddleOCRModelCatalogRevision", 0);

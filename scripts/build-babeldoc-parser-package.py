@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""
-构建 LitMTrans 本地 babeldoc 精简解析包 (Windows x64)。
-仅保留 BabelDOC 0.6.2 + DocLayout-YOLO ONNX + PyMuPDF 所需运行时、排版字体与离线资产，
-剔除 PySide6 GUI、llama.cpp/GGUF、ruff 等无关内容。
-"""
+"""构建BabelDoc通用资源ZIP和各平台离线运行时ZIP。"""
 
 from __future__ import annotations
 
@@ -12,216 +8,132 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import zipfile
 from pathlib import Path
 
-PACKAGE_SCHEMA = "litmtrans-babeldoc-parser-v1"
-PACKAGE_VERSION = "1.1.0"
-PACKAGE_FILENAME = "litmtrans-babeldoc-parser-win-x64-v1.zip"
-
-# 精简运行时：剔除 GUI、本地 LLM 推理、调试器与打包工具
-EXCLUDED_RUNTIME_TOP_DIRS = {
-    "tcl",
-    "Doc",
-}
-
-EXCLUDED_STDLIB_DIRS = {
-    "tkinter",
-    "idlelib",
-    "turtledemo",
-    "test",
-    "ensurepip",
-    "__pycache__",
-}
-
-EXCLUDED_SITE_PREFIXES = (
-    "PySide6",
-    "pyside6",
-    "shiboken6",
-    "llama_cpp",
-    "huggingface_hub",
-    "hf_xet",
-    "openai",
-    "pytest",
-    "_pytest",
-    "pip",
-    "wheel",
-    "setuptools",
-    "pkg_resources",
-    "uv",
-    "ruff",
-    "rich",
-    "gradio",
-    "fastapi",
-    "uvicorn",
-    "starlette",
-    "watchfiles",
-    "websockets",
-)
-
-# babeldoc 0.6.2 运行时依赖 rich 与 openai 类型导入；予以保留以防 ImportError，其余 UI/Server 可安全剔除
-KEEP_EVEN_IF_MATCHED = ("rich", "openai")
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_VERSION = "1.2.0"
+PACKAGE_FILENAME = "litmtrans-babeldoc-parser-assets-v1.zip"
+MODEL_NAME = "doclayout_yolo_docstructbench_imgsz1024.onnx"
+MODEL_SHA3 = "60be061226930524958b5465c8c04af3d7c03bcb0beb66454f5da9f792e3cf2a"
+BABELDOC_VERSION = "0.6.4"
+RUNTIME_TARGETS = {"windows-x64", "macos-x64", "macos-arm64", "linux-x64-gnu", "linux-arm64-gnu"}
 
 
-def should_skip_site_entry(name: str) -> bool:
-    if name in ("__pycache__",):
-        return True
-    low = name.lower()
-    for keep in KEEP_EVEN_IF_MATCHED:
-        if low == keep or low.startswith(keep + ".") or low.startswith(keep + "-") or low.startswith(keep + "_"):
-            return False
-    for pref in EXCLUDED_SITE_PREFIXES:
-        pl = pref.lower()
-        if low == pl or low.startswith(pl + ".") or low.startswith(pl + "-") or low.startswith(pl + "_"):
-            return True
-    return False
+def write_file(archive: zipfile.ZipFile, source: Path, name: str) -> None:
+    entry = zipfile.ZipInfo(name)
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    with source.open("rb") as original, archive.open(entry, "w") as target:
+        shutil.copyfileobj(original, target)
 
 
-def resolve_source_root(explicit: str | None) -> Path:
-    candidates = []
-    if explicit:
-        candidates.append(Path(explicit))
-    env_root = os.environ.get("BABELDOC_LOCAL_ROOT") or os.environ.get("PDF2ZH_LOCAL_ROOT")
-    if env_root:
-        candidates.append(Path(env_root))
-    repo_root = Path(__file__).resolve().parent.parent
-    candidates.append(repo_root.parent / "pdf2zh-local")
-    for cand in candidates:
-        resolved = cand.resolve()
-        if (resolved / "runtime" / "python" / "python.exe").is_file():
-            return resolved
-    raise FileNotFoundError(
-        "未找到 BabelDoc 源运行时，请通过 --source-root 或环境变量 BABELDOC_LOCAL_ROOT 指定"
-    )
-
-
-def collect_runtime_files(runtime_python_dir: Path) -> list[tuple[Path, str]]:
-    files: list[tuple[Path, str]] = []
-    lib_dir = runtime_python_dir / "Lib"
-    site_packages = lib_dir / "site-packages"
-    scripts_dir = runtime_python_dir / "Scripts"
-
-    for root, dirs, filenames in os.walk(runtime_python_dir):
-        root_path = Path(root)
-        rel_from_py = root_path.relative_to(runtime_python_dir)
-
-        # 过滤顶层无关目录
-        if rel_from_py == Path("."):
-            dirs[:] = [d for d in dirs if d not in EXCLUDED_RUNTIME_TOP_DIRS and d != "__pycache__"]
-        elif root_path == scripts_dir:
-            # Scripts 下通常只有 cli 包装器和 ruff 等工具，全部跳过
-            dirs[:] = []
-            continue
-        elif root_path == lib_dir:
-            dirs[:] = [d for d in dirs if d not in EXCLUDED_STDLIB_DIRS]
-        elif root_path == site_packages:
-            dirs[:] = [d for d in dirs if not should_skip_site_entry(d)]
-        else:
-            dirs[:] = [d for d in dirs if d != "__pycache__"]
-
-        for fn in filenames:
-            if fn.endswith((".pyc", ".pyo")):
-                continue
-            src = root_path / fn
-            if root_path == site_packages and should_skip_site_entry(fn):
-                continue
-            arc = ("runtime/python" / rel_from_py / fn).as_posix()
-            files.append((src, arc))
-    return files
-
-
-def build_package(source_root: Path, output_dir: Path) -> dict:
-    repo_root = Path(__file__).resolve().parent.parent
-    worker_src = repo_root / "src" / "babeldoc-worker.py"
-    if not worker_src.is_file():
-        raise FileNotFoundError(f"缺少工作脚本: {worker_src}")
-
-    onnx_src = source_root / "models" / "doclayout_yolo_docstructbench_imgsz1024.onnx"
-    if not onnx_src.is_file():
-        raise FileNotFoundError(f"缺少 ONNX 模型: {onnx_src}")
-
-    cmap_src = source_root / "assets" / "cmap"
-    tiktoken_src = source_root / "assets" / "tiktoken"
-    fonts_src = source_root / "assets" / "fonts"
-    if not all(path.is_dir() for path in (cmap_src, tiktoken_src, fonts_src)):
-        raise FileNotFoundError(f"缺少 cmap、tiktoken 或排版字体: {source_root / 'assets'}")
-
-    runtime_python_dir = source_root / "runtime" / "python"
-    runtime_files = collect_runtime_files(runtime_python_dir)
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = output_dir / PACKAGE_FILENAME
-    tmp_zip = output_dir / (PACKAGE_FILENAME + ".tmp")
-
-    package_manifest = {
-        "schema": PACKAGE_SCHEMA,
+def build_package(source: Path, output: Path) -> dict:
+    model = source / "models" / MODEL_NAME
+    with model.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha3_256").hexdigest() != MODEL_SHA3:
+            raise ValueError("DocLayout-YOLO模型与BabelDOC上游校验值不一致")
+    output.mkdir(parents=True, exist_ok=True)
+    package = output / PACKAGE_FILENAME
+    staged = package.with_suffix(".tmp")
+    manifest = {
+        "schema": "litmtrans-babeldoc-parser-v1",
         "version": PACKAGE_VERSION,
-        "arch": "win-x64",
-        "babeldocVersion": "0.6.2",
+        "arch": "any",
         "layoutModel": "doclayout_yolo_docstructbench_imgsz1024",
-        "python": "runtime/python/python.exe",
-        "worker": "worker/parse_pdf.py",
-        "assets": "assets",
     }
+    try:
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            entry = zipfile.ZipInfo("package-manifest.json")
+            archive.writestr(entry, json.dumps(manifest, indent=2))
+            write_file(archive, ROOT / "src/babeldoc-worker.py", "worker/parse_pdf.py")
+            write_file(archive, ROOT / "LICENSE", "licenses/LitMTrans-MIT.txt")
+            write_file(archive, ROOT / "docs/licensing/babeldoc-parser.md", "THIRD_PARTY_NOTICES.md")
+            write_file(archive, ROOT / "docs/licensing/babeldoc-adobe-cmap-license.md", "licenses/Adobe-CMap.md")
+            write_file(archive, ROOT / "assets/fonts/LICENSE-SourceHanSerif.txt", "licenses/OFL-1.1.txt")
+            write_file(archive, ROOT / "assets/vendor/licenses/rust/cfg-if@1.0.5/LICENSE-APACHE", "licenses/Apache-2.0.txt")
+            write_file(archive, model, f"assets/models/{MODEL_NAME}")
+            for group in ("cmap", "tiktoken", "fonts"):
+                folder = source / "assets" / group
+                files = sorted(path for path in folder.iterdir() if path.is_file())
+                if not files:
+                    raise FileNotFoundError(f"缺少BabelDOC离线资源：{folder}")
+                for path in files:
+                    write_file(archive, path, f"assets/{group}/{path.name}")
+        with staged.open("rb") as stream:
+            sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        os.replace(staged, package)
+    finally:
+        staged.unlink(missing_ok=True)
 
-    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        zf.writestr("package-manifest.json", json.dumps(package_manifest, ensure_ascii=False, indent=2))
-        zf.write(worker_src, "worker/parse_pdf.py")
-        zf.write(onnx_src, "assets/models/doclayout_yolo_docstructbench_imgsz1024.onnx")
-
-        for sub_name, src_dir in (("cmap", cmap_src), ("tiktoken", tiktoken_src), ("fonts", fonts_src)):
-            for file_path in sorted(src_dir.rglob("*")):
-                if file_path.is_file() and file_path.name != "__pycache__":
-                    rel = file_path.relative_to(src_dir).as_posix()
-                    zf.write(file_path, f"assets/{sub_name}/{rel}")
-
-        # 若存在便携运行时根目录 dll 或 python313._pth 一并随 collect_runtime_files 收录，不漏任何依赖
-        for src, arc in runtime_files:
-            zf.write(src, arc)
-
-    os.replace(str(tmp_zip), str(zip_path))
-
-    sha = hashlib.sha256()
-    with open(zip_path, "rb") as f:
-        while chunk := f.read(1024 * 1024):
-            sha.update(chunk)
-    digest = sha.hexdigest()
-    size_bytes = zip_path.stat().st_size
-
-    release_meta = {
-        "schema": PACKAGE_SCHEMA,
-        "version": PACKAGE_VERSION,
-        "arch": "win-x64",
-        "fileName": PACKAGE_FILENAME,
-        "size": size_bytes,
-        "sha256": digest,
-        "runtimeFiles": len(runtime_files),
-    }
-    (output_dir / "manifest.json").write_text(
-        json.dumps(release_meta, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return release_meta
+    release = {**manifest, "fileName": package.name, "size": package.stat().st_size, "sha256": sha256}
+    (output / "manifest.json").write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
+    return release
 
 
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="Build lean babeldoc parser package for LitMTrans")
-    parser.add_argument("--source-root", help="pdf2zh-local 根目录路径")
-    parser.add_argument(
-        "--output-dir",
-        default=str(Path(__file__).resolve().parent.parent / "dist" / "babeldoc-parser"),
-        help="输出构建目录",
-    )
-    args = parser.parse_args(argv)
+def package_info(package: Path, base_url: str) -> dict:
+    with package.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"url": f"{base_url.rstrip('/')}/{package.name}",
+            "size": package.stat().st_size, "sha256": checksum}
 
-    source_root = resolve_source_root(args.source_root)
-    meta = build_package(source_root, Path(args.output_dir).resolve())
-    print(json.dumps(meta, ensure_ascii=False, indent=2))
-    return 0
+
+def build_runtime(python_home: Path, target: str, output: Path) -> Path:
+    executable = "python.exe" if target == "windows-x64" else "bin/python3.13"
+    package_dir = "Lib/site-packages" if target == "windows-x64" else "lib/python3.13/site-packages"
+    metadata = python_home / package_dir / f"babeldoc-{BABELDOC_VERSION}.dist-info" / "METADATA"
+    if not (python_home / executable).is_file() or not metadata.is_file():
+        raise ValueError(f"{target}缺少独立Python或BabelDOC {BABELDOC_VERSION}")
+    package = output / f"litmtrans-babeldoc-python-{target}.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("python-runtime.json", json.dumps({
+            "target": target, "version": BABELDOC_VERSION, "python": f"python/{executable}"
+        }))
+        for path in sorted(python_home.rglob("*")):
+            if path.is_file() and path.suffix != ".pyc" and "__pycache__" not in path.parts:
+                write_file(archive, path, f"python/{path.relative_to(python_home).as_posix()}")
+    return package
+
+
+def build_offline_catalog(output: Path, base_url: str, runtimes: dict[str, Path]) -> dict:
+    catalog = json.loads((ROOT / "docs/parser-models.json").read_text(encoding="utf-8"))
+    entry = catalog["babelDocParser"]
+    assets = package_info(output / entry["fileName"], base_url)
+    if (entry["size"], entry["sha256"]) != (assets["size"], assets["sha256"]):
+        raise ValueError("通用资源包与解析清单不一致")
+    entry["urls"] = [assets["url"]]
+    entry["offline"] = {"runtimes": {
+        target: package_info(build_runtime(home, target, output), base_url)
+        for target, home in runtimes.items()
+    }}
+    catalog["revision"] += 1
+    (output / "parser-models-offline.json").write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+    return entry["offline"]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", type=Path, default=Path(
+        os.environ.get("BABELDOC_LOCAL_ROOT") or os.environ.get("PDF2ZH_LOCAL_ROOT") or ROOT.parent / "pdf2zh-local"
+    ))
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/babeldoc-parser")
+    parser.add_argument("--offline-base-url", help="完整ZIP附件所在的HTTPS地址，不含文件名")
+    parser.add_argument("--runtime", action="append", default=[], metavar="TARGET=PYTHON_HOME",
+                        help="已安装BabelDoc依赖的独立Python目录，可为各平台重复指定")
+    args = parser.parse_args()
+    if args.offline_base_url or args.runtime:
+        if not args.offline_base_url or not args.offline_base_url.startswith("https://") or not args.runtime:
+            parser.error("离线包构建需要同时指定--offline-base-url和至少一个--runtime")
+        runtimes = {}
+        for spec in args.runtime:
+            target, separator, home = spec.partition("=")
+            if not separator or target not in RUNTIME_TARGETS or target in runtimes or not home:
+                parser.error(f"无效或重复的运行时目标：{spec}")
+            runtimes[target] = Path(home)
+        result = build_offline_catalog(args.output_dir, args.offline_base_url, runtimes)
+    else:
+        result = build_package(args.source_root, args.output_dir)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

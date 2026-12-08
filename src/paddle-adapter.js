@@ -83,7 +83,7 @@
       return { index, width: target.width, height: target.height, rasterWidth: width, rasterHeight: height, blocks };
     });
     if (!contentCount) throw new Error("Paddle未返回可用的文献内容");
-    return { schema: P.SCHEMA, provider: "paddle", model: options.model || "PaddleOCR-VL-1.6",
+    return { schema: P.SCHEMA, provider: "paddle", model: options.model || "PaddleOCR-VL-1.8",
       apiProtocol: "aistudio-jobs-v2", resultSchema: "paddle-layout-blocks-v1", adapterVersion: 1,
       capabilities: { geometry: "block", readingOrder: true, nativePolygons: normalized.some(page => page.blocks.some(block => Array.isArray(block.polygon))) }, pages: normalized };
   }

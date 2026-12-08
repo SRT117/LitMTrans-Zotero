@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LitMTrans 本地 babeldoc (BabelDOC 0.6.2 + DocLayout-YOLO) 解析工作脚本。
+LitMTrans本地BabelDOC与DocLayout-YOLO解析工作脚本。
 仅执行文档结构与版面解析，输出 litmtrans-document-v1、裁剪图片与合成 Markdown，不执行翻译。
 """
 
@@ -16,6 +16,7 @@ import tempfile
 import traceback
 import unicodedata
 from collections import defaultdict
+from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,36 @@ def resolve_assets_dir(explicit: str | None) -> Path:
     return candidates[0].resolve()
 
 
+def bound_babeldoc_decoders() -> None:
+    """为仍提供旧版排版接口的BabelDOC补上公开公告要求的资源限制。"""
+    import zlib
+    from types import SimpleNamespace
+    from babeldoc.format.pdf.babelpdf import cmap
+    from babeldoc.format.pdf.new_parser.runtime import to_unicode_parser_runtime
+    from babeldoc.pdfminer import cmapdb, pdftypes
+
+    def bounded_range(*args):
+        values = range(*args)
+        if len(values) > 65536:
+            raise ValueError("PDF字体映射范围过大")
+        return values
+
+    def decompress(data: bytes, *, allow_incomplete: bool = False) -> bytes:
+        maximum = 256 * 1024 * 1024
+        decoder = zlib.decompressobj()
+        result = decoder.decompress(data, maximum + 1)
+        if len(result) > maximum or decoder.unconsumed_tail:
+            raise ValueError("PDF压缩流超出解压上限")
+        if not allow_incomplete and not decoder.eof:
+            raise zlib.error("Incomplete PDF stream")
+        return result
+
+    for module in (cmapdb, cmap, to_unicode_parser_runtime):
+        module.range = bounded_range
+    pdftypes.zlib = SimpleNamespace(decompress=decompress, error=zlib.error)
+    pdftypes.decompress_corrupted = lambda data: decompress(data, allow_incomplete=True)
+
+
 def configure_offline_env(assets_dir: Path, native_fonts: bool = False) -> Path:
     import functools
     import warnings
@@ -113,6 +144,7 @@ def configure_offline_env(assets_dir: Path, native_fonts: bool = False) -> Path:
     import babeldoc.assets.assets as babeldoc_assets
 
     babeldoc_assets.CACHE_FOLDER = assets_dir
+    bound_babeldoc_decoders()
 
     async def _forbid_network_download(*args, **kwargs):
         raise RuntimeError("本地离线解析模式禁止联网下载")
@@ -165,7 +197,6 @@ def run_check(assets_dir: Path) -> dict[str, Any]:
     import pymupdf
     import numpy as np  # noqa: F401
     import onnxruntime as ort
-    import babeldoc
     from babeldoc.docvision.doclayout import OnnxModel
     from babeldoc.format.pdf import high_level, parse_shared  # noqa: F401
     from babeldoc.format.pdf.translation_config import TranslationConfig  # noqa: F401
@@ -182,7 +213,7 @@ def run_check(assets_dir: Path) -> dict[str, Any]:
     return {
         "ok": True,
         "provider": "babeldoc",
-        "babeldocVersion": getattr(babeldoc, "__version__", "0.6.2"),
+        "babeldocVersion": package_version("babeldoc"),
         "pymupdfVersion": getattr(pymupdf, "__version__", ""),
         "onnxProviders": ort.get_available_providers(),
         "assetsDir": str(assets_dir),
@@ -1355,11 +1386,13 @@ def run_parse(
         raise UnsupportedDocumentError("BabelDoc 未提取到可用正文。请在设置中改用 MinerU 或 PaddleOCR。")
     with pymupdf.open(input_pdf) as source:
         synthetic_md = build_synthetic_markdown(pages_output, scanned_pages, source)
+    babeldoc_version = package_version("babeldoc")
+    model_name = f"babeldoc-{babeldoc_version}-doclayout-yolo"
     raw_result = {
         "schema": "litmtrans-babeldoc-raw-v1",
         "provider": "babeldoc",
-        "model": "babeldoc-0.6.2-doclayout-yolo",
-        "babeldocVersion": "0.6.2",
+        "model": model_name,
+        "babeldocVersion": babeldoc_version,
         "layoutModel": "doclayout_yolo_docstructbench_imgsz1024",
         "capabilities": {
             "supportsStreamReader": False,
@@ -1381,12 +1414,12 @@ def run_parse(
         "schema": "litmtrans-document-v1",
         "version": 1,
         "provider": "babeldoc",
-        "model": "babeldoc-0.6.2-doclayout-yolo",
+        "model": model_name,
         "source": raw_result["source"],
         "meta": {
             "parseProvider": "babeldoc",
-            "model": "babeldoc-0.6.2-doclayout-yolo",
-            "babeldocVersion": "0.6.2",
+            "model": model_name,
+            "babeldocVersion": babeldoc_version,
             "layoutModel": "doclayout_yolo_docstructbench_imgsz1024",
             "capabilities": raw_result["capabilities"],
         },
@@ -1606,6 +1639,68 @@ def write_native_media(document, media, fonts, x_offsets, translated_figures=Non
     return written
 
 
+def uncover_scanned_translations(mono, dual, request: dict, missing_blocks: list) -> int:
+    import pymupdf
+
+    changed = 0
+    missing = set(missing_blocks)
+    for row in request["pages"]:
+        index = row["pageIdx"]
+        page = mono[index]
+        blocks = [b for b in row["blocks"] if not b.get("table") and b["id"] not in missing
+                  and normalize_whitespace(b["translation"]) != normalize_whitespace(b["text"])]
+        ids = {b["id"] for b in blocks}
+        boxes = [b["bbox"] for b in blocks] + [b["bbox"] for b in row.get("fragments", []) if b["fragmentOf"] in ids]
+        if not boxes:
+            continue
+        images = page.get_image_info(xrefs=True)
+        for image in images:
+            bounds = pymupdf.Rect(image["bbox"])
+            if not image["xref"] or (bounds & page.rect).get_area() < page.rect.get_area() * .7:
+                continue
+            if image["transform"][1] or image["transform"][2] or image["transform"][0] <= 0 or image["transform"][3] <= 0:
+                continue
+            names = [entry[7] for entry in page.get_images(full=True) if entry[0] == image["xref"] and not entry[1]]
+            if not any(re.search(rb"/" + re.escape(name.encode()) + rb"\s+Do\s+Q\s*$", mono.xref_stream(xref) or b"")
+                       for name in names for xref in page.get_contents()):
+                continue
+            width, height = image["width"], image["height"]
+            mask = bytearray([255]) * (width * height)
+            for box in boxes:
+                x0, y0, x1, y1 = box
+                left = max(0, int((x0 - bounds.x0 - 1) * width / bounds.width))
+                right = min(width, int((x1 - bounds.x0 + 1) * width / bounds.width))
+                top = max(0, int((y0 - bounds.y0 - 1) * height / bounds.height))
+                bottom = min(height, int((y1 - bounds.y0 + 1) * height / bounds.height))
+                if right <= left or bottom <= top:
+                    continue
+                line = b"\x00" * (right - left)
+                for y in range(top, bottom):
+                    mask[y * width + left:y * width + right] = line
+
+            def attach_mask(document, xref):
+                mask_xref = document.get_new_xref()
+                document.update_object(mask_xref, f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 >>")
+                document.update_stream(mask_xref, bytes(mask), compress=True)
+                document.xref_set_key(xref, "SMask", f"{mask_xref} 0 R")
+
+            attach_mask(mono, image["xref"])
+            dual_page = dual[index]
+            forms = dual_page.get_xobjects()
+            translated_forms = {xref for xref, _, parent, bbox in forms
+                                if not parent and pymupdf.Rect(bbox).x0 >= page.rect.width * .9}
+            for _ in forms:
+                translated_forms.update(xref for xref, _, parent, _ in forms if parent in translated_forms)
+            dual_images = dual_page.get_images(full=True)
+            original_images = {entry[0] for entry in dual_images if entry[9] not in translated_forms}
+            for entry in dual_images:
+                if (entry[9] in translated_forms and entry[0] not in original_images and not entry[1]
+                        and entry[2] == width and entry[3] == height):
+                    attach_mask(dual, entry[0])
+            changed += 1
+    return changed
+
+
 def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, request: dict) -> dict:
     import html
     import shutil
@@ -1761,16 +1856,18 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
                         previews[id_] = path
             if not matched and not media_count:
                 raise RuntimeError("BabelDOC 未生成可用的排版译文")
+            scan_overlays = uncover_scanned_translations(mono, dual, request, missing_blocks)
             if media_count:
                 mono.subset_fonts()
                 dual.subset_fonts()
+            if media_count or scan_overlays:
                 mono.save(output_dir / "translated.pdf", garbage=3, deflate=True)
                 dual.save(output_dir / "bilingual.pdf", garbage=3, deflate=True)
             else:
                 shutil.copyfile(result.mono_pdf_path, output_dir / "translated.pdf")
                 shutil.copyfile(result.dual_pdf_path, output_dir / "bilingual.pdf")
     return {"ok": True, "matched": matched, "restored": restored, "partial": partial, "joined": joined, "missingBlocks": missing_blocks,
-            "mediaCount": media_count, "pageCount": page_count, "figures": previews}
+            "mediaCount": media_count, "pageCount": page_count, "figures": previews, "scanOverlayChecked": True}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1787,6 +1884,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--assets-dir", help="离线模型与 CMap/Tiktoken 资源目录")
     parser.add_argument("--status-file", help="解析进度状态 JSON 路径")
     parser.add_argument("--native-translation", help="原生排版译文 JSON")
+    parser.add_argument("--repair-native", help="已有原生排版PDF目录")
     args = parser.parse_args(argv)
 
     assets_dir = resolve_assets_dir(args.assets_dir)
@@ -1796,6 +1894,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             info = run_check(assets_dir)
             print(json.dumps(info, ensure_ascii=False))
+            return 0
+
+        if args.repair_native and args.native_translation and args.output_dir:
+            import pymupdf
+            source = Path(args.repair_native)
+            request = json.loads(Path(args.native_translation).read_text(encoding="utf-8"))
+            summary = json.loads((source / "native-result.json").read_text(encoding="utf-8"))
+            with pymupdf.open(source / "translated.pdf") as mono, pymupdf.open(source / "bilingual.pdf") as dual:
+                count = uncover_scanned_translations(mono, dual, request, summary.get("missingBlocks", []))
+                if count:
+                    Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+                    mono.save(Path(args.output_dir) / "translated.pdf", garbage=3, deflate=True)
+                    dual.save(Path(args.output_dir) / "bilingual.pdf", garbage=3, deflate=True)
+            summary["scanOverlayChecked"] = True
+            summary["scanOverlays"] = count
+            atomic_write_json(Path(args.output_dir) / "native-result.json", summary)
+            print(json.dumps(summary, ensure_ascii=False))
             return 0
 
         if not args.input or not args.output_dir:
