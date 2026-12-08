@@ -10,7 +10,7 @@
 | DocLayout-YOLO ONNX权重 | [ONNX转换版本](https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx)与[原始权重](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench)均标注Apache-2.0。随包ONNX文件的SHA-256为`fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21`，与转换版本一致。[上游代码](https://github.com/opendatalab/DocLayout-YOLO)随其自身许可提供。 |
 | CMap和分词数据 | CMap JSON来自[BabelDOC-Assets](https://github.com/funstory-ai/BabelDOC-Assets/tree/main/cmap)，Adobe上游资源的版权及许可见[Adobe CMap Resources](https://github.com/adobe-type-tools/cmap-resources/blob/master/LICENSE.md)。分词数据采用[tiktoken的o200k_base](https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py)，tiktoken的许可证随对应Python包保留。 |
 | LitMTrans工作脚本 | 对应源码为2.1.9的`src/babeldoc-worker.py`，构建入口为`scripts/build-babeldoc-parser-package.py`，两者也收录在源码附件。 |
-| OpenCV及随包FFmpeg | 离线运行时包含`opencv-python-headless` 5.1.0.95和FFmpeg；OpenCV为Apache-2.0，FFmpeg为LGPL-2.1，许可文本位于运行时的`cv2/LICENSE*.txt`。[OpenCV构建来源](https://github.com/opencv/opencv-python/tree/95) |
+| OpenCV及随包FFmpeg | Windows、Linux运行时包含`opencv-python-headless` 5.1.0.95；macOS ARM64包含5.0.0.93，macOS x64包含4.11.0.86。OpenCV采用Apache-2.0。macOS两个运行时中的FFmpeg均启用GPL组件，不能一概视为LGPL；各平台FFmpeg及其依赖的实际构建来源和对应源码仍须核对。上游许可文件位于运行时的`cv2/LICENSE*.txt`。 |
 
 离线运行时对应的BabelDOC、PyMuPDF、MuPDF及Levenshtein源码应与运行时一起提供；具体版本和校验值见发布附件的源码清单。工作脚本直接使用BabelDOC和PyMuPDF，独立进程调用本身不能确定组合许可边界，发布前需对实际分发方案确认该边界。
 

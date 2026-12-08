@@ -16,8 +16,8 @@
     "version": "1.2.0",
     "minPluginVersion": "2.1.9",
     "fileName": "litmtrans-babeldoc-parser-assets-v1.zip",
-    "size": 223990657,
-    "sha256": "e41e3a197001040c1e2cfda84003b771f8719e1d9e6f59135c3e993ff9205c5b",
+    "size": 223990751,
+    "sha256": "040759226e1f519e3c9f829288b927c13b1d1542abd6e092eef8eab06ee3ce0c",
     "urls": [
       "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-parser-assets-v1.zip"
     ]

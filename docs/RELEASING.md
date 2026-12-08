@@ -150,7 +150,7 @@ GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包。Git
 Gitee继续提供插件XPI和更新清单；BabelDoc离线资源使用GitCode Release附件。每个通用资源包和平台运行时各上传一个完整ZIP，保留旧清单仍引用的资产。
 
 1. 为每个平台准备装好依赖的独立Python目录，记录所用wheel版本并保留许可文件。转分发BabelDOC、PyMuPDF与MuPDF时随发行资产提供与实际版本对应的源码，并在附件说明中标明源码和许可证的获取位置。工作脚本直接导入这些库，发布前确认组合许可边界；插件主体的MIT声明不替代这些组件的许可。先在目标平台验证工作脚本可以导入依赖并处理样例PDF。
-   当前2.1.9离线运行时的源码材料位于`dist/babeldoc-parser/litmtrans-babeldoc-sources-2.1.9.zip`，包含BabelDOC、PyMuPDF、MuPDF、Levenshtein源码及五个平台的Python依赖版本清单。发布前需核对其余依赖、组合许可边界和源码附件的公开下载地址；变更运行时版本后重新核对并更新附件。
+   当前2.1.9离线运行时的源码材料位于`dist/babeldoc-parser/litmtrans-babeldoc-sources-2.1.9.zip`，包含部分依赖源码及五个平台的Python依赖版本清单。macOS运行时内FFmpeg启用了GPL组件，且实际OpenCV版本与其他平台不同；发布前须补齐对应源码和构建材料，并确认组合许可边界与源码附件的公开下载地址。
 2. 在已生成通用资源ZIP的输出目录调用 `python scripts/build-babeldoc-parser-package.py --offline-base-url <GitCode Release附件下载路径> --runtime windows-x64=<Python目录>`，重复传入`--runtime`覆盖其余平台。脚本生成完整运行时ZIP和`parser-models-offline.json`，清单记录每个ZIP的GitCode下载地址、大小和SHA-256。
 3. 将通用资源ZIP和全部平台运行时ZIP上传至对应GitCode Release，保证清单中的地址与实际附件一致。将生成的清单保存为`docs/parser-models-gitee.json`供Gitee更新工作流使用。
 4. 在未登录状态检查所有附件可下载，并核对大小和SHA-256。验证普通网络下首次安装，以及中断下载后恢复、无海外网络时的解析和PDF输出。
