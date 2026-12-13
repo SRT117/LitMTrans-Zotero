@@ -275,7 +275,16 @@ module.exports = function createSuite(env) {
     const zipBuffer = buildMultiEntryZip(entries);
     const validSha = nodeCrypto.createHash("sha256").update(zipBuffer).digest("hex");
 
+    const runtimeEntries = [
+      ["python/bin/python3.13", "fake-python"],
+      ["python-runtime.json", JSON.stringify({ target: "macos-arm64", version: "0.6.4", python: "python/bin/python3.13" })]
+    ];
+    const runtimeZip = buildMultiEntryZip(runtimeEntries);
+    const runtimeSha = nodeCrypto.createHash("sha256").update(runtimeZip).digest("hex");
+    const requests = [];
     const server = http.createServer((req, res) => {
+      requests.push(req.url);
+      if (req.url === "/runtime.zip") return res.end(runtimeZip);
       if (req.url === "/pkg.zip") {
         res.writeHead(200, { "Content-Type": "application/zip", "Content-Length": zipBuffer.length });
         res.end(zipBuffer);
@@ -288,13 +297,15 @@ module.exports = function createSuite(env) {
     const port = server.address().port;
 
     const oldDirPref = U.getPref("babelDocParserDir", "");
+    const fileContract = "@mozilla.org/file/local;1";
+    context.Cc[fileContract] = { createInstance: () => ({ initWithPath() {} }) };
     try {
       let checkCalls = 0;
       const service = new BabelDocService(storage, {
         os: "Darwin",
         arch: "arm64",
         extractZip: async (_zipPath, destDir) => {
-          for (const [name, data] of entries) {
+          for (const [name, data] of _zipPath.endsWith(runtimeSha + ".zip") ? runtimeEntries : entries) {
             const target = context.PathUtils.join(destDir, name);
             if (name.endsWith(".json")) await storage.writeJSON(target, JSON.parse(data));
             else await storage.writeText(target, data);
@@ -313,13 +324,15 @@ module.exports = function createSuite(env) {
         }
       });
 
-      service.installRuntime = async dir => {
-        const python = "python/bin/python3.13";
-        await storage.writeText(context.PathUtils.join(dir, ...python.split("/")), "fake-python");
-        await storage.writeJSON(context.PathUtils.join(dir, "python-runtime.json"), {
-          target: "macos-arm64", version: "0.6.4", python
-        });
-      };
+      const builtin = storage.getBabelDocConfig();
+      assert.equal(Object.keys(builtin.offline.runtimes).length, 5);
+      const offline = { runtimes: { "macos-arm64": {
+        url: `http://127.0.0.1:${port}/runtime.zip`, sha256: runtimeSha, size: runtimeZip.length
+      } } };
+      storage.getBabelDocConfig = () => ({ ...builtin, offline: null });
+      await assert.rejects(service.installPackage(), /运行时/);
+      assert.deepEqual(requests, []);
+      storage.getBabelDocConfig = () => ({ ...builtin, offline });
       const initialStatus = await service.getStatus();
       assert.equal(initialStatus.ready, false);
 
@@ -331,6 +344,7 @@ module.exports = function createSuite(env) {
         expectedSize: zipBuffer.length
       }, event => events.push(event));
 
+      assert.deepEqual(requests, ["/pkg.zip", "/runtime.zip"]);
       assert.equal(installed.ready, true);
       assert.equal(installed.dir, customDir);
       assert.equal(installed.isCustomDir, true);
@@ -361,7 +375,7 @@ module.exports = function createSuite(env) {
       await storage.writeBytes(zipPath, zipBuffer);
       await assert.rejects(service.installPackage({ targetDir: parent, zipPath }), /SHA-256/);
       assert.equal(checkCalls, 1);
-      storage.getBabelDocConfig = () => ({ sha256: validSha });
+      storage.getBabelDocConfig = () => ({ offline, sha256: validSha });
       const imported = await service.installPackage({ targetDir: parent, zipPath });
       assert.equal(imported.dir, parent + "/babeldoc-parser");
       assert.equal(imported.ready, true);
@@ -381,7 +395,7 @@ module.exports = function createSuite(env) {
       assert.equal(await storage.readText("/other/babeldoc-parser/notes.txt"), "保留");
 
       U.setPref("babelDocParserDir", "");
-      storage.getBabelDocConfig = () => ({ version: "1.0.0", sha256: validSha, size: zipBuffer.length,
+      storage.getBabelDocConfig = () => ({ offline, version: "1.0.0", sha256: validSha, size: zipBuffer.length,
         downloadURLs: [`http://127.0.0.1:${port}/pkg.zip`] });
       const autoInstalled = await service.ensureInstalled();
       assert.equal(autoInstalled.dir, storage.defaultBabelDocParserDir());
@@ -392,6 +406,7 @@ module.exports = function createSuite(env) {
       assert.equal(await storage.exists(oldFile), false);
       assert.equal((await service.getStatus()).ready, true);
     } finally {
+      delete context.Cc[fileContract];
       U.setPref("babelDocParserDir", oldDirPref);
       await new Promise(resolve => server.close(resolve));
     }

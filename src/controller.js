@@ -5806,7 +5806,7 @@
       }
     }
 
-    async isRegisteredComparisonAttachment(itemID) {
+    async generatedPDFReaderKind(itemID) {
       const item = Zotero.Items.get(itemID);
       if (!item || item.deleted || !item.isAttachment?.()
         || String(item.attachmentContentType || "").toLowerCase() !== "application/pdf") return false;
@@ -5822,7 +5822,9 @@
         if (!source || source.deleted || source.id === item.id || !source.isAttachment?.()
           || source.libraryID !== item.libraryID || (source.parentID || false) !== (item.parentID || false)) continue;
         const registry = await this.storage.readJSON(this.storage.path(this.storage.documentID(source), "generated-pdfs.json"), []);
-        if (Array.isArray(registry) && registry.some(entry => entry?.comparisonKey === item.key)) return true;
+        if (!Array.isArray(registry)) continue;
+        if (registry.some(entry => entry?.comparisonKey === item.key)) return "comparison";
+        if (registry.some(entry => entry?.translationKey === item.key)) return "translation";
       }
       return false;
     }
@@ -5844,7 +5846,8 @@
       this.readerComparisonBindings.set(reader, dispose);
       try {
         const itemID = this.readerItemID(reader);
-        if (!await this.isRegisteredComparisonAttachment(itemID)) { dispose(); return; }
+        const kind = await this.generatedPDFReaderKind(itemID);
+        if (!kind) { dispose(); return; }
         await reader._waitForReader?.();
         await reader._initPromise;
         if (disposed || this._cajShuttingDown || this.readerItemID(reader) !== itemID) { dispose(); return; }
@@ -5852,7 +5855,7 @@
         const attached = new WeakSet();
         const attachWindow = win => {
           if (!win || attached.has(win) || !active()) return;
-          const cleanup = this.patchReaderViewerWindow(win, active);
+          const cleanup = this.patchReaderViewerWindow(win, active, kind);
           if (cleanup) { attached.add(win); cleanups.push(cleanup); }
         };
         for (const view of [reader._internalReader?._primaryView, reader._internalReader?._secondaryView]) {
@@ -5875,7 +5878,7 @@
       }
     }
 
-    patchReaderViewerWindow(win, active) {
+    patchReaderViewerWindow(win, active, kind) {
       win = win?.wrappedJSObject || win;
       const app = win?.PDFViewerApplication;
       const bus = app?.eventBus;
@@ -5889,12 +5892,52 @@
       let disposed = false;
       const tasks = new Set();
       const taskCleanups = new Set();
+      const pageHooks = new Map();
+      const canvasCleanups = new Map();
+      const hookPages = () => {
+        for (const page of app.pdfViewer?._pages || []) {
+          const original = page._getRenderingContext;
+          if (typeof original !== "function" || pageHooks.has(page)) continue;
+          const wrapped = Cu.exportFunction(function(...args) {
+            const options = Cu.waiveXrays(original.call(this, ...args));
+            if (!disposed && options.canvas && !options.transform?.[4] && !options.transform?.[5]) {
+              canvasCleanups.get(page)?.();
+              canvasCleanups.delete(page);
+              if (active() && !(kind === "comparison" && options.viewport?.rotation)) {
+                const restore = controller.patchReaderPageContext(win, options.canvas, active, kind);
+                if (restore) canvasCleanups.set(page, restore);
+              }
+            }
+            return options;
+          }, win, { allowCrossOriginArguments: true });
+          page._getRenderingContext = wrapped;
+          pageHooks.set(page, () => {
+            if (page._getRenderingContext === wrapped) page._getRenderingContext = original;
+          });
+        }
+      };
+      const controller = this;
       const onRender = event => {
         event = Cu.waiveXrays(event);
         // 仅接入完整页面的显示任务，不处理打印、缩略图和局部放大画布。
         if (disposed || !active() || event.source?.pageView) return;
         const task = event.source?.renderTask;
-        if (!task?._internalRenderTask || tasks.has(task)) return;
+        if (!task || tasks.has(task)) return;
+        const restore = canvasCleanups.get(event.source);
+        if (restore) {
+          canvasCleanups.delete(event.source);
+          const cleanup = () => {
+            restore();
+            tasks.delete(task);
+            taskCleanups.delete(cleanup);
+          };
+          tasks.add(task);
+          taskCleanups.add(cleanup);
+          const complete = Cu.exportFunction(cleanup, win, { allowCrossOriginArguments: true });
+          void task.promise.then(complete, complete);
+          return;
+        }
+        if (!task._internalRenderTask || (kind === "comparison" && event.source?.viewport?.rotation)) return;
         const original = task.onContinue;
         const blenderCleanups = new Map();
         const controller = this;
@@ -5902,7 +5945,7 @@
           try {
             const blender = task._internalRenderTask?.gfx?.blender;
             if (!disposed && active() && blender && !blenderCleanups.has(blender)) {
-              const cleanup = controller.patchReaderComparisonBlender(win, blender, () => !disposed && active(), task._internalRenderTask.gfx);
+              const cleanup = controller.patchReaderComparisonBlender(win, blender, () => !disposed && active(), task._internalRenderTask.gfx, kind);
               blenderCleanups.set(blender, cleanup);
             }
           } catch (error) { controller.log("对照PDF页面适配已跳过：" + (error?.message || error)); }
@@ -5925,11 +5968,17 @@
         if (disposed) return;
         disposed = true;
         bus._off("pagerender", renderListener);
+        bus._off("pagesinit", initListener);
         win.removeEventListener?.("unload", dispose);
         for (const cleanup of [...taskCleanups]) cleanup();
+        for (const cleanup of canvasCleanups.values()) cleanup();
+        for (const cleanup of pageHooks.values()) cleanup();
       };
       const renderListener = Cu.exportFunction(onRender, win, { allowCrossOriginArguments: true });
+      const initListener = Cu.exportFunction(hookPages, win);
       bus._on("pagerender", renderListener);
+      bus._on("pagesinit", initListener);
+      hookPages();
       win.addEventListener?.("unload", dispose, { once: true });
       for (const page of app.pdfViewer?._pages || []) onRender({ source: page });
       // 已打开的对照附件只重绘一次；普通附件根本不会安装此监听。
@@ -5942,7 +5991,40 @@
       return dispose;
     }
 
-    patchReaderComparisonBlender(win, blender, active, graphics = null) {
+    patchReaderPageContext(win, canvas, active, kind) {
+      const ctx = Cu.waiveXrays(canvas.getContext("2d"));
+      if (!ctx || !win.theme || Object.hasOwn(ctx, "drawImage")) return null;
+      const nativeDraw = ctx.drawImage;
+      const pageWidth = ctx.canvas.width, pageHeight = ctx.canvas.height;
+      const comparison = kind === "comparison";
+      let draw = nativeDraw;
+      // Zotero 9初始化Blender时会为当前画布安装drawImage。保留其原调用链，只接管译文图片。
+      const adapter = Object.assign(Object.create({
+        get forceInversion() { return !!win.theme?.invertImages; },
+        // 在插件端展开参数，避免让阅读器读取跨窗口数组。
+        customDrawImage: args => draw.call(ctx, ...args)
+      }), {
+        ctx, pageWidth, pageHeight,
+        origDrawImage: (...args) => nativeDraw.call(ctx, ...args),
+        deleteCachedImage: () => ctx.fillRect(0, 0, 0, 0)
+      });
+      const translationBox = comparison
+        ? { x: pageWidth / 2, y: 0, w: pageWidth / 2, h: pageHeight } : null;
+      const restore = this.patchReaderComparisonBlender(win, adapter, active, null, kind, translationBox);
+      if (!restore) return null;
+      const wrapped = Cu.exportFunction((...args) => adapter.customDrawImage(args), win, { allowCrossOriginArguments: true });
+      const get = Cu.exportFunction(() => draw === nativeDraw ? nativeDraw : wrapped, win);
+      const set = Cu.exportFunction(value => { draw = value; }, win, { allowCrossOriginArguments: true });
+      Object.defineProperty(ctx, "drawImage", { configurable: true, get, set });
+      return () => {
+        restore();
+        if (Object.getOwnPropertyDescriptor(ctx, "drawImage")?.get !== get) return;
+        delete ctx.drawImage;
+        if (draw !== nativeDraw) ctx.drawImage = draw;
+      };
+    }
+
+    patchReaderComparisonBlender(win, blender, active, graphics = null, kind = "comparison", translationBox = null) {
       const ctx = blender.ctx;
       const formBeginID = win.pdfjsLib?.OPS?.paintFormXObjectBegin;
       const formEndID = win.pdfjsLib?.OPS?.paintFormXObjectEnd;
@@ -5971,7 +6053,9 @@
       };
 
       const themeImage = (img, bgRGB, fgRGB, cacheKey, background) => {
-        if (img._litmtransPaperTheme && img._litmtransPaperThemeKey === cacheKey) return img._litmtransPaperTheme;
+        // PDF.js会用同一张临时画布依次绘制不同图片。
+        const cacheable = typeof img.getContext !== "function";
+        if (cacheable && img._litmtransPaperTheme && img._litmtransPaperThemeKey === cacheKey) return img._litmtransPaperTheme;
         const w = img.naturalWidth || img.width || 0;
         const h = img.naturalHeight || img.height || 0;
         if (!(w > 0 && h > 0)) return img;
@@ -5985,10 +6069,12 @@
         const recolor = win.LitMTransReaderImageTheme?.recolor || global.LitMTransReaderImageTheme.recolor;
         if (!recolor(idata.data, ...bgRGB, ...fgRGB, background)) return img;
         offCtx.putImageData(idata, 0, 0);
-        try {
-          img._litmtransPaperTheme = off;
-          img._litmtransPaperThemeKey = cacheKey;
-        } catch (_) {}
+        if (cacheable) {
+          try {
+            img._litmtransPaperTheme = off;
+            img._litmtransPaperThemeKey = cacheKey;
+          } catch (_) {}
+        }
         return off;
       };
 
@@ -6002,16 +6088,19 @@
         let dx, dy, dw, dh;
         if (args.length === 3) [dx, dy, dw, dh] = [args[1], args[2], args[0].naturalWidth || args[0].width, args[0].naturalHeight || args[0].height];
         else if (args.length === 5) [dx, dy, dw, dh] = args.slice(1);
+        // PDF.js缩小位图时，源矩形可能保留小数，画布尺寸则取整。
         else if (args.length === 9 && args[1] === 0 && args[2] === 0
-          && args[3] === (args[0].naturalWidth || args[0].width)
-          && args[4] === (args[0].naturalHeight || args[0].height)) [dx, dy, dw, dh] = args.slice(5);
+          && Math.abs(args[3] - (args[0].naturalWidth || args[0].width)) < 1
+          && Math.abs(args[4] - (args[0].naturalHeight || args[0].height)) < 1) [dx, dy, dw, dh] = args.slice(5);
         else return null;
         const x = Math.min(tfm.a * dx + tfm.e, tfm.a * (dx + dw) + tfm.e);
         const y = Math.min(tfm.d * dy + tfm.f, tfm.d * (dy + dh) + tfm.f);
         const w = Math.abs(tfm.a * dw), h = Math.abs(tfm.d * dh);
         if (!(w > 0 && h > 0) || ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== "source-over") return null;
-        if (graphics && !backgroundBounds) return null;
-        const background = x >= pageW * .50 && x <= pageW * .60 && y >= 0 && y <= pageH * .08
+        if (kind === "comparison" && graphics && !backgroundBounds) return null;
+        const background = kind === "translation"
+          ? x >= -1 && x <= 1 && y >= -1 && y <= 1 && w >= pageW * .95 && h >= pageH * .95
+          : x >= pageW * .50 && x <= pageW * .60 && y >= 0 && y <= pageH * .08
           && w >= pageW * .30 && w < pageW * .50 && x + w >= pageW * .90 && x + w <= pageW * 1.01
           && h >= pageH * .70 && y + h <= pageH * 1.01;
         const box = backgroundBounds;
@@ -6024,10 +6113,11 @@
         return image !== args[0] ? { image, x, y, w, h, background } : null;
       };
       let enabled = true;
-      let backgroundBounds = null;
+      let backgroundBounds = kind === "translation"
+        ? { x: 0, y: 0, w: blender.pageWidth, h: blender.pageHeight } : translationBox;
       let beginListener = null, endListener = null;
       let pathListener = null;
-      if (graphics) {
+      if (graphics && kind === "comparison") {
         const originalBegin = graphics.paintFormXObjectBegin;
         const originalEnd = graphics.paintFormXObjectEnd;
         beginListener = Cu.exportFunction(function(...args) {
@@ -6055,18 +6145,19 @@
         graphics[formEndID] = endListener;
         const originalPath = graphics[constructPathID];
         if (Number.isInteger(constructPathID) && Number.isInteger(fillID)
-          && typeof originalPath === "function" && originalPath.length === 4
+          && typeof originalPath === "function" && [3, 4].includes(originalPath.length)
           && originalPath === graphics.constructPath && typeof blender.origFillStyle === "function"
           && !Object.prototype.hasOwnProperty.call(graphics, constructPathID)
           && !Object.prototype.hasOwnProperty.call(graphics, "constructPath")) {
           pathListener = Cu.exportFunction(function(...args) {
             let paper = null;
             try {
-              const bounds = Cu.waiveXrays(args[3]);
+              const offset = originalPath.length - 3;
+              const bounds = Cu.waiveXrays(args[offset + 2]);
               const box = backgroundBounds, current = graphics.current;
               const source = parseColorRGB(current?.fillColor), displayed = parseColorRGB(ctx.fillStyle);
               const bg = parseColorRGB(win.theme?.background);
-              if (enabled && active() && box && graphics.ctx === ctx && args[1] === fillID && bounds?.length === 4
+              if (enabled && active() && box && graphics.ctx === ctx && args[offset] === fillID && bounds?.length === 4
                 && !current?.patternFill && current?.fillAlpha === 1 && graphics.pendingClip == null
                 && !blender.forceInversion && ctx.globalAlpha === 1 && ctx.globalCompositeOperation === "source-over"
                 && source?.every(value => value === 255) && displayed?.every(value => value === 255)

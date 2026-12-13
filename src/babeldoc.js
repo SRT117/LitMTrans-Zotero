@@ -320,7 +320,7 @@
     }
 
     platformSupported() {
-      return Boolean(LitMTrans.Agent.AcquisitionRuntimeManifest.BABELDOC_PYTHON_TARGETS[this.runtimePlatform().target]);
+      return Boolean(this.storage.getBabelDocConfig().offline?.runtimes?.[this.runtimePlatform().target]);
     }
 
     async getStatus(customDir = "") {
@@ -560,39 +560,6 @@
       }
     }
 
-    async installRuntime(dir, emit, signal) {
-      const agent = LitMTrans.Agent;
-      const platform = this.runtimePlatform();
-      const config = agent.AcquisitionRuntimeManifest.BABELDOC_PYTHON_TARGETS[platform.target];
-      const adapter = new agent.UvManagedPythonRuntimeAdapter(platform, config);
-      const { downloadAssetFromSources, runProcess, rebaseRuntimePath } = agent.ManagedRuntimeInternals;
-      const runtime = joinPath(dir, "runtime");
-      const pythonHome = joinPath(dir, "python");
-      emit?.({ type: "status", phase: "babeldoc-install", progress: 88, message: "正在安装本地Python运行时..." });
-      const paths = await adapter.installPython({ storage: this.storage, staging: runtime, downloadAssetFromSources,
-        extractZip: (_storage, archive, destination) => this.extractZipSafe(archive, destination),
-        runProcess, readJSON: (storage, path) => storage.readJSON(path, null), signal,
-        installPackages: async (uvExecutable, python) => {
-          // 缩短解释器和原生依赖的路径，避免Windows加载DLL时触及MAX_PATH。
-          await this.moveDirectory(python.pythonHome, pythonHome);
-          const executable = rebaseRuntimePath(python.pythonHome, pythonHome, python.executable);
-          const packages = rebaseRuntimePath(python.pythonHome, pythonHome, python.packageRoot);
-          emit?.({ type: "status", phase: "babeldoc-install", progress: 91, message: "正在安装BabelDoc依赖..." });
-          const result = await this.spawnCommand(uvExecutable, [
-            "--no-config", "--no-cache", "--no-progress", "pip", "install",
-            "--python", executable, "--target", packages, "--only-binary", ":all:",
-            "--index-url", "https://pypi.org/simple", `babeldoc==${RUNTIME_VERSION}`, "bitstring==4.4.0", "pymupdf<2"
-          ], { cwd: dir, signal, environment: { UV_CONCURRENT_DOWNLOADS: "8", UV_HTTP_TIMEOUT: "90" } });
-          if (result.exitCode !== 0) {
-            throw new Error(`BabelDoc依赖安装失败：${String(result.stderr || result.stdout || "").trim()}`);
-          }
-        }
-      });
-      const python = rebaseRuntimePath(paths.pythonHome, pythonHome, paths.executable).slice(dir.length + 1).replace(/\\/g, "/");
-      await this.storage.remove(runtime, true);
-      await this.storage.writeJSON(joinPath(dir, "python-runtime.json"), { target: platform.target, version: RUNTIME_VERSION, python });
-    }
-
     async verifyRuntime({ dir, pythonPath, workerPath, assetsDir }, signal = null) {
       for (const required of [pythonPath, workerPath, joinPath(assetsDir, "models", "doclayout_yolo_docstructbench_imgsz1024.onnx")]) {
         if (!await this.storage.exists(required)) {
@@ -806,7 +773,6 @@
             try {
               const output = createNSFile(outPath);
               reader.extract(entryName, output);
-              // uv 的 Windows ZIP 带只读属性，解包后需要能清理安装器。
               if (global.Services?.appinfo?.OS === "WINNT") output.permissions = 0o644;
             } catch (error) {
               throw new Error(`无法解压解析包文件 ${entryName}: ${error?.message || error}`);
@@ -866,12 +832,16 @@
     }
 
     async installPackageFiles(options, emit, signal) {
-      if (!this.platformSupported()) {
-        throw new Error("当前系统没有可用的BabelDoc本地运行时");
-      }
       U.throwIfAborted(signal);
-
       const config = this.storage.getBabelDocConfig();
+      const runtimePackage = config.offline?.runtimes?.[this.runtimePlatform().target];
+      if (!runtimePackage) throw new Error("下载通道尚未提供当前平台的BabelDoc运行时");
+      const report = (label, start, end) => event => emit?.({
+        ...event, progress: start + Math.round(event.progress * (end - start) / 100),
+        message: `${label}：${event.message}`
+      });
+      const assetsProgress = report("资源包（1/2）", 0, 50);
+      const runtimeProgress = report("运行包（2/2）", 50, 100);
       const targetDir = await this.resolveInstallDir(options.targetDir || this.storage.babelDocParserDir());
 
       const parentDir = parentDirOf(targetDir);
@@ -883,24 +853,21 @@
       let archivePath = options.zipPath ? String(options.zipPath).trim() : tempZipPath;
       const stagingDir = joinPath(parentDir, `.bd-${suffix}`);
       const backupDir = joinPath(parentDir, `.babeldoc-backup-${suffix}`);
-      const offline = config.offline;
-      const runtimePackage = offline?.runtimes?.[this.runtimePlatform().target];
-      if (offline && !runtimePackage) throw new Error("下载通道尚未提供当前平台的BabelDoc运行时");
       const cache = joinPath(parentDir, ".babeldoc-downloads", config.sha256);
       const expectedSha = String(options.expectedSha256 || config.sha256).trim().toLowerCase();
-      const resumeAssets = !options.zipPath && offline && !options.url && !options.urls && expectedSha === config.sha256;
+      const resumeAssets = !options.zipPath && !options.url && !options.urls && expectedSha === config.sha256;
       let movedBackup = false;
 
       try {
         if (resumeAssets) {
           archivePath = await this.downloadOfflineArchive({
             url: config.downloadURLs?.[0] || config.urls[0], size: config.size, sha256: config.sha256
-          }, cache, emit, signal);
+          }, cache, assetsProgress, signal);
         } else if (!options.zipPath) {
           const urls = options.urls || (options.url ? [options.url] : config.downloadURLs);
           await this.downloadToFile(urls, archivePath, {
             expectedSize: options.expectedSize ?? config.size,
-            emit,
+            emit: assetsProgress,
             signal
           });
         } else if (!await this.storage.exists(archivePath)) {
@@ -908,29 +875,27 @@
         }
 
         if (!resumeAssets) {
-          emit?.({ type: "status", phase: "babeldoc-install", progress: 82, message: "正在校验解析包完整性 (SHA-256)..." });
+          emit?.({ type: "status", phase: "babeldoc-install", progress: 41, message: "正在校验解析包完整性 (SHA-256)..." });
           if (await this.sha256File(archivePath) !== expectedSha) {
             throw new Error("解析包 SHA-256 校验失败，文件可能已损坏或版本不匹配");
           }
         }
 
         U.throwIfAborted(signal);
-        emit?.({ type: "status", phase: "babeldoc-install", progress: 86, message: "正在解压解析包到目标目录..." });
+        emit?.({ type: "status", phase: "babeldoc-install", progress: 43, message: "正在解压解析包到目标目录..." });
         await this.extractZipSafe(archivePath, stagingDir);
 
         const pkgManifest = await this.storage.readJSON(joinPath(stagingDir, "package-manifest.json"), null);
         if (!LitMTrans.Storage.isBabelDocPackageManifest(pkgManifest) || pkgManifest.arch !== "any") {
           throw new Error("压缩包不是有效的 LitMTrans BabelDoc 本地解析包");
         }
-        if (runtimePackage) {
-          const downloadedRuntime = await this.downloadOfflineArchive(runtimePackage, cache, emit, signal);
-          await this.extractZipSafe(downloadedRuntime, stagingDir);
-        } else {
-          await this.installRuntime(stagingDir, emit, signal);
-        }
+        const downloadedRuntime = await this.downloadOfflineArchive(runtimePackage, cache, runtimeProgress, signal);
+        U.throwIfAborted(signal);
+        emit?.({ type: "status", phase: "babeldoc-install", progress: 90, message: "正在解压BabelDoc运行包..." });
+        await this.extractZipSafe(downloadedRuntime, stagingDir);
         const staged = await this.getStatus(stagingDir);
         if (!staged.ready) throw new Error(`解析包文件不完整，缺少${staged.missingFiles.join("、")}`);
-        if (runtimePackage && this.runtimePlatform().os !== "windows" && typeof Cc !== "undefined") {
+        if (this.runtimePlatform().os !== "windows" && typeof Cc !== "undefined") {
           createNSFile(staged.pythonPath).permissions = 0o755;
         }
 
@@ -966,7 +931,7 @@
         }
 
         const status = await this.getStatus(targetDir);
-        if (runtimePackage) await this.storage.remove(cache, true).catch(() => {});
+        await this.storage.remove(cache, true).catch(() => {});
         emit?.({ type: "status", phase: "babeldoc-install", progress: 100, message: "BabelDoc 本地解析包安装完成" });
         return status;
       } finally {

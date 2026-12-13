@@ -39,7 +39,36 @@
       "sha256": "040759226e1f519e3c9f829288b927c13b1d1542abd6e092eef8eab06ee3ce0c",
       "urls": [
         "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-parser-assets-v1.zip"
-      ]
+      ],
+      "offline": {
+        "runtimes": {
+          "windows-x64": {
+            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-windows-x64.zip",
+            "size": 243248546,
+            "sha256": "205b65a745c7270c851d43c56597e9ee48e4beace0ed9ab8cec498b6d8b2ca8f"
+          },
+          "macos-x64": {
+            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-x64.zip",
+            "size": 294603932,
+            "sha256": "3578ecc5139d95c92deccebcd5ba888ffb2aaf0e09403ad118d1dd7edafa1c14"
+          },
+          "macos-arm64": {
+            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-arm64.zip",
+            "size": 273988991,
+            "sha256": "860a437382687479321cae2f3117a99699989022ceb01c19c6ae00dac372b3f9"
+          },
+          "linux-x64-gnu": {
+            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-x64-gnu.zip",
+            "size": 342424863,
+            "sha256": "e08db28c3139b16ac69b62bb16919572b23a74edd6c35164a60f31eb68e56fed"
+          },
+          "linux-arm64-gnu": {
+            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-arm64-gnu.zip",
+            "size": 292200893,
+            "sha256": "a52f4031709f35e05d25c4ca115c05ad682f45b8372a5c85b5c42117469a4804"
+          }
+        }
+      }
     },
     "localOCR": {
       "version": "v1",

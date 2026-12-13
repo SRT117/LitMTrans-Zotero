@@ -195,14 +195,14 @@ if (babelDocParser && (
 )) {
   throw new Error("BabelDoc解析包目录无效，已阻断发布");
 }
-if (process.argv.includes("--require-offline-babeldoc")) {
+{
   const offline = babelDocParser?.offline;
   const targets = ["windows-x64", "macos-x64", "macos-arm64", "linux-x64-gnu", "linux-arm64-gnu"];
   if (targets.some(target => {
     const runtime = offline?.runtimes?.[target];
     return !Number.isSafeInteger(runtime?.size) || runtime.size < 1
       || !/^[a-f0-9]{64}$/.test(runtime.sha256 || "") || !/^https:\/\/[^\s]+$/i.test(runtime.url || "");
-  })) throw new Error("Gitee发布缺少有效的BabelDoc通用资源包或平台运行时，已阻断发布");
+  })) throw new Error("发布缺少有效的BabelDoc通用资源包或平台运行时，已阻断发布");
 }
 const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8"));
 const zotero = manifest.applications?.zotero;

@@ -5,7 +5,7 @@ module.exports = function(env) {
   const ts = require("typescript");
   const source = ts.createSourceFile("controller.js", fs.readFileSync(path.join(root, "src/controller.js"), "utf8"), ts.ScriptTarget.Latest, true);
   const methods = [];
-  const names = new Set(["isRegisteredComparisonAttachment", "ensureReaderComparisonDarkSupport", "patchReaderViewerWindow", "patchReaderComparisonBlender", "readerItemID"]);
+  const names = new Set(["generatedPDFReaderKind", "ensureReaderComparisonDarkSupport", "patchReaderViewerWindow", "patchReaderPageContext", "patchReaderComparisonBlender", "readerItemID"]);
   function visit(node) {
     if (ts.isMethodDeclaration(node) && names.has(node.name.getText(source))) methods.push(node.getText(source));
     ts.forEachChild(node, visit);
@@ -81,8 +81,9 @@ module.exports = function(env) {
     const items = new Map([[1, attachment(1, "SOURCE")], [2, attachment(2, "COMPARE")], [3, attachment(3, "TRANSLATE")], [4, attachment(4, "ORDINARY")], [10, { getAttachments: () => [1, 2, 3, 4] }]]);
     const c = controller({ Zotero: { Items: { get: id => items.get(id) } } });
     c.storage = { documentID: item => item.key, path: (...args) => args.join("/"), readJSON: async p => p.startsWith("SOURCE/") ? [{ comparisonKey: "COMPARE", translationKey: "TRANSLATE" }] : [] };
-    assert.equal(await c.isRegisteredComparisonAttachment(2), true);
-    for (const id of [1, 3, 4]) {
+    assert.equal(await c.generatedPDFReaderKind(2), "comparison");
+    assert.equal(await c.generatedPDFReaderKind(3), "translation");
+    for (const id of [1, 4]) {
       const reader = { itemID: id, _internalReader: { _primaryView: { _iframeWindow: {} } } };
       c.patchReaderViewerWindow = () => { throw new Error("must not patch other readers"); };
       await c.ensureReaderComparisonDarkSupport(reader);
@@ -97,7 +98,7 @@ module.exports = function(env) {
     assert.deepEqual(calls, ["attach", "detach"]);
     assert.equal(c.readerComparisonBindings.size, 0);
     items.get(1).libraryID = 2;
-    assert.equal(await c.isRegisteredComparisonAttachment(2), false);
+    assert.equal(await c.generatedPDFReaderKind(2), false);
   }
 
   function backgroundDrawPreservesBookkeepingAndDrawingChain() {
@@ -120,6 +121,64 @@ module.exports = function(env) {
     assert.deepEqual(Object.getOwnPropertyDescriptors(f.win.CanvasRenderingContext2D.prototype), prototype);
     restore();
     assert.equal(blender.customDrawImage(f.args), "original");
+  }
+
+  function privateRenderTaskRecolorsRescaledTranslationImages() {
+    const f = fixture(), c = controller(), b = new f.Blender();
+    const nativeImages = [], hostImages = [];
+    const nativeDraw = image => nativeImages.push(image);
+    const hostDraw = new Proxy(image => hostImages.push(image), {
+      get(target, property, receiver) {
+        if (property === "apply") throw new Error("阅读器无法读取插件窗口的参数数组");
+        return Reflect.get(target, property, receiver);
+      }
+    });
+    const canvas = { width: 1000, height: 1000, getContext: () => b.ctx };
+    Object.setPrototypeOf(b.ctx, { drawImage: nativeDraw });
+    b.ctx.canvas = canvas;
+    b.ctx.fillRect = () => {};
+    const restore = c.patchReaderPageContext(f.win, canvas, () => true, "comparison");
+    b.ctx.drawImage = hostDraw;
+    f.image.getContext = () => {};
+    b.ctx.drawImage(f.image, 0, 0, 2, 2.5, 100, 100, 200, 200);
+    b.ctx.drawImage(f.image, 0, 0, 2, 2.5, 600, 100, 200, 200);
+    assert.deepEqual(hostImages, [f.image]);
+    assert.deepEqual(Array.from(nativeImages[0].pixels.slice(0, 3)), [46, 52, 64]);
+    f.image.pixels.set([255, 0, 0, 255]);
+    b.ctx.drawImage(f.image, 0, 0, 2, 2.5, 600, 100, 200, 200);
+    assert.deepEqual(Array.from(nativeImages[1].pixels.slice(0, 3)), [255, 0, 0]);
+    f.win.theme.invertImages = true;
+    b.ctx.drawImage(f.image, 0, 0, 2, 2.5, 600, 100, 200, 200);
+    assert.deepEqual(hostImages, [f.image, f.image]);
+    assert.equal(nativeImages.length, 2);
+    b.ctx.drawImage = nativeDraw;
+    restore();
+    assert.equal(Object.hasOwn(b.ctx, "drawImage"), false);
+  }
+
+  function rotatedComparisonPagesKeepHostRendering() {
+    for (const [kind, rotation, shouldAdapt] of [
+      ["comparison", 0, true], ["comparison", 180, false], ["translation", 180, true]
+    ]) {
+      const f = fixture(), c = controller(), b = new f.Blender();
+      const canvas = { width: 1000, height: 1000, getContext: () => b.ctx };
+      Object.setPrototypeOf(b.ctx, { drawImage() {} });
+      b.ctx.canvas = canvas;
+      const viewport = { rotation };
+      const page = { viewport, _getRenderingContext: () => ({ canvas, viewport }) };
+      f.win.PDFViewerApplication.pdfViewer._pages = [page];
+      const dispose = c.patchReaderViewerWindow(f.win, () => true, kind);
+      assert.equal(page._getRenderingContext().canvas, canvas);
+      assert.equal(Object.hasOwn(b.ctx, "drawImage"), shouldAdapt);
+      if (!shouldAdapt) {
+        const onContinue = () => {};
+        page.renderTask = { onContinue, _internalRenderTask: {}, promise: Promise.resolve() };
+        f.handlers.get("pagerender")({ source: page });
+        assert.strictEqual(page.renderTask.onContinue, onContinue);
+      }
+      dispose();
+      assert.equal(Object.hasOwn(b.ctx, "drawImage"), false);
+    }
   }
 
   function uncertainImagesAndHostModesKeepOriginalBehavior() {
@@ -412,7 +471,7 @@ module.exports = function(env) {
   async function pendingReaderCannotAttachAfterDisposal() {
     const c = controller();
     let resolve;
-    c.isRegisteredComparisonAttachment = () => new Promise(done => { resolve = done; });
+    c.generatedPDFReaderKind = () => new Promise(done => { resolve = done; });
     c.patchReaderViewerWindow = () => { throw new Error("disposed reader attached"); };
     const reader = { itemID: 2, _internalReader: { _primaryView: { _iframeWindow: {} } } };
     const pending = c.ensureReaderComparisonDarkSupport(reader);
@@ -739,6 +798,8 @@ module.exports = function(env) {
   }
 
   return { onlyRegisteredComparisonReadersAreAttached, backgroundDrawPreservesBookkeepingAndDrawingChain,
+    privateRenderTaskRecolorsRescaledTranslationImages,
+    rotatedComparisonPagesKeepHostRendering,
     uncertainImagesAndHostModesKeepOriginalBehavior, grayscaleFastPathPreservesEveryShadeAndAlpha,
     protectedPixelBufferDoesNotDisableThemeConversion, pixelLoopUsesTheReaderWindowTransformer,
     otherPluginHooksSurviveCleanupAndErrors,
