@@ -142,6 +142,7 @@
         title: context.title,
         sourceFingerprint,
         parsed: Boolean(snapshot.parsed?.markdown),
+        parseProvider: snapshot.parsed?.meta?.parseProvider || "",
         parsedAt: String(snapshot.parsed?.meta?.parsedAt || snapshot.parsed?.meta?.createdAt || ""),
         parseStale: false,
         streamTranslation: Boolean(translation.markdown),

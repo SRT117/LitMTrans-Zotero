@@ -305,6 +305,7 @@
   }
 
   class BabelDocService {
+    static defaultModel = DEFAULT_MODEL;
     static nativeRenderVersion = 7;
     constructor(storage, deps = {}) {
       this.storage = storage;
@@ -395,6 +396,7 @@
         try { proc.kill(); } catch (_) {}
       };
       signal?.addEventListener?.("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
 
       const readAll = async pipe => {
         if (!pipe) return "";

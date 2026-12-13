@@ -416,6 +416,13 @@ module.exports = function (env) {
         page: saved.getPage(1).ref.toString()
       };
     })()`, sandbox);
+    const links = sandbox.LitMTrans.PDFLinks;
+    const { destinations } = links.comparisonNavigation([{ width: 100, height: 100, blocks: [
+      { id: "sec", type: "title", text: "Results", bbox: [10, 20, 70, 25] }
+    ] }], [{ id: "sec", point: [.1, .32] }]);
+    const link = { label: "2", target: { page: 0, point: [.1, .2] } };
+    assert.deepEqual(links.focusOriginalMedia([link], [], true, destinations)[0].target.point, [.1, .32]);
+    assert.equal(links.focusOriginalMedia([link], [], false, destinations)[0], link);
     assert.deepEqual(Array.from(result.old), ["Original bookmark", "Original child", "Original bookmark"]);
     assert.deepEqual(Array.from(result.oldDest), [result.page, "/XYZ", "0", "500", "null"]);
     assert.equal(result.visibleCount, 3);

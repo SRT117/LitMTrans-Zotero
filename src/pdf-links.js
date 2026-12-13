@@ -54,11 +54,15 @@
 
   function comparisonNavigation(pages, fitted = [], sheets = []) {
     const positions = new Map(fitted.map(item => [item.id, item]));
-    const sections = [], media = [], path = [];
+    const sections = [], media = [], path = [], destinations = new Map();
     for (const [page, entry] of pages.entries()) {
       const normalize = (box, size = entry) => box.map((value, i) => value / (i % 2 ? size.height : size.width));
       for (const block of entry.blocks) {
         const actual = positions.get(block.id);
+        if (actual?.point && block.bbox && ["title", "page_footnote", "footnote"].includes(block.type)) {
+          if (!destinations.has(page)) destinations.set(page, []);
+          destinations.get(page).push({ box: normalize(block.bbox), point: actual.point });
+        }
         const kind = captionKind(block.type) || actual?.kind;
         if (!block.bbox || (block.type !== "title" && !kind)) continue;
         const source = outlineText(block.text);
@@ -91,12 +95,18 @@
       return children.length ? [{ title, target: children[0].target, children }] : [];
     });
     if (groups.length) sections.push({ title: "图表索引 · Figures and Tables", target: groups[0].target, children: groups });
-    return { sections, media };
+    return { sections, media, destinations };
   }
 
-  function focusOriginalMedia(links, media, translated = false) {
+  function focusOriginalMedia(links, media, translated = false, destinations = null) {
     return links.map(link => {
       if (!link.target || !link.label || (!translated && link.target.region)) return link;
+      const candidates = destinations?.get(link.target.page);
+      if (translated && candidates && !link.target.region && link.target.point) {
+        const [x, y] = link.target.point;
+        const hits = candidates.filter(item => SH.contains(item.box, { x, y }, .002));
+        if (hits.length === 1) return { ...link, target: { ...link.target, point: hits[0].point } };
+      }
       const ref = SH.pdfReferences(link.label)[0];
       if (!ref) return link;
       const { page } = link.target;

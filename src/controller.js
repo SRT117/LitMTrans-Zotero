@@ -5192,7 +5192,7 @@
       } catch (error) {
         this.log("PDF书签识别已跳过：" + (error?.message || error));
       }
-      const { sections, media } = PDFLinks.comparisonNavigation(pages, pdfPositions,
+      const { sections, media, destinations } = PDFLinks.comparisonNavigation(pages, pdfPositions,
         native ? [] : translatedPages.map(page => page.getSize()));
       const mediaByID = new Map(media.filter(item => item.block.id).map(item => [item.block.id, item.target]));
       let original;
@@ -5203,7 +5203,7 @@
         if (!lib) throw new Error("无法加载 PDF.js");
         original = await PDFLinks.withDocument(lib, sourceBytes, PDFLinks.readOriginal);
         matchedLinks = await PDFLinks.withDocument(lib, translationBytes,
-          doc => PDFLinks.readTranslation(doc, PDFLinks.focusOriginalMedia(original.links, media, true),
+          doc => PDFLinks.readTranslation(doc, PDFLinks.focusOriginalMedia(original.links, media, true, destinations),
             native ? pages : [], media));
       } catch (error) {
         this.log("PDF链接识别已部分跳过：" + (error?.message || error));

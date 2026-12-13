@@ -865,6 +865,9 @@
               } else if (name === "caj-source") {
                 categories.cajSource.bytes += subStats.bytes;
                 categories.cajSource.files += subStats.files;
+              } else if (name === "parser-source" && meta?.parseProvider === "babeldoc") {
+                categories.model.bytes += subStats.bytes;
+                categories.model.files += subStats.files;
               } else if (name === "mineru-result" || name === "parser-source") {
                 categories.mineruResult.bytes += subStats.bytes;
                 categories.mineruResult.files += subStats.files;
@@ -1528,7 +1531,10 @@
       } else if (subcategory === "cajSource") {
         targets = [PathUtils.join(docDir, "caj-source")];
       } else if (subcategory === "mineruResult") {
-        targets = [PathUtils.join(docDir, "mineru-result"), PathUtils.join(docDir, "mineru-task.json"), PathUtils.join(docDir, "parser-source"), PathUtils.join(docDir, "paddle-task.json"), PathUtils.join(docDir, "paddle-line-task.json"), PathUtils.join(docDir, "babeldoc-task.json"), PathUtils.join(docDir, "babeldoc-result.json")];
+        targets = [PathUtils.join(docDir, "mineru-result"), PathUtils.join(docDir, "mineru-task.json"), PathUtils.join(docDir, "paddle-task.json"), PathUtils.join(docDir, "paddle-line-task.json"), PathUtils.join(docDir, "babeldoc-task.json"), PathUtils.join(docDir, "babeldoc-result.json")];
+        // BabelDoc回填译文仍需原始版面，包括旧版pdf2zh目录。
+        const meta = await this.readJSON(PathUtils.join(docDir, "document.json"), null);
+        if (meta?.parseProvider !== "babeldoc") targets.push(PathUtils.join(docDir, "parser-source"));
       } else if (subcategory === "parserHistory") {
         if (await this.exists(PathUtils.join(docDir, "parser-publication.json"))) throw new Error("文献正在解析或恢复，请完成后再清理历史");
         targets = [PathUtils.join(docDir, "parser-history")];
@@ -1585,13 +1591,7 @@
       } else if (subcategory === "cajSource") {
         await this.remove(PathUtils.join(docDir, "caj-source"), true);
       } else if (subcategory === "mineruResult") {
-        await this.remove(PathUtils.join(docDir, "mineru-result"), true);
-        await this.remove(PathUtils.join(docDir, "mineru-task.json"), false);
-        await this.remove(PathUtils.join(docDir, "parser-source"), true);
-        await this.remove(PathUtils.join(docDir, "paddle-task.json"), false);
-        await this.remove(PathUtils.join(docDir, "paddle-line-task.json"), false);
-        await this.remove(PathUtils.join(docDir, "babeldoc-task.json"), false);
-        await this.remove(PathUtils.join(docDir, "babeldoc-result.json"), false);
+        for (const target of targets) await this.remove(target, true);
       } else if (subcategory === "parserHistory") {
         await this.remove(PathUtils.join(docDir, "parser-history"), true);
       } else if (subcategory === "chat") {

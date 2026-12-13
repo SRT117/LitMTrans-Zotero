@@ -504,8 +504,21 @@ module.exports = function createSuite(env) {
     });
     assert.deepEqual(facade.parserProfile({}), {
       provider: "babeldoc",
-      model: "babeldoc-0.6.2-doclayout-yolo"
+      model: "babeldoc-0.6.4-doclayout-yolo"
     });
+    assert.equal(normalizedReady.parseModel, facade.parserProfile({}).model);
+    facade.collectBatchItems = async () => [
+      { key: "A", litmtrans: { parsed: false } },
+      { key: "B", litmtrans: { parsed: true, parseProvider: "mineru" } },
+      { key: "C", litmtrans: { parsed: true, parseProvider: "babeldoc", layoutTranslation: true } }
+    ];
+    const resolve = Agent.resolveBackgroundAIProfile;
+    try {
+      Agent.resolveBackgroundAIProfile = () => ({ available: true, provider: "test", model: "test" });
+      const batch = await facade.planBatchExternal({ translateMissing: true });
+      assert.deepEqual([...batch.translateKinds.values()], ["layout_translation", "stream_translation"]);
+      await assert.rejects(facade.planBatchExternal({ translateMissing: true, translationKind: "stream" }), /BabelDoc/);
+    } finally { Agent.resolveBackgroundAIProfile = resolve; }
 
     const parserOpts = new DocumentParserService(new BabelDocTestStorage(), {}, {}, {}).options({ parseProvider: "babeldoc" });
     assert.equal(parserOpts.parseProvider, "babeldoc");

@@ -4,6 +4,14 @@
 
 Zotero 插件以 XPI 分发，不需要购买代码签名证书。项目使用 MIT License，随包第三方组件和字体的许可证已经收录在 `THIRD_PARTY_NOTICES.md` 及对应资源目录中。
 
+## 2.1.9发布前提醒
+
+准备打Tag、发布Release或更新国内渠道前，先向用户说明以下三项的核验结果和未完成项。不要将本地快照或清单格式检查当作线上核验。后续版本继续检查未完成项。
+
+- [ ] **Gitee合并与更新入口**：读取最新Gitee `main`，用待发布提交预演合并。本地旧快照`8f9ec32`曾在`update.json`发生冲突。同步源码时保留国内现有更新清单，等新版XPI上传并核对下载地址和SHA-256后再切换。
+- [ ] **国内BabelDoc附件**：确认工作流使用`docs/parser-models-gitee.json`，未回退到GitHub清单。逐一核对GitCode通用资源ZIP及五个平台运行时ZIP能否公开下载，实际大小和SHA-256是否与清单一致。
+- [ ] **macOS运行时源码材料**：对照实际分发的两个macOS运行时，补齐含GPL组件的FFmpeg和对应版本OpenCV的源码、构建材料和许可说明，确认组合许可边界及源码附件公开下载地址。同步修正`docs/licensing/babeldoc-parser.md`中的旧版在线依赖安装描述。
+
 ## 1. 可选：补 README 截图
 
 README 已预留三个隐藏的截图位置。没有截图也不会在 GitHub 页面显示占位提示。准备好图片后保存为：

@@ -111,7 +111,7 @@
       settings.parseModel = settings.parseProvider === "paddle"
         ? String(raw.paddleModel || "PaddleOCR-VL-1.8")
         : (settings.parseProvider === "babeldoc"
-          ? String(raw.babelDocModel || "babeldoc-0.6.2-doclayout-yolo")
+          ? String(raw.babelDocModel || LitMTrans.BabelDocService.defaultModel)
           : String(raw.mineruModel || "vlm"));
       settings.paddleConfigured = Boolean(raw.paddleToken || raw.hasPaddleToken || controller?.secrets?.getPaddleToken?.());
       settings.babelDocConfigured = Boolean(raw.babelDocStatus?.platformSupported ?? raw.babelDocReady);

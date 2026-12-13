@@ -30,7 +30,7 @@
         parseModel: provider === "paddle"
           ? String(values.parseModel || U.getPref("paddleModel", "PaddleOCR-VL-1.8"))
           : (provider === "babeldoc"
-            ? String(values.parseModel || "babeldoc-0.6.4-doclayout-yolo")
+            ? String(values.parseModel || L.BabelDocService.defaultModel)
             : ""),
         modelVersion: values.modelVersion || "vlm" };
     }

@@ -7957,7 +7957,7 @@
       const point = (x, y) => [(x - bounds.left) / paper.width, (y - bounds.top) / paper.height];
       const visible = element => !element.closest("[hidden], .layout-awaiting-overlay, .has-pdf-bg [data-bg-redundant='1']")
         && element.getClientRects().length;
-      for (const element of node.querySelectorAll("[id], .type-title, .type-image_caption, .type-chart_caption, .type-table_caption")) {
+      for (const element of node.querySelectorAll("[id], .type-title, .type-page_footnote, .type-footnote, .type-image_caption, .type-chart_caption, .type-table_caption")) {
         if (!visible(element)) continue;
         const { left, top, right, bottom } = element.getBoundingClientRect();
         const target = { page, point: point(left, top) };
@@ -7971,7 +7971,7 @@
             ...point(Math.max(right, box.right), Math.max(bottom, box.bottom))];
         }
         if (element.id) targets.set(element.id, target);
-        if ((kind || element.matches(".type-title")) && element.dataset.blockID) {
+        if ((kind || element.matches(".type-title, .type-page_footnote, .type-footnote")) && element.dataset.blockID) {
           positions.push({ id: element.dataset.blockID, kind, ...target });
         }
       }

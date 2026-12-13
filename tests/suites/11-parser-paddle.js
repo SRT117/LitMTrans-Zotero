@@ -578,6 +578,13 @@ module.exports = function createSuite(env) {
     for (const file of targets) await storage.writeText(storage.path("1-TEST", file), "raw");
     const result = await env.Storage.prototype.clearDocumentSubcategory.call(storage, "1-TEST", "mineruResult");
     assert.equal(result.clearedFiles, 4);
+    await storage.setDocumentMeta("1-TEST", { parseProvider: "babeldoc" });
+    const raw = storage.path("1-TEST", "parser-source", "babeldoc", "babeldoc-result.json");
+    await storage.writeText(raw, "layout");
+    await storage.writeText(storage.path("1-TEST", "babeldoc-task.json"), "done");
+    const cleanup = await env.Storage.prototype.clearDocumentSubcategory.call(storage, "1-TEST", "mineruResult");
+    assert.equal(cleanup.clearedBytes, 4);
+    assert.equal(await storage.readText(raw), "layout");
     assert.equal(result.clearedBytes, 12);
     for (const file of targets) assert(!await storage.exists(storage.path("1-TEST", file)));
     assert.equal((await new DocumentParserService(storage, {}, {}, {}).loadParsed("1-TEST")).markdown, "Old readable document");

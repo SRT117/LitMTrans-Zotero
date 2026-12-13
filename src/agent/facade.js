@@ -268,7 +268,7 @@
       if (provider === "babeldoc") {
         return {
           provider: "babeldoc",
-          model: String(options.options?.parseModel || options.parseModel || "babeldoc-0.6.2-doclayout-yolo")
+          model: String(options.options?.parseModel || options.parseModel || LitMTrans.BabelDocService.defaultModel)
         };
       }
       return { provider: provider === "paddle" ? "PaddleOCR" : "MinerU",
@@ -495,16 +495,27 @@
 
     async planBatchExternal(options = {}) {
       const items = await this.collectBatchItems(options);
-      const translateKind = String(options.translationKind || "stream") === "layout" ? "layout_translation" : "stream_translation";
+      const parseProfile = this.parserProfile(options);
       const parseItems = items.filter(item => Boolean(options.force) || (options.parseMissing !== false && !item.litmtrans?.parsed));
-      const translateItems = items.filter(item => Boolean(options.force) || (options.translateMissing === true && (translateKind === "layout_translation" ? !item.litmtrans?.layoutTranslation : !item.litmtrans?.streamTranslation)));
+      const translateKinds = new Map();
+      if (options.force || options.translateMissing === true) {
+        for (const item of items) {
+          const status = item.litmtrans;
+          const provider = options.force || !status?.parsed ? parseProfile.provider : status.parseProvider;
+          const local = provider === "babeldoc";
+          const layout = options.translationKind ? options.translationKind === "layout" : local;
+          if (!options.force && (layout ? status?.layoutTranslation : status?.streamTranslation)) continue;
+          if (local && !layout) throw new C.AgentError("INVALID_TRANSLATION_KIND", "BabelDoc文献不支持流式翻译，请选择排版翻译或省略translationKind");
+          translateKinds.set(item, layout ? "layout_translation" : "stream_translation");
+        }
+      }
+      const translateItems = [...translateKinds.keys()];
       const services = [];
       let provider = "";
       let model = "";
       const providers = [];
       const models = [];
       const serviceCounts = {};
-      const parseProfile = this.parserProfile(options);
       if (parseItems.length) services.push(parseProfile.provider);
       if (translateItems.length) {
         const profile = Agent.resolveBackgroundAIProfile(this.controller, "translation");
@@ -531,7 +542,7 @@
         items,
         parseItems,
         translateItems,
-        translateKind,
+        translateKinds,
         plan: {
           services,
           provider,
@@ -543,7 +554,7 @@
           translateCount: translateItems.length,
           documentCount: affectedIDs.length,
           operation: "batch",
-          allowedOperations: ["batch", "parse", translateKind],
+          allowedOperations: ["batch", "parse", ...new Set(translateKinds.values())],
           estimatedScope: options.collection || options.collectionID || options.collectionKey ? `Collection ${options.collection || options.collectionID || options.collectionKey}` : `${items.length} 篇指定文献`,
           documentIDs: affectedIDs
         }
@@ -570,7 +581,6 @@
       return async ({ signal, emit }) => {
         const planned = await this.planBatchExternal(options);
         const items = planned.items;
-        const translateKind = planned.translateKind;
         const results = [];
         const childOptions = { ...options, approvalID: options.approvalID || "", approved: true };
         const totalWork = planned.parseItems.length + planned.translateItems.length;
@@ -598,6 +608,7 @@
         await this.runPool(translateRows, options.translationConcurrency || 2, async item => {
           const ref = item.attachmentKey || item.key;
           const childInput = { ref, options: childOptions };
+          const translateKind = planned.translateKinds.get(item);
           const child = this.tasks.start(translateKind, childInput, this.processingRunner(translateKind, childInput), { parentJobID: parentID(), resolver: oldInput => this.processingRunner(translateKind, oldInput) });
           const result = await this.waitForJob(child.id, signal);
           results.push(result);
