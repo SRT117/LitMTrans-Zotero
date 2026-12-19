@@ -355,12 +355,14 @@
       await this.ensureInstalled(emit, signal);
       if (this.installation) await this.ensureInstalled(emit, signal);
       U.throwIfAborted(signal);
+      const release = this.storage.beginActivity?.();
       const job = this.getStatus().then(task);
       (this.runtimeJobs ||= new Set()).add(job);
       try {
         return await job;
       } finally {
         this.runtimeJobs.delete(job);
+        release?.();
       }
     }
 
@@ -825,11 +827,13 @@
 
     async installPackage(options = {}, emit = null, signal = null) {
       if (this.installation) return this.installation;
+      const release = this.storage.beginActivity?.();
       this.installation = this.installPackageFiles(options, emit, signal);
       try {
         return await this.installation;
       } finally {
         this.installation = null;
+        release?.();
       }
     }
 
@@ -933,7 +937,7 @@
         }
 
         const status = await this.getStatus(targetDir);
-        await this.storage.remove(cache, true).catch(() => {});
+        await LitMTrans.Storage.babelDocDownloads(this.storage, Infinity, options.zipPath, parentDir).catch(() => {});
         emit?.({ type: "status", phase: "babeldoc-install", progress: 100, message: "BabelDoc 本地解析包安装完成" });
         return status;
       } finally {

@@ -120,6 +120,7 @@
   let sourcePDFFailedAttachmentID = null;
   let sourcePDFRetryBlocked = false;
   let sourcePDFFittedAttachmentID = null;
+  let sourcePDFFirstPageWidth = 0;
   let sourcePDFFitFrame = 0;
   let sourcePDFFitRetries = 0;
   let sentenceHighlightEnabled = false;
@@ -1343,6 +1344,7 @@
     sourcePDFFailedAttachmentID = null;
     sourcePDFRetryBlocked = false;
     sourcePDFFittedAttachmentID = null;
+    sourcePDFFirstPageWidth = 0;
     sourcePDFFitRetries = 0;
     sourcePDFAvailable = false;
     sourcePDFLoading = true;
@@ -1399,6 +1401,12 @@
       sourcePDFFitFrame = requestAnimationFrame(() => {
         sourcePDFFitFrame = 0;
         void hostCall("fit-pdf-preview", { attachmentID }).then(result => {
+          if (attachmentID !== sourcePDFAttachmentID) return;
+          if (result?.firstPageWidth > 0 && result.firstPageWidth !== sourcePDFFirstPageWidth) {
+            sourcePDFFirstPageWidth = result.firstPageWidth;
+            const layout = els["translation-layout"];
+            if (layout.querySelector(".layout-page-wrap[data-mixed-width]")) queueLayoutPageScaleRefresh(layout);
+          }
           if (!result?.available) {
             sourcePDFFittedAttachmentID = null;
             if (sourcePDFFitRetries++ < 5) setTimeout(() => scheduleSourcePDFFit(), 120);
@@ -4625,6 +4633,8 @@
   function buildLayoutDocument(model, useTranslation) {
     const root = document.createDocumentFragment();
     const observers = [];
+    const firstWidth = Number(model?.pages?.[0]?.width);
+    const mixedWidth = useTranslation && firstWidth > 0 && model.pages.some(page => Math.abs(page.width - firstWidth) > 1);
     const abstractIDs = abstractBlockIDs(model);
     const bodyFontCandidates = dualColumnBodyFontCandidates(model);
     const offsetBodyProfile = useTranslation ? offsetSingleColumnBodyProfile(model, abstractIDs) : null;
@@ -4637,6 +4647,7 @@
       const canonicalWidth = Math.max(1, Number(page.width) || 1);
       const wrap = document.createElement("section");
       wrap.className = "layout-page-wrap";
+      if (mixedWidth) wrap.dataset.mixedWidth = "1";
       wrap.dataset.page = String(page.index);
       wrap.dataset.canonicalWidth = String(canonicalWidth);
       wrap.dataset.sourceWidth = String(page.width);
@@ -4756,7 +4767,11 @@
           // than the wrapper itself, so repeated ResizeObserver passes never
           // compound the selected zoom level.
           const availableWidth = Math.max(0, Number(documentRoot?.clientWidth || wrap?.clientWidth || 0) - 24);
-          const renderedWidth = Math.min(920, availableWidth);
+          // 混合纸张沿用原文首页的显示倍率，窄页不再单独放大。
+          const matchPDF = mixedWidth && state.readerView === "both";
+          const renderedWidth = matchPDF
+            ? Math.min(availableWidth, (sourcePDFFirstPageWidth || availableWidth) * sourceWidth / firstWidth)
+            : Math.min(920, availableWidth);
           // `display: none` is used for the inactive pane.  Its ResizeObserver
           // callback is expected, but it is not a valid layout measurement.
           // Do not write a fallback scale or cache a fit while that happens.
@@ -4772,7 +4787,7 @@
               // Preserve the reader's regular dual-pane and 100% layout
               // rules. The single-pane footprint below is strictly a custom
               // display zoom, not a replacement for normal positioning.
-              wrap.style.width = "";
+              wrap.style.width = matchPDF ? `${renderedWidth}px` : "";
               wrap.style.marginLeft = "";
               wrap.style.marginRight = "";
             }
@@ -14773,7 +14788,7 @@
     const segments = [
       { key: "core", label: "文献核心", bytes: coreBytes, formatted: summary.documentsCoreBytesFormatted || formatStorageBytes(coreBytes), color: "#3b82f6" },
       { key: "caj", label: "CAJ缓存", bytes: cajBytes, formatted: summary.cajTotalBytesFormatted || formatStorageBytes(cajBytes), color: "#10b981" },
-      { key: "temp", label: "临时与切片", bytes: tempBytes, formatted: summary.tempTotalBytesFormatted || formatStorageBytes(tempBytes), color: "#f59e0b" }
+      { key: "temp", label: "临时缓存", bytes: tempBytes, formatted: summary.tempTotalBytesFormatted || formatStorageBytes(tempBytes), color: "#f59e0b" }
     ];
     if (edgeBytes > 0) {
       segments.push({ key: "edge", label: "离线引擎", bytes: edgeBytes, formatted: summary.edgeLocalTotalBytesFormatted || formatStorageBytes(edgeBytes), color: "#8b5cf6" });
@@ -14886,7 +14901,9 @@
     if (els["storage-caj-bytes"]) els["storage-caj-bytes"].textContent = s.cajTotalBytesFormatted || "0 B";
     if (els["storage-caj-count"]) els["storage-caj-count"].textContent = `${s.cajDocumentCount || 0} 篇含 CAJ 缓存`;
     if (els["storage-temp-bytes"]) els["storage-temp-bytes"].textContent = s.tempTotalBytesFormatted || "0 B";
-    if (els["storage-temp-count"]) els["storage-temp-count"].textContent = `${s.tempFilesCount || 0} 个临时文件`;
+    if (els["storage-temp-count"]) els["storage-temp-count"].textContent = s.babelDocDownloadBytes
+      ? `含解析包下载${formatStorageBytes(s.babelDocDownloadBytes)}`
+      : `${s.tempFilesCount || 0} 个临时文件`;
 
     if (els["storage-runtime-card"]) {
       if (s.runtimeTotalBytes > 0) {
@@ -14988,7 +15005,12 @@
         message += "\n\n自动生成的 LitMTrans 阅读附件也会一起移除；原 CAJ 附件、已导出的 PDF 和译文不会受影响。";
       }
     } else if (kind === "temp") {
-      message = "确定删除全部临时生成文件与解压缓存吗？";
+      message = "清空临时文件和页面切图？文献、译文和会话记录会保留。";
+      if (currentStorageSummary?.babelDocDownloadBytes) {
+        message += `\n\n同时删除${formatStorageBytes(currentStorageSummary.babelDocDownloadBytes)}的解析包下载缓存，未完成的下载需要重新开始。`;
+      }
+    } else if (kind === "babeldoc") {
+      message = `卸载此目录中的BabelDoc本地解析包？\n${entry.dir}\n\n已有解析结果和译文会保留。再次使用本地解析时需要重新安装。`;
     } else if (kind === "edge") {
       message = "确定删除 Edge 本地离线翻译引擎数据吗？\n\n下次使用离线翻译时会重新下载。";
     } else if (kind === "local-ocr") {
@@ -15007,6 +15029,8 @@
       payload = { target: "document", documentID: entry.documentID, category };
     } else {
       payload = { target: kind };
+      if (kind === "temp") payload.includeDownloads = Boolean(currentStorageSummary?.babelDocDownloadBytes);
+      if (kind === "babeldoc") payload.dir = entry.dir;
     }
 
     const result = await hostCall("clear-storage-data", payload);
@@ -15025,7 +15049,7 @@
       : kind === "runtime"
       ? "文献检索与采集运行时"
       : "运行时临时缓存";
-    toast(`已删除${label}${released}`);
+    toast(kind === "babeldoc" ? `已卸载本地解析包${released}` : `已删除${label}${released}`);
     refreshStorageManager();
   }
 
@@ -15070,6 +15094,9 @@
       addAction("打开文件夹", () => hostCall("open-storage-folder", { kind: "runtime" }));
       addAction("清理安装包与编译缓存（安全瘦身）", () => clearStorageEntry({ kind: "runtime-cache", title: "文献采集运行时缓存" }));
       addAction("彻底删除运行时", () => clearStorageEntry(entry), true);
+    } else if (entry.kind === "babeldoc") {
+      addAction("打开文件夹", () => hostCall("open-babeldoc-dir", { dir: entry.dir }));
+      addAction("卸载本地解析包", () => clearStorageEntry(entry), true);
     } else {
       const openPayload = entry.kind === "subcategory"
         ? { kind: "subcategory", documentID: entry.documentID, subcategory: entry.subcategory }
@@ -15294,11 +15321,11 @@
     tempGroup.className = "tree-root-group";
     const tempHeader = document.createElement("div");
     tempHeader.className = "tree-root-header";
-    tempHeader.title = `临时与运行时缓存 (${currentStorageSummary.tempTotalBytesFormatted})\n\n包含 PDF 导出临时文件、解压碎片及文献页面的高清切图（可随时现场重新生成）。\n清除后不影响文献解析数据、翻译译文与历史会话，可安全随时清空。\n\n💡 提示：双击可直接在系统文件管理器中打开临时目录`;
+    tempHeader.title = "临时PDF、解压文件、页面切图及解析包下载缓存";
     tempHeader.innerHTML = `
       <div class="tree-root-left">
         <span class="tree-node-icon">${getStorageIcon("temp")}</span>
-        <span>临时与碎片缓存 (PDF导出碎片与页面高清切图，可安全清空)</span>
+        <span>临时缓存</span>
       </div>
       <div class="tree-item-right">
         <span class="tree-item-size">${escapeHTML(currentStorageSummary.tempTotalBytesFormatted || "0 B")}</span>
@@ -15322,6 +15349,39 @@
 
     tempGroup.appendChild(tempHeader);
     container.appendChild(tempGroup);
+
+    const packages = currentStorageSummary.babelDocPackages || [];
+    for (const pkg of packages) {
+      const group = document.createElement("div");
+      group.className = "tree-root-group";
+      group.title = pkg.dir;
+      group.dataset.dir = pkg.dir;
+      group.addEventListener("contextmenu", e => {
+        if (e.target.closest("button")) return;
+        showStorageContextMenu(e, { kind: "babeldoc", dir: pkg.dir });
+      });
+      group.addEventListener("dblclick", e => {
+        if (e.target.closest("button")) return;
+        e.stopPropagation();
+        hostCall("open-babeldoc-dir", { dir: pkg.dir }).catch(err => toast(err.message, "error"));
+      });
+      const suffix = packages.length > 1 ? (pkg.current ? "（当前）" : "（未使用）") : "";
+      group.innerHTML = `
+        <div class="tree-root-header">
+          <div class="tree-root-left">
+            <span class="tree-node-icon">${getStorageIcon("model")}</span>
+            <span>BabelDoc本地解析包${suffix}</span>
+          </div>
+          <div class="tree-item-right">
+            <span class="tree-item-size">${escapeHTML(pkg.formatted)}</span>
+            <div class="tree-item-actions">
+              <button class="tree-action-link" type="button" data-action="open-babeldoc">打开</button>
+              <button class="tree-action-link danger" type="button" data-action="clear-babeldoc">卸载</button>
+            </div>
+          </div>
+        </div>`;
+      container.appendChild(group);
+    }
 
     // 根组 3：离线引擎模型
     if (currentStorageSummary.edgeLocalTotalBytes > 0) {
@@ -15498,12 +15558,7 @@
 
     if (els["storage-clean-temp"]) {
       els["storage-clean-temp"].addEventListener("click", async () => {
-        if (!window.confirm("确定清空全部临时缓存吗？\n包括生成的临时 PDF 文件、解压碎片以及文献页面的高清切图（不影响历史会话记录，使用时可现场自动重新生成）。")) return;
-        try {
-          const res = await hostCall("clear-storage-data", { target: "temp" });
-          toast(`已清空临时缓存，释放了 ${res.formatted || "0 B"}`);
-          refreshStorageManager();
-        } catch (err) { toast(err.message, "error"); }
+        try { await clearStorageEntry({ kind: "temp" }); } catch (err) { toast(err.message, "error"); }
       });
     }
 
@@ -15559,6 +15614,12 @@
           try {
             await hostCall("open-storage-folder", { kind: "temp" });
           } catch (err) { toast(err.message, "error"); }
+        } else if (action === "open-babeldoc" || action === "clear-babeldoc") {
+          const dir = btn.closest(".tree-root-group").dataset.dir;
+          try {
+            if (action === "open-babeldoc") await hostCall("open-babeldoc-dir", { dir });
+            else await clearStorageEntry({ kind: "babeldoc", dir });
+          } catch (err) { toast(err.message, "error"); }
         } else if (action === "open-edge") {
           try {
             await hostCall("open-storage-folder", { kind: "edge" });
@@ -15582,12 +15643,7 @@
             refreshStorageManager();
           } catch (err) { toast(err.message, "error"); }
         } else if (action === "clean-temp") {
-          if (!window.confirm("确定清空全部临时生成文件与解压缓存吗？")) return;
-          try {
-            const res = await hostCall("clear-storage-data", { target: "temp" });
-            toast(`已清空临时缓存，释放了 ${res.formatted || "0 B"}`);
-            refreshStorageManager();
-          } catch (err) { toast(err.message, "error"); }
+          try { await clearStorageEntry({ kind: "temp" }); } catch (err) { toast(err.message, "error"); }
         } else if (action === "clear-doc") {
           const confirmMsg = isCAJ
             ? `确定清除文献《${docTitle || docID}》的全部插件缓存和字号设置吗？\n\n自动生成的 LitMTrans 阅读附件、译文 PDF 和对照 PDF 将移入 Zotero 回收站。原 CAJ 附件和导出到其他文件夹的文件不受影响。`

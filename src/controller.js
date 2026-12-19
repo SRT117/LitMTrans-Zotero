@@ -7015,7 +7015,8 @@
           viewer.spreadMode = 0;
           viewer.currentScaleValue = "page-width";
           try { viewer.update?.(); } catch (_) {}
-          return { available: true, scale: viewer.currentScale, scaleValue: viewer.currentScaleValue };
+          const firstPageWidth = viewer.getPageView(0)?.div?.clientWidth || 0;
+          return { available: true, scale: viewer.currentScale, scaleValue: viewer.currentScaleValue, firstPageWidth };
         }
 
         case "render-pdf-page-background": {
@@ -9231,8 +9232,15 @@
     async clearStorageData(payload = {}, currentAttachmentID = null) {
       const target = String(payload?.target || "");
       if (target === "temp") {
-        const res = await this.storage.clearTempFiles();
+        const res = await this.storage.clearTempFiles(payload.includeDownloads === true);
         return { success: true, ...res };
+      }
+      if (target === "babeldoc") {
+        try {
+          return { success: true, ...await this.storage.uninstallBabelDoc(payload.dir) };
+        } finally {
+          await this.refreshBabelDocStatus();
+        }
       }
       if (target === "edge") {
         const res = await this.storage.clearEdgeLocalFiles();

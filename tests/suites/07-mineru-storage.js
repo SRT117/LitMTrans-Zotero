@@ -232,6 +232,13 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
     ["/profile/litmtrans/documents/1-ATTACH/document.json", JSON.stringify({ itemID: 40 })],
     ["/custom/babeldoc-parser/package-manifest.json", JSON.stringify({ schema: "litmtrans-babeldoc-parser-v1" })]
   ]);
+  const cache = `/custom/.babeldoc-downloads/${"a".repeat(64)}`;
+  const recent = `${cache}/${"b".repeat(64)}.zip`;
+  const expired = `${cache}/${"c".repeat(64)}.zip`;
+  const manual = `${cache}/manual.zip`;
+  files.set(recent, "partial");
+  files.set(expired, "old");
+  files.set(manual, "keep");
   const removedPaths = [];
   let recordedBytes = 0;
 
@@ -252,6 +259,8 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
         || files.has(p);
     },
     async list(dir) {
+      if (dir === "/custom/.babeldoc-downloads") return [cache];
+      if (dir === cache) return [recent, expired, manual];
       if (dir === "/profile/litmtrans/documents") return ["/profile/litmtrans/documents/1-ATTACH"];
       if (dir === "/profile/litmtrans/documents/1-ATTACH") return [
         "/profile/litmtrans/documents/1-ATTACH/deepseek-web",
@@ -268,6 +277,7 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
       return [];
     },
     async stat(p) {
+      if (p === recent && files.has(p)) return { type: "regular", size: 7, lastModified: Date.now() };
       if (p.endsWith("pages-v3") || p.endsWith("deepseek-web") || p.endsWith("1-ATTACH") || p === "/profile/litmtrans/documents" || p === "/profile/litmtrans-tmp") {
         return { type: "directory" };
       }
@@ -307,8 +317,10 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
 
   // 1. 测试 getStorageSummary：切图汇总进 tempTotalBytes，session.json 归入 chat
   const summary = await context.LitMTrans.Storage.prototype.getStorageSummary.call(mockStorage);
-  assert.equal(summary.tempTotalBytes, 26, "tempTotalBytes must include deepseekWeb page images");
-  assert.equal(summary.tempFilesCount, 2, "tempFilesCount must count deepseekWeb page images");
+  assert.equal(summary.babelDocDownloadBytes, 10);
+  assert.equal(summary.tempTotalBytes, 36);
+  assert.equal(summary.babelDocPackages[0].dir, "/custom/babeldoc-parser");
+  assert.equal(summary.tempFilesCount, 4);
   const doc = summary.documents[0];
   const webCat = doc.categories.find(c => c.key === "deepseekWeb");
   assert(webCat && webCat.bytes === 26 && webCat.files === 2, "deepseekWeb category must reflect page images");
@@ -329,6 +341,13 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
   assert(!removedPaths.includes("/profile/litmtrans/documents/1-ATTACH/deepseek-web/session.json"), "session.json MUST NOT be removed");
   assert(!removedPaths.includes("/profile/litmtrans/documents/1-ATTACH/deepseek-web"), "entire deepseek-web directory MUST NOT be removed");
   assert(files.has("/profile/litmtrans/documents/1-ATTACH/deepseek-web/session.json"), "session.json must survive");
+
+  assert(files.has(recent) && files.has(expired));
+  await context.LitMTrans.Storage.babelDocDownloads(mockStorage, Date.now() - 7 * 86400000);
+  assert(files.has(recent) && !files.has(expired));
+  await context.LitMTrans.Storage.prototype.clearTempFiles.call(mockStorage, true);
+  assert(!files.has(recent) && files.has(manual));
+  await assert.rejects(context.LitMTrans.Storage.prototype.uninstallBabelDoc.call(mockStorage, "/custom"), /安装目录/);
 
   // 3. 测试 clearDocumentSubcategory("deepseekWeb") 保护 session.json
   files.set("/profile/litmtrans/documents/1-ATTACH/deepseek-web/pages-v3", "dummy");

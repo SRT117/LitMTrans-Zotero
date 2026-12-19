@@ -152,6 +152,7 @@
         const installed = await this.findBabelDocParserDir(this.root);
         if (installed !== this.defaultBabelDocParserDir()) U.setPref("babelDocParserDir", installed);
       }
+      await Storage.babelDocDownloads(this, Date.now() - 7 * 86400000).catch(() => {});
       const handler = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
       handler.setSubstitution(
         "litmtrans-data",
@@ -739,6 +740,45 @@
       return { bytes, files };
     }
 
+    static async babelDocDownloads(storage, removeBefore = 0, exclude = "", installParent = "") {
+      let bytes = 0, files = 0;
+      const parents = new Set([storage.root, PathUtils.parent(storage.babelDocParserDir()), installParent].filter(Boolean));
+      for (const parent of parents) {
+        const root = PathUtils.join(parent, ".babeldoc-downloads");
+        for (const dir of await storage.list(root)) {
+          if (!/^[a-f0-9]{64}$/i.test(PathUtils.filename(dir))) continue;
+          for (const path of await storage.list(dir)) {
+            if (path === exclude || !/^[a-f0-9]{64}\.zip$/i.test(PathUtils.filename(path))) continue;
+            const info = await storage.stat(path);
+            if (!info || info.type === "directory") continue;
+            if (removeBefore) {
+              if (removeBefore !== Infinity && !(info.lastModified < removeBefore)) continue;
+              await storage.remove(path, false);
+              if (await storage.exists(path)) continue;
+            }
+            bytes += info.size;
+            files++;
+          }
+        }
+      }
+      return { bytes, files };
+    }
+
+    async uninstallBabelDoc(dir) {
+      if (![this.defaultBabelDocParserDir(), this.babelDocParserDir()].includes(dir)) throw new Error("安装目录已变更，请刷新后重试");
+      const manifest = PathUtils.join(dir, "package-manifest.json");
+      if (!Storage.isBabelDocPackageManifest(await this.readJSON(manifest, null))) throw new Error("未找到本地解析包");
+      const before = await this.dirStats(dir);
+      for (const name of ["python", "assets", "worker", "licenses", "python-runtime.json", "THIRD_PARTY_NOTICES.md"]) {
+        await IOUtils.remove(PathUtils.join(dir, name), { recursive: true, ignoreAbsent: true });
+      }
+      await IOUtils.remove(manifest);
+      const remaining = await this.dirStats(dir);
+      if (!remaining.files) await this.remove(dir, false);
+      const clearedBytes = before.bytes - remaining.bytes;
+      return { clearedBytes, formatted: this.formatBytes(clearedBytes) };
+    }
+
     async getStorageSummary() {
       const documents = [];
       let documentsTotalBytes = 0;
@@ -1065,8 +1105,9 @@
 
       // 临时缓存统计：包含全局导出临时目录 + 所有文献的页面切片缓存（可随时现场重新生成）
       const tempStats = await this.dirStats(this.tempRoot);
-      const tempTotalBytes = tempStats.bytes + deepseekWebTotalBytes;
-      const tempFilesCount = tempStats.files + deepseekWebTotalFiles;
+      const downloads = await Storage.babelDocDownloads(this);
+      const tempTotalBytes = tempStats.bytes + deepseekWebTotalBytes + downloads.bytes;
+      const tempFilesCount = tempStats.files + deepseekWebTotalFiles + downloads.files;
 
       // 离线引擎统计
       const edgeLocalDir = PathUtils.join(this.root, "edge-local-translation");
@@ -1076,17 +1117,21 @@
       const localOCRDir = PathUtils.join(this.root, "local-ocr");
       const localOCRStats = await this.dirStats(localOCRDir);
 
+      const babelDocPackages = [];
       let babelDocBytes = 0;
       for (const dir of new Set([this.defaultBabelDocParserDir(), this.babelDocParserDir()])) {
         const manifest = await this.readJSON(PathUtils.join(dir, "package-manifest.json"), null);
-        if (Storage.isBabelDocPackageManifest(manifest)) babelDocBytes += (await this.dirStats(dir)).bytes;
+        if (!Storage.isBabelDocPackageManifest(manifest)) continue;
+        const { bytes, formatted } = await this.dirStats(dir);
+        babelDocBytes += bytes;
+        babelDocPackages.push({ dir, formatted, current: dir === this.babelDocParserDir() });
       }
 
       // 文献采集与下载运行时统计 (ScanSci + 嵌入式 Python)
       const runtimeDir = PathUtils.join(this.root, "runtime");
       const runtimeStats = await this.dirStats(runtimeDir);
 
-      const totalBytes = documentsTotalBytes + tempStats.bytes + edgeStats.bytes + localOCRStats.bytes + babelDocBytes + runtimeStats.bytes;
+      const totalBytes = documentsTotalBytes + tempStats.bytes + downloads.bytes + edgeStats.bytes + localOCRStats.bytes + babelDocBytes + runtimeStats.bytes;
       const documentsCoreBytes = Math.max(0, documentsTotalBytes - deepseekWebTotalBytes);
       const orphanedCoreBytes = Math.max(0, orphanedTotalBytes - orphanedDeepSeekWebBytes);
       const cajActiveBytes = Math.max(0, cajTotalBytes - orphanedCajBytes);
@@ -1131,6 +1176,8 @@
         localOCRTotalBytes: localOCRStats.bytes,
         localOCRTotalBytesFormatted: localOCRStats.formatted,
         localOCRTotalFiles: localOCRStats.files,
+        babelDocPackages,
+        babelDocDownloadBytes: downloads.bytes,
         babelDocTotalBytes: babelDocBytes,
         runtimeTotalBytes: runtimeStats.bytes,
         runtimeTotalBytesFormatted: runtimeStats.formatted,
@@ -1139,7 +1186,7 @@
       };
     }
 
-    async clearTempFiles() {
+    async clearTempFiles(includeDownloads = false) {
       let clearedBytes = 0;
       let clearedFiles = 0;
 
@@ -1175,6 +1222,12 @@
             }
           }
         }
+      }
+
+      if (includeDownloads) {
+        const downloads = await Storage.babelDocDownloads(this, Infinity);
+        clearedBytes += downloads.bytes;
+        clearedFiles += downloads.files;
       }
 
       // 清零页面切图记账值
@@ -1713,7 +1766,7 @@
   }
 
   // 同步占用清理锁，避免检查后到删除前有新任务进入；所有入口共用此边界。
-  for (const name of ["clearDocument", "clearTranslation", "clearDocumentSubcategory", "clearTempFiles",
+  for (const name of ["clearDocument", "clearTranslation", "clearDocumentSubcategory", "clearTempFiles", "uninstallBabelDoc",
     "clearDocumentsForDeletedItemIDs", "clearOrphanedDocuments", "clearEdgeLocalFiles", "clearRuntimeCache", "clearRuntime"]) {
     const clear = Storage.prototype[name];
     Storage.prototype[name] = async function (...args) {
