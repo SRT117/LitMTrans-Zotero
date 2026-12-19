@@ -3656,7 +3656,7 @@ function testInheritedBodyLeadingSyncAndBackoffOrder() {
 
 function testSingleColumnFinalBodyFontInheritance() {
   const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
-  const candidateHelper = source.slice(source.indexOf('  function singleColumnBodyFontCandidates('), source.indexOf('  function offsetSingleColumnBodyProfile('));
+  const candidateHelper = source.slice(source.indexOf('  function isNonProseSingleColumnText('), source.indexOf('  function offsetSingleColumnBodyProfile('));
   const findCandidates = vm.runInNewContext(`${candidateHelper}\nsingleColumnBodyFontCandidates`, { Layout: LayoutHelpers });
   const bodyStream = (bbox, text = 'Long single-column body paragraph with multiple sentences. It proves the main lane.') => ({
     styleKind: 'body_text', debugRole: 'merged_body', bodyInherited: false, refsOnly: false, bbox,
@@ -3765,6 +3765,86 @@ function testSingleColumnFinalBodyFontInheritance() {
   assert.equal(multiNode.dataset.bodyStyleInherited, '1');
 }
 
+function testCenteredSingleColumnBodyProfileAndInheritance() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const helper = source.slice(source.indexOf('  function isNonProseSingleColumnText('), source.indexOf('  function groupedAuxiliaryTextStreams('));
+  const api = vm.runInNewContext(`${helper}\n({centeredSingleColumnBodyProfile, promoteCenteredBodyNode, singleColumnBodyFontCandidates})`, { Layout: LayoutHelpers });
+  const prose = 'Quantitative magnetic resonance imaging estimates physical tissue parameters with high precision across multiple scans. However, patient motion remains a major challenge that degrades reconstruction accuracy and biases parameter estimation across clinical cohorts and research studies.';
+  const makeStream = (id, bbox, styleKind = 'text', text = prose, lines = 6) => ({
+    styleKind, debugRole: styleKind === 'body_text' ? 'merged_body' : 'text', bodyInherited: false, refsOnly: false, bbox,
+    items: [{ id, kind: 'text', text, originalLineCount: lines, fontEstimate: 8.8 }]
+  });
+
+  // 1) Centered narrow single-column (arXiv ~57% width) with zero body_text: promotes p2+ long prose, inherits p1 post-abstract + short blocks.
+  const abs = makeStream('p1_abs', [158, 300, 454, 420], 'text', 'Abstract. ' + prose, 8);
+  const p1Intro = makeStream('p1_intro', [131, 520, 482, 620], 'text', prose, 6);
+  const p1Foot = makeStream('p1_foot', [131, 640, 482, 710], 'text', '∗Equal contribution. Listing order is random. Author notes here.', 4);
+  const p2Long = makeStream('p2_long', [131, 100, 482, 240], 'text', prose, 8);
+  const p2Short = makeStream('p2_short', [131, 260, 480, 290], 'text', 'Head motion is treated as rigid-body motion.', 2);
+  const p3LongA = makeStream('p3_longA', [131, 100, 482, 240], 'text', prose, 8);
+  const p3LongB = makeStream('p3_longB', [131, 280, 482, 420], 'text', prose, 8);
+  const p3EqWord = makeStream('p3_and', [131, 470, 155, 482], 'text', 'and', 1);
+  const arxivModel = {
+    pages: [
+      { index: 1, width: 612, height: 792, restoration: { streams: [abs, p1Intro, p1Foot], absoluteBlocks: [] } },
+      { index: 2, width: 612, height: 792, restoration: { streams: [p2Long, p2Short], absoluteBlocks: [] } },
+      { index: 3, width: 612, height: 792, restoration: { streams: [p3LongA, p3LongB, p3EqWord], absoluteBlocks: [{ type: 'interline_equation', bbox: [200, 440, 400, 464] }] } }
+    ]
+  };
+  const profile = api.centeredSingleColumnBodyProfile(arxivModel, new Set(['p1_abs']));
+  assert(profile, 'centered narrow single-column with zero body_text must activate fallback profile');
+  assert(profile.promote.has(p2Long) && profile.promote.has(p3LongA) && profile.promote.has(p3LongB), 'p2+ centered long prose must be promoted to unified body group');
+  assert(!profile.promote.has(p2Short) && !profile.promote.has(p1Intro) && !profile.promote.has(p1Foot), 'short blocks and page-1 blocks must stay out of promoted unified body group');
+  assert.equal(profile.sourceFont, 8.8);
+
+  const candidates = api.singleColumnBodyFontCandidates(arxivModel, new Set(['p1_abs']), profile);
+  assert(candidates.has(p1Intro), 'page-1 post-abstract full-lane prose must inherit body style');
+  assert(!candidates.has(p1Foot), 'page-1 asterisk footnote must not inherit body style');
+  assert(candidates.has(p2Short), '2-line centered short paragraph must inherit body style');
+  assert(candidates.has(p3EqWord), 'equation-adjacent "and" must inherit body style');
+
+  // 2) Iron gate: NeurIPS/ICLR-style document where p3+ ALREADY has >= 50% body_text must NOT trigger centered promotion,
+  //    but page-1 post-abstract + page-2 missed full-lane paragraphs still inherit safely via singleColumnBodyFontCandidates.
+  const nipsP2 = makeStream('n2', [104, 100, 506, 260], 'text', prose, 8);
+  const nipsP3 = makeStream('n3', [104, 100, 506, 260], 'body_text', prose, 8);
+  const nipsP4 = makeStream('n4', [104, 100, 506, 260], 'body_text', prose, 8);
+  const nipsP5 = makeStream('n5', [104, 100, 506, 260], 'body_text', prose, 8);
+  const nipsModel = {
+    pages: [
+      { index: 1, width: 612, height: 792, restoration: { streams: [makeStream('n1_abs', [140, 280, 470, 410], 'text', prose, 8), makeStream('n1_intro', [104, 500, 506, 620], 'text', prose, 6)] } },
+      { index: 2, width: 612, height: 792, restoration: { streams: [nipsP2] } },
+      { index: 3, width: 612, height: 792, restoration: { streams: [nipsP3] } },
+      { index: 4, width: 612, height: 792, restoration: { streams: [nipsP4] } },
+      { index: 5, width: 612, height: 792, restoration: { streams: [nipsP5] } }
+    ]
+  };
+  assert.equal(api.centeredSingleColumnBodyProfile(nipsModel, new Set(['n1_abs'])), null, 'existing stable body group (>=50% coverage) must never be altered');
+  const nipsInherit = api.singleColumnBodyFontCandidates(nipsModel, new Set(['n1_abs']), null);
+  assert(nipsInherit.has(nipsP2), 'missed page-2 full-lane paragraph must inherit stable body style');
+  assert(nipsInherit.has(nipsModel.pages[0].restoration.streams[1]), 'page-1 post-abstract intro must inherit stable body style');
+
+  // 3) Dual-column paper must NEVER activate centeredSingleColumnBodyProfile.
+  const dualModel = {
+    pages: [2, 3].map(index => ({
+      index, width: 612, height: 792,
+      restoration: { streams: [makeStream(`l${index}`, [40, 100, 290, 500]), makeStream(`r${index}`, [322, 100, 572, 500])] }
+    }))
+  };
+  assert.equal(api.centeredSingleColumnBodyProfile(dualModel, new Set()), null, 'dual-column pages must veto centered single-column profile');
+
+  // 4) DOM promotion helper sets body_text cleanly without touching geometry.
+  const classes = new Set(['layout-flow-stream', 'debug-text']);
+  const node = { dataset: { styleKind: 'text', baseFont: '7.6' }, style: { lineHeight: '1.28' },
+    classList: { remove: v => classes.delete(v), add: v => classes.add(v) } };
+  api.promoteCenteredBodyNode(node, 8.8);
+  assert.equal(node.dataset.centeredBodyPromoted, '1');
+  assert.equal(node.dataset.styleKind, 'body_text');
+  assert.equal(node.dataset.bodyInherited, '0');
+  assert.equal(node.dataset.baseFont, '8.8');
+  assert.equal(classes.has('debug-text'), false);
+  assert.equal(classes.has('debug-body_candidate'), true);
+}
+
   return {
     testMinerUReadingOrderAndLegacyFallback,
     testExtractRecordsDefersInterruptingCaptionsAndSplitChunks,
@@ -3783,6 +3863,7 @@ function testSingleColumnFinalBodyFontInheritance() {
     testDualColumnBodyFontCandidateProtection,
     testInheritedBodyLeadingSyncAndBackoffOrder,
     testSingleColumnFinalBodyFontInheritance,
+    testCenteredSingleColumnBodyProfileAndInheritance,
     testOffsetSingleColumnBodyProfile,
     testOffsetBodyUnifiedFitPromotion,
     testOffsetBodyToolbarFont,

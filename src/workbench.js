@@ -3204,7 +3204,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 36;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 37;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3246,6 +3246,7 @@
       node.dataset.singleColumnBodyCandidate || "",
       node.dataset.offsetBodyRole || "",
       node.dataset.offsetBodyPromoted || "",
+      node.dataset.centeredBodyPromoted || "",
       node.dataset.flowKind || "",
       // Fitting may correct MinerU's single-line classification.
       node.dataset.originalLines || "",
@@ -3705,7 +3706,27 @@
     return candidates;
   }
 
-  function singleColumnBodyFontCandidates(model, abstractIDs = new Set()) {
+  function isNonProseSingleColumnText(text) {
+    return /^(?:abstract\b|摘要|fig(?:ure)?\.?\s*\d|table\s*\d|图\s*\d|表\s*\d|citation:|editor:|copyright|funding:|data availability|competing interests|received\b|accepted\b|published\b|correspondence:|keywords?\s*:|doi\s*:|equal contribution\b|[*∗†‡§])/i.test(text)
+      || /https?:\/\/|www\.|@|©/.test(text)
+      || Boolean(Layout?.affiliationLikeText?.(text) || Layout?.authorBylineLikeText?.(text) || Layout?.bibliographyLikeText?.(text));
+  }
+
+  function pageHasParallelSingleColumnLanes(page) {
+    const streams = page.restoration?.streams || [];
+    const laneBoxes = streams
+      .filter(s => ['text', 'body_text'].includes(s.styleKind) && !s.refsOnly && Array.isArray(s.bbox) && s.bbox.length >= 4)
+      .map(s => ({
+        left: s.bbox[0] / page.width, right: s.bbox[2] / page.width,
+        top: s.bbox[1] / page.height, bottom: s.bbox[3] / page.height,
+        width: (s.bbox[2] - s.bbox[0]) / page.width
+      }))
+      .filter(b => b.width >= .18 && b.width <= .72 && b.bottom - b.top >= .025);
+    return laneBoxes.some(a => laneBoxes.some(b =>
+      b.left >= a.right + .035 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >= .06));
+  }
+
+  function singleColumnBodyFontCandidates(model, abstractIDs = new Set(), centeredProfile = null) {
     const candidates = new Set();
     const bodyByPage = new Map();
     const allBodies = [];
@@ -3713,7 +3734,8 @@
       if (!(page.width > 0 && page.height > 0)) continue;
       const bodies = [];
       for (const stream of page.restoration?.streams || []) {
-        if (stream.styleKind !== 'body_text' || stream.bodyInherited || stream.refsOnly) continue;
+        const isPromoted = centeredProfile?.promote?.has(stream);
+        if ((!isPromoted && (stream.styleKind !== 'body_text' || stream.bodyInherited)) || stream.refsOnly) continue;
         const box = stream.bbox;
         if (!Array.isArray(box) || box.length < 4 || !box.every(Number.isFinite)) continue;
         const [left, top, right, bottom] = box;
@@ -3739,24 +3761,25 @@
     const docRights = wideBodies.map(b => b.right).sort((a, b) => a - b);
     const docLane = {
       left: docLefts[Math.floor(docLefts.length / 2)],
+      right: docRights[Math.floor(docRights.length / 2)],
       minLeft: docLefts[0],
       maxRight: docRights[docRights.length - 1]
     };
-    for (const page of model?.pages || []) {
-      if (!(page.index > 1 && page.width > 0 && page.height > 0)) continue;
-      const streams = page.restoration?.streams || [];
-      const laneBoxes = streams
-        .filter(s => ['text', 'body_text'].includes(s.styleKind) && !s.refsOnly && Array.isArray(s.bbox) && s.bbox.length >= 4)
-        .map(s => ({
-          left: s.bbox[0] / page.width, right: s.bbox[2] / page.width,
-          top: s.bbox[1] / page.height, bottom: s.bbox[3] / page.height,
-          width: (s.bbox[2] - s.bbox[0]) / page.width
-        }))
-        .filter(b => b.width >= .18 && b.width <= .72 && b.bottom - b.top >= .025);
-      if (laneBoxes.some(a => laneBoxes.some(b =>
-        b.left >= a.right + .035 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >= .06))) {
-        continue;
+    const docLaneWidth = Math.max(.2, docLane.right - docLane.left);
+    let p1AbstractBottom = 0;
+    const firstPage = (model?.pages || []).find(page => page.index === 1);
+    if (firstPage && firstPage.height > 0) {
+      for (const stream of firstPage.restoration?.streams || []) {
+        const parts = (stream.items || []).flatMap(item => item.parts || [item]);
+        if (parts.some(part => abstractIDs.has(part.id)) && Array.isArray(stream.bbox)) {
+          p1AbstractBottom = Math.max(p1AbstractBottom, stream.bbox[3] / firstPage.height);
+        }
       }
+    }
+    for (const page of model?.pages || []) {
+      if (!(page.width > 0 && page.height > 0)) continue;
+      if (page.index > 1 && pageHasParallelSingleColumnLanes(page)) continue;
+      const streams = page.restoration?.streams || [];
       const pageBodies = (bodyByPage.get(page) || []).filter(b => b.width >= .50);
       const laneLeftMin = pageBodies.length ? Math.min(...pageBodies.map(b => b.left)) : docLane.minLeft;
       const laneRightMax = pageBodies.length ? Math.max(...pageBodies.map(b => b.right)) : docLane.maxRight;
@@ -3765,6 +3788,7 @@
         .filter(block => ['interline_equation', 'equation'].includes(String(block?.type || '').toLowerCase()) && Array.isArray(block.bbox) && block.bbox.length >= 4)
         .map(block => block.bbox);
       for (const stream of streams) {
+        if (centeredProfile?.promote?.has(stream)) continue;
         if (stream.styleKind !== 'text' || stream.debugRole !== 'text' || stream.refsOnly
           || stream.bodyInherited || stream.textRegion || stream.sidebarInfo) continue;
         const box = stream.bbox;
@@ -3774,22 +3798,33 @@
         const top = topPx / page.height, bottom = bottomPx / page.height;
         const width = right - left;
         if (top < .055 || bottom > .94 || bottom <= top) continue;
+        const parts = (stream.items || []).flatMap(item => item.parts || [item]);
+        if (!parts.length || parts.some(p => p.kind !== 'text' || p.fromList || p.symbolGlossary || p.tocRows?.length || abstractIDs.has(p.id))) continue;
+        const sourceLines = parts.reduce((sum, p) => sum + Number(p.originalLineCount || 0), 0);
+        const text = parts.map(p => p.roleText || p.text || '').join(' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        if (!text || isNonProseSingleColumnText(text)) continue;
+        if (/^\([A-Z0-9._-]{1,10}\)$/.test(text)
+          || /^\d+(?:\.\d+)?\s*(?:[a-zA-Zμµ°%/]+)?$/.test(text)) continue;
+        if (page.index === 1) {
+          // 首页仅对摘要之后的整栏多行引言段做末尾继承，保持作者、单位、摘要和脚注原路径。
+          const minTop = p1AbstractBottom > 0 ? p1AbstractBottom - .01 : .50;
+          if (top < minTop || sourceLines < 3) continue;
+          if (Math.abs(left - docLane.left) > .035 || Math.abs(right - docLane.right) > .035) continue;
+          if (width < docLaneWidth * .88) continue;
+          candidates.add(stream);
+          continue;
+        }
         const leftMatches = pageBodies.length
           ? pageBodies.some(b => Math.abs(left - b.left) <= .035)
           : (left >= docLane.minLeft - .045 && left <= docLane.left + .045);
         const staysInside = right <= laneRightMax + .055;
         if (!leftMatches || !staysInside) continue;
-        const parts = (stream.items || []).flatMap(item => item.parts || [item]);
-        if (!parts.length || parts.some(p => p.kind !== 'text' || p.fromList || p.symbolGlossary || p.tocRows?.length || abstractIDs.has(p.id))) continue;
-        const sourceLines = parts.reduce((sum, p) => sum + Number(p.originalLineCount || 0), 0);
+        const fullLaneMatch = Math.abs(left - docLane.left) <= .045 && Math.abs(right - docLane.right) <= .045 && width >= docLaneWidth * .85;
+        if (sourceLines >= 3) {
+          if (fullLaneMatch) candidates.add(stream);
+          continue;
+        }
         if (sourceLines < 1 || sourceLines > 2) continue;
-        const text = parts.map(p => p.roleText || p.text || '').join(' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-        if (!text) continue;
-        if (/^(?:abstract\b|摘要|fig(?:ure)?\.?\s*\d|table\s*\d|图\s*\d|表\s*\d|citation:|editor:|copyright|funding:|data availability|competing interests|received\b|accepted\b|published\b|correspondence:|keywords?\s*:|doi\s*:)/i.test(text)
-          || /https?:\/\/|www\.|@|©/.test(text)) continue;
-        if (Layout?.affiliationLikeText?.(text) || Layout?.authorBylineLikeText?.(text) || Layout?.bibliographyLikeText?.(text)) continue;
-        if (/^\([A-Z0-9._-]{1,10}\)$/.test(text)
-          || /^\d+(?:\.\d+)?\s*(?:[a-zA-Zμµ°%/]+)?$/.test(text)) continue;
         const nearEquation = equations.some(eq => Math.max(topPx - eq[3], eq[1] - bottomPx, 0) <= 36);
         if (width < laneWidth * .20 && !nearEquation) continue;
         candidates.add(stream);
@@ -3848,6 +3883,80 @@
     if (role === 'donor' || !(sourceFont > 0)) return;
     // 只调整译文 DOM 的排版角色，原始模型和块坐标保持不变。
     node.dataset.offsetBodyPromoted = '1';
+    node.dataset.styleKind = 'body_text';
+    node.dataset.bodyInherited = '0';
+    node.dataset.baseFont = String(sourceFont);
+    node.dataset.baseLineRatio = '1.22';
+    node.dataset.lineRatio = '1.22';
+    node.style.lineHeight = '1.22';
+    node.classList.remove('debug-text');
+    node.classList.add('debug-body_candidate');
+  }
+
+  function centeredSingleColumnBodyProfile(model, abstractIDs = new Set()) {
+    const records = [];
+    let parallelPages = 0;
+    for (const page of model?.pages || []) {
+      if (!(page.index > 1 && page.width > 0 && page.height > 0)) continue;
+      if (pageHasParallelSingleColumnLanes(page)) {
+        parallelPages++;
+        continue;
+      }
+      for (const stream of page.restoration?.streams || []) {
+        if (!['text', 'body_text'].includes(stream.styleKind) || stream.refsOnly || stream.bodyInherited
+          || stream.textRegion || stream.sidebarInfo) continue;
+        const parts = (stream.items || []).flatMap(item => item.parts || [item]);
+        if (!parts.length || parts.some(p => p.kind !== 'text' || p.fromList || p.symbolGlossary || p.tocRows?.length || abstractIDs.has(p.id))) continue;
+        const text = parts.map(p => p.roleText || p.text || '').join(' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        if (!text || isNonProseSingleColumnText(text)) continue;
+        const box = stream.bbox;
+        if (!Array.isArray(box) || box.length < 4 || !box.every(Number.isFinite)) continue;
+        const [leftPx, topPx, rightPx, bottomPx] = box;
+        const left = leftPx / page.width, right = rightPx / page.width;
+        const top = topPx / page.height, bottom = bottomPx / page.height;
+        const width = right - left;
+        if (top < .055 || bottom > .94 || bottom <= top) continue;
+        const lines = parts.reduce((sum, p) => sum + Number(p.originalLineCount || 0), 0);
+        const words = (text.match(/[A-Za-z][A-Za-z'-]{2,}/g) || []).length;
+        const cjk = (text.match(/[\u3400-\u9fff]/g) || []).length;
+        const sentences = (text.match(/[.!?。！？]/g) || []).length;
+        const long = lines >= 3 && sentences >= 2 && ((words >= 32 && text.length >= 180) || cjk >= 80);
+        records.push({ stream, page: page.index, left, right, width, lines, long, parts });
+      }
+    }
+    if (parallelPages >= 2) return null;
+    const seeds = records.filter(r => r.long
+      && r.left <= .42 && r.right >= .58
+      && r.width >= .50 && r.width <= .74
+      && Math.abs(r.left - (1 - r.right)) <= .12);
+    let anchors = [];
+    for (const seed of seeds) {
+      const cluster = seeds.filter(r => Math.abs(r.left - seed.left) <= .045 && Math.abs(r.right - seed.right) <= .045);
+      if (cluster.length > anchors.length) anchors = cluster;
+    }
+    if (anchors.length < 3 || new Set(anchors.map(r => r.page)).size < 2) return null;
+    // 已有稳定正文组（覆盖 >= 50% 长正文锚点）时直接退出，零干扰现有排版。
+    const alreadyBody = anchors.filter(r => r.stream.styleKind === 'body_text').length;
+    if (alreadyBody / anchors.length >= .50) return null;
+    const median = values => { const sorted = values.slice().sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)]; };
+    const left = median(anchors.map(r => r.left));
+    const right = median(anchors.map(r => r.right));
+    const promote = new Set(anchors.filter(r => r.stream.styleKind !== 'body_text').map(r => r.stream));
+    for (const r of records) {
+      if (r.stream.styleKind !== 'text' || r.lines < 3) continue;
+      if (Math.abs(r.left - left) <= .045 && Math.abs(r.right - right) <= .045 && r.width >= (right - left) * .85) {
+        promote.add(r.stream);
+      }
+    }
+    if (!promote.size) return null;
+    const sourceFonts = anchors.flatMap(r => r.parts.map(p => Number(p.fontEstimate)).filter(f => Number.isFinite(f) && f >= 4 && f <= 20));
+    return { promote, leftRatio: left, rightRatio: right, sourceFont: sourceFonts.length ? median(sourceFonts) : 9.0 };
+  }
+
+  function promoteCenteredBodyNode(node, sourceFont) {
+    if (!(sourceFont > 0)) return;
+    // 只在译文 DOM 补建居中窄单栏正文基准，不修改原始编译模型与缓存。
+    node.dataset.centeredBodyPromoted = '1';
     node.dataset.styleKind = 'body_text';
     node.dataset.bodyInherited = '0';
     node.dataset.baseFont = String(sourceFont);
@@ -4732,8 +4841,9 @@
     const mixedWidth = useTranslation && firstWidth > 0 && model.pages.some(page => Math.abs(page.width - firstWidth) > 1);
     const abstractIDs = abstractBlockIDs(model);
     const bodyFontCandidates = dualColumnBodyFontCandidates(model);
-    const singleColumnFontCandidates = useTranslation ? singleColumnBodyFontCandidates(model, abstractIDs) : new Set();
     const offsetBodyProfile = useTranslation ? offsetSingleColumnBodyProfile(model, abstractIDs) : null;
+    const centeredBodyProfile = useTranslation && !offsetBodyProfile ? centeredSingleColumnBodyProfile(model, abstractIDs) : null;
+    const singleColumnFontCandidates = useTranslation ? singleColumnBodyFontCandidates(model, abstractIDs, centeredBodyProfile) : new Set();
     for (const page of model?.pages || []) {
 
       // scales the completed page for the reader viewport.  Keeping 920px as
@@ -4783,6 +4893,9 @@
             if (singleColumnFontCandidates.has(stream)) node.dataset.singleColumnBodyCandidate = '1';
             if (offsetBodyProfile?.roles.has(stream)) {
               promoteOffsetBodyNode(node, offsetBodyProfile.roles.get(stream), offsetBodyProfile.sourceFont);
+            }
+            if (centeredBodyProfile?.promote.has(stream)) {
+              promoteCenteredBodyNode(node, centeredBodyProfile.sourceFont);
             }
             const parts = (stream.items || []).flatMap(item => item.parts || [item]);
             if (stream.styleKind !== 'body_text' && parts.length && parts.every(part => abstractIDs.has(part.id))) node.dataset.abstractBody = '1';
