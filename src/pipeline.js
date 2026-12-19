@@ -442,6 +442,7 @@
         if (!parsed.hasLayout) throw new Error("当前解析结果没有可用的页面布局数据");
         const { records } = await this.layout.manualTranslationInput(context.documentID, settings);
         const blocks = records.map(record => this.layout.manualRecordPayload(record));
+        const hasMedia = records.some(record => ["table_cells", "image_labels"].includes(record.type));
         return (
           `你是一位专业的学术论文翻译家与排版感知编辑。请将以下学术论文排版文本块翻译为 ${settings.targetLanguage}。\n\n` +
           "【排版物理机理与块边界要求】\n" +
@@ -461,8 +462,12 @@
           "2. 采用正式严谨的学术文风，使用规范专业术语。\n" +
           "多行 Keywords/Key words/关键词列表必须按原顺序逐条保留换行，不得连写成一段。\n" +
           C.SYMBOL_DEFINITION_LINE_BREAK_RULE.zh + "\n" +
-          "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines：每个输入块对应一条独立、合法的 JSON 记录，并单独占一行，形状严格如下：\n" +
-          '{"id":"原始id","text":"该id对应的译文"}\n' +
+          (hasMedia
+            ? "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines：每个输入块对应一条独立、合法的 JSON 记录，并单独占一行：\n" +
+              '- 普通文本/图注块：{"id":"原始id","text":"该id对应的译文"}\n' +
+              '- 表格（table_cells）与图片（image_labels）块：{"id":"T1","cells":[[1,"译文"]]}\n'
+            : "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines：每个输入块对应一条独立、合法的 JSON 记录，并单独占一行，形状严格如下：\n" +
+              '{"id":"原始id","text":"该id对应的译文"}\n') +
           "不要添加外层对象、外层数组或 `translations` 字段。必须按输入顺序一次性输出全部记录，不要输出解释或其他文字。译文内部的换行必须写成 JSON 转义 `\\n`；TeX 反斜杠必须转义为两个反斜杠。\n\n" +
           this.layout.manualTableInstruction(records) +
           "输入文本块 JSON：\n" + this.layout.formatRequestBlocks(blocks, records.requestCode)
@@ -503,6 +508,7 @@
       const received = this.layout.normalizeManualTranslations(records, responses);
       const missingRecords = records.filter(record => !received[record.id]);
       const missing = missingRecords.map(record => this.layout.manualRecordPayload(record));
+      const hasMedia = missingRecords.some(record => ["table_cells", "image_labels"].includes(record.type));
       return (
         `上一轮排版译文未能通过校验，仍缺少以下文本块。请一次性只翻译这些块，目标语言为 ${settings.targetLanguage}。\n\n` +
         "【核心约束】\n" +
@@ -510,8 +516,12 @@
         "2. 严格保留每个原始 id，行内公式、变量、引用序号、数值和单位必须原样保留，TeX 反斜杠必须转义为双反斜杠。\n" +
         "多行 Keywords/Key words/关键词列表必须按原顺序逐条保留换行，不得连写成一段。\n" +
         C.SYMBOL_DEFINITION_LINE_BREAK_RULE.zh + "\n" +
-        "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines，每个缺失块对应一条独立 JSON 记录并单独占一行：\n" +
-        '{"id":"原始id","text":"该id对应的译文"}\n' +
+        (hasMedia
+          ? "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines，每个缺失块对应一条独立 JSON 记录并单独占一行：\n" +
+            '- 普通文本/图注块：{"id":"原始id","text":"该id对应的译文"}\n' +
+            '- 表格（table_cells）与图片（image_labels）块：{"id":"T1","cells":[[1,"译文"]]}\n'
+          : "3. 请只输出一个 `text` 代码块。代码块内使用 JSON Lines，每个缺失块对应一条独立 JSON 记录并单独占一行：\n" +
+            '{"id":"原始id","text":"该id对应的译文"}\n') +
         "不要添加外层对象、外层数组或 `translations` 字段，不要输出解释或其他文字。译文内部的换行必须写成 JSON 转义 `\\n`；TeX 反斜杠必须转义为两个反斜杠。\n\n" +
         this.layout.manualTableInstruction(missingRecords, records.requestCode) +
         "缺失文本块 JSON：\n" + this.layout.formatRequestBlocks(missing, records.requestCode)

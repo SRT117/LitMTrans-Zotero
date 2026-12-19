@@ -797,6 +797,49 @@ module.exports = function(env) {
     assert.equal(pairs("See https://example.test/resource?step=1. We measured 1.5 GPa.", "见链接。测得 1.5 GPa。").length, 2);
   }
 
+  function nativePDFHighlightsMatchCidEntitiesAndShortFormulaSentences() {
+    const scope = { LitMTrans: {}, Intl };
+    vm.runInNewContext(fs.readFileSync(path.join(root, "src/sentence-highlight.js"), "utf8"), scope);
+    const SH = scope.LitMTrans.SentenceHighlight;
+    const pageBox = { left: 0, top: 0, width: 500, height: 700 };
+    const mkIndex = lines => SH.pdfContentIndex(lines.map((str, i) => ({
+      str, hasEOL: true, transform: [1, 0, 0, 1, 50, 100 + i * 20], width: 350, height: 12
+    })), { width: 500, height: 700, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+
+    // 1. 含 (cid:N) 的原文段落（如积分号/撇号）应能直接命中原文 PDF，且不污染数字锚点。
+    const sourceText = "where v · u is the inner product. Here, H = (cid:8) PbPa ρ−1 dp is the enthalpy difference at the bubble surface.";
+    const translatedText = "其中 [v1] 为内积。这里，H [v2] P [v3] P dp 是气泡表面的焓差。";
+    const aligned = SH.pairs(SH.nativeSentenceText(sourceText), SH.nativeSentenceText(translatedText));
+    assert.equal(aligned.length, 2);
+    const srcIdx = mkIndex([
+      "where v · u is the inner product. Here, H = PbPa ρ−1 dp",
+      "is the enthalpy difference at the bubble surface."
+    ]);
+    const box = [.08, .10, .85, .22];
+    const secondSrc = sourceText.slice(aligned[1].sourceStart, aligned[1].sourceEnd).trim();
+    assert.equal(SH.pdfMatches(srcIdx, secondSrc, box, pageBox, true).length, 1);
+
+    // 2. 历史缓存译文含 HTML 实体（如 &amp;）与短中文公式句（<12 字符但含中文）均应命中译文 PDF。
+    const trIdx = mkIndex([
+      "根据 Fujikawa & Akamatsu (1980)，其中 h 是传热系数。",
+      "令 F(t) = f(t − R/C)。"
+    ]);
+    assert.equal(SH.pdfMatches(trIdx, "根据 Fujikawa &amp; Akamatsu (1980)，其中 [v1] 是传热系数。", box, pageBox, true).length, 1);
+    assert.equal(SH.pdfMatches(trIdx, "其中 [v1] 是传热系数。", null, pageBox, true).length, 1);
+    assert.equal(SH.pdfMatches(trIdx, "令 F [v1] t [v2] f [v3] t [v4] R [v5] C [v6] 。", box, pageBox, true).length, 1);
+
+    // 3. 多句段落通过 pdfParagraphMatches(..., true) 同时支持原生槽位与剩余句恢复。
+    const paraIdx = mkIndex([
+      "First sentence stays exact.",
+      "Second sentence has Sˇimon et al. (2013) with unusual glyph order."
+    ]);
+    const paraMatches = SH.pdfParagraphMatches(paraIdx, [
+      { text: "First sentence stays exact.", box },
+      { text: "Second sentence has ˇSimon et al. (2013) with unusual glyph order.", box }
+    ], pageBox, true);
+    assert.deepEqual(paraMatches.map(hits => hits.length), [1, 1]);
+  }
+
   return { onlyRegisteredComparisonReadersAreAttached, backgroundDrawPreservesBookkeepingAndDrawingChain,
     privateRenderTaskRecolorsRescaledTranslationImages,
     rotatedComparisonPagesKeepHostRendering,
@@ -810,5 +853,6 @@ module.exports = function(env) {
     renderLifecyclePreservesCallbacksAndReleasesHooks, pendingReaderCannotAttachAfterDisposal,
     alignScientificSentencesWithoutGuessingAfterSentenceCountChanges, detailsTakePrecedenceOverSentenceHighlighting,
     sentenceMarksFollowPaperThemesAndLineGeometry, pdfHighlightsMatchEnglishSpellingVariantsWithinTheBlock,
-    sentenceAlignmentSkipsCitationSuperscriptsAndLegacyPDFPunctuation, citationLabelsDoNotOverrideScientificNumbers };
+    sentenceAlignmentSkipsCitationSuperscriptsAndLegacyPDFPunctuation, citationLabelsDoNotOverrideScientificNumbers,
+    nativePDFHighlightsMatchCidEntitiesAndShortFormulaSentences };
 };

@@ -8,9 +8,11 @@ Zotero 插件以 XPI 分发，不需要购买代码签名证书。项目使用 M
 
 准备打Tag、发布Release或更新国内渠道前，先向用户说明以下三项的核验结果和未完成项。不要将本地快照或清单格式检查当作线上核验。后续版本继续检查未完成项。
 
-- [ ] **Gitee合并与更新入口**：读取最新Gitee `main`，用待发布提交预演合并。本地旧快照`8f9ec32`曾在`update.json`发生冲突。同步源码时保留国内现有更新清单，等新版XPI上传并核对下载地址和SHA-256后再切换。
-- [ ] **国内BabelDoc附件**：确认工作流使用`docs/parser-models-gitee.json`，未回退到GitHub清单。逐一核对GitCode通用资源ZIP及五个平台运行时ZIP能否公开下载，实际大小和SHA-256是否与清单一致。
-- [ ] **macOS运行时源码材料**：对照实际分发的两个macOS运行时，补齐含GPL组件的FFmpeg和对应版本OpenCV的源码、构建材料和许可说明，确认组合许可边界及源码附件公开下载地址。同步修正`docs/licensing/babeldoc-parser.md`中的旧版在线依赖安装描述。
+- [x] **Gitee合并与更新入口**：已核验线上最新Gitee `main`（`cc08943`）与待发布提交无合并冲突；`.github/workflows/publish-gitee.yml`已改为同步源码时强制保留Gitee现有`update.json`，仅在无其他冲突时推送，待新版XPI上传并校验后再切换。
+- [x] **国内BabelDoc附件**：已确认工作流使用`docs/parser-models-gitee.json`；已通过云端服务器完成GitHub通用资源ZIP、GitCode通用资源ZIP及五个平台运行时ZIP（含新版无FFmpeg的两个macOS运行时）的未登录公开下载、大小与SHA-256全量核验。本次保留现有`litmtrans-babeldoc-parser-assets-v1.zip`不重打包。
+- [x] **macOS运行时源码材料**：已通过GitHub Actions（run `50472835091`）以`-DWITH_FFMPEG=OFF`从`opencv-python-headless` 5.1.0.95上游源码重编译macOS ARM64与x64运行时，经`otool -L`核验零Homebrew/FFmpeg动态库；已修正`docs/licensing/babeldoc-parser.md`，并已将精简重构后的`litmtrans-babeldoc-sources-2.1.9.zip`上传至GitCode `babeldoc-parser-v1`且完成线上未登录SHA-256复验。（发版前保持对工作脚本引用AGPL/GPL依赖组合许可边界的关注。）
+- [ ] **重新打包上传`litmtrans-source-2.1.9.zip`**：待全部2.1.9功能修改并最终提交后，重新生成正式版插件源码归档并替换上传至GitCode的`babeldoc-parser-v1`（现有12月8日附件已过期）。
+- [ ] **隔离Zotero端到端实测与CI全绿**：全部改动最终提交并推送`origin/main`后，确认三系统CI全绿，并用最终XPI在隔离环境中完成`npm run dev:new-user`（BabelDoc首次下载与本地解析）和`npm run dev:upgrade`（老版本升级与旧缓存兼容性）实测，再推送`v2.1.9` Tag。
 
 ## 1. 可选：补 README 截图
 
@@ -158,7 +160,7 @@ GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包。Git
 Gitee继续提供插件XPI和更新清单；BabelDoc离线资源使用GitCode Release附件。每个通用资源包和平台运行时各上传一个完整ZIP，保留旧清单仍引用的资产。
 
 1. 为每个平台准备装好依赖的独立Python目录，记录所用wheel版本并保留许可文件。转分发BabelDOC、PyMuPDF与MuPDF时随发行资产提供与实际版本对应的源码，并在附件说明中标明源码和许可证的获取位置。工作脚本直接导入这些库，发布前确认组合许可边界；插件主体的MIT声明不替代这些组件的许可。先在目标平台验证工作脚本可以导入依赖并处理样例PDF。
-   当前2.1.9离线运行时的源码材料位于`dist/babeldoc-parser/litmtrans-babeldoc-sources-2.1.9.zip`，包含部分依赖源码及五个平台的Python依赖版本清单。macOS运行时内FFmpeg启用了GPL组件，且实际OpenCV版本与其他平台不同；发布前须补齐对应源码和构建材料，并确认组合许可边界与源码附件的公开下载地址。
+   当前2.1.9离线运行时的源码材料位于`litmtrans-babeldoc-sources-2.1.9.zip`，包含BabelDOC 0.6.4、PyMuPDF/MuPDF 1.28.2、Levenshtein 0.27.6、全平台统一的`opencv-python-headless` 5.1.0.95、Windows/Linux随包LGPL FFmpeg源码、五个平台的Python依赖版本清单，以及macOS无FFmpeg OpenCV的构建参数与链接核验记录。发布前须确认最新源码附件已上传至GitCode公开地址，并最终确认工作脚本引用AGPL/GPL组件的组合许可边界。
 2. 在已生成通用资源ZIP的输出目录调用 `python scripts/build-babeldoc-parser-package.py --offline-base-url <GitCode Release附件下载路径> --runtime windows-x64=<Python目录>`，重复传入`--runtime`覆盖其余平台。脚本生成完整运行时ZIP和`parser-models-offline.json`，清单记录每个ZIP的GitCode下载地址、大小和SHA-256。
 3. 将通用资源ZIP和全部平台运行时ZIP上传至对应GitCode Release，保证清单中的地址与实际附件一致。将生成的清单保存为`docs/parser-models-gitee.json`供Gitee更新工作流使用。
 4. 在未登录状态检查所有附件可下载，并核对大小和SHA-256。验证普通网络下首次安装，以及中断下载后恢复、无海外网络时的解析和PDF输出。

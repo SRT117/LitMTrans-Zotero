@@ -10569,14 +10569,37 @@
     if (!modelPage) return;
     const opposite = pane === "translation" ? "source" : "translation";
     const pairs = [];
+    let paragraphIndex = 0;
     for (const block of modelPage.blocks) {
       if (!block.translatable || !block.text || !block.translatedText || !block.bbox?.length) continue;
       const box = block.bbox.map((value, index) => value / (index % 2 ? modelPage.height : modelPage.width));
       if (pane === "source" && !SentenceHighlight.contains(box, point, .018)) continue;
-      const translation = block.translatedText.replace(/<\/?(?:sup|sub|strong|em|b|i)>/gi, "");
+      const translation = SentenceHighlight.decodeEntities(block.translatedText.replace(/<\/?(?:sup|sub|strong|em|b|i)>/gi, ""));
       const { nativeSentenceText } = SentenceHighlight;
-      for (const pair of SentenceHighlight.pairs(nativeSentenceText(block.text), nativeSentenceText(translation))) {
-        pairs.push({ source: { text: block.text.slice(pair.sourceStart, pair.sourceEnd).trim(), box }, translation: { text: translation.slice(pair.start, pair.end).trim(), box } });
+      const aligned = SentenceHighlight.pairs(nativeSentenceText(block.text), nativeSentenceText(translation));
+      if (!aligned.length) continue;
+      const currentParagraph = aligned.length > 1 ? paragraphIndex++ : undefined;
+      const allowFallback = aligned.length === 1;
+      const sourceOccurrences = new Map();
+      const translationOccurrences = new Map();
+      const group = [];
+      for (const pair of aligned) {
+        const sourceText = block.text.slice(pair.sourceStart, pair.sourceEnd).trim();
+        const translationText = translation.slice(pair.start, pair.end).trim();
+        const sourceOcc = sourceOccurrences.get(sourceText) || 0;
+        sourceOccurrences.set(sourceText, sourceOcc + 1);
+        const translationOcc = translationOccurrences.get(translationText) || 0;
+        translationOccurrences.set(translationText, translationOcc + 1);
+        const entry = {
+          group,
+          localIndex: group.length,
+          source: { text: sourceText, box, occurrence: sourceOcc, allowFallback, region: Boolean(pair.region),
+            ...(currentParagraph !== undefined && { paragraphIndex: currentParagraph }) },
+          translation: { text: translationText, box, occurrence: translationOcc, allowFallback, region: Boolean(pair.region),
+            ...(currentParagraph !== undefined && { paragraphIndex: currentParagraph }) }
+        };
+        group.push(entry);
+        pairs.push(entry);
       }
     }
     const request = ++sentenceHighlightRequest;
@@ -10584,7 +10607,14 @@
       const found = await hostCall("reader-sentence-highlight", { pane, page, point, native: true, candidates: pairs.map(pair => pair[pane]) });
       if (request !== sentenceHighlightRequest) return;
       const match = found && pairs[found.index];
-      await hostCall("reader-sentence-highlight", match ? { pane: opposite, page, native: true, candidates: [match[opposite]] } : { pane: opposite });
+      const oppositePayload = match
+        ? {
+          pane: opposite, page, native: true,
+          targetIndex: match.localIndex,
+          candidates: match.group.map(item => ({ ...item[opposite], allowFallback: true }))
+        }
+        : { pane: opposite };
+      await hostCall("reader-sentence-highlight", oppositePayload);
     } catch (_) {}
   }
 

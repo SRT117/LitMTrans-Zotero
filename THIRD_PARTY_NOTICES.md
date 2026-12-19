@@ -39,6 +39,14 @@ clipper-lib and js-yaml; their Apache-2.0, Boost-1.0 and MIT notices are in
 tiny model files are downloaded from their upstream services on first use;
 their MIT and Apache-2.0 notices are retained in the same directory.
 
+The optional BabelDOC local PDF parser is not bundled in the XPI (only the
+worker script `src/babeldoc-worker.py` is packaged). Its model weights, fonts,
+CMap/tokenization data, and platform Python runtimes (including BabelDOC,
+PyMuPDF/MuPDF, Levenshtein, and OpenCV/FFmpeg) are distributed separately and
+downloaded on demand; their licenses (including AGPL-3.0, GPL, Apache-2.0, and
+SIL OFL 1.1) and source availability notes are documented in
+`docs/licensing/babeldoc-parser.md`.
+
 The optional acquisition runtime is not bundled in the XPI. Its pinned Python,
 uv, pip, ScanSci, and dependency-installation boundaries are described in
 `docs/licensing/acquisition-runtime.md`. Runtime files are fetched from their

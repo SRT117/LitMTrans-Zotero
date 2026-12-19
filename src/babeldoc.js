@@ -306,7 +306,7 @@
 
   class BabelDocService {
     static defaultModel = DEFAULT_MODEL;
-    static nativeRenderVersion = 7;
+    static nativeRenderVersion = 8;
     constructor(storage, deps = {}) {
       this.storage = storage;
       this.deps = deps;

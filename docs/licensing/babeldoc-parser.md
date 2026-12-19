@@ -5,12 +5,12 @@
 | 组件 | 许可与来源 |
 | --- | --- |
 | BabelDOC 0.6.4 | [AGPL-3.0](https://github.com/funstory-ai/BabelDOC/blob/v0.6.4/LICENSE)，由[PyPI 0.6.4](https://pypi.org/project/BabelDOC/0.6.4/#files)提供。 |
-| PyMuPDF及MuPDF | 离线运行时使用PyMuPDF 1.28.2及MuPDF 1.28.2，采用AGPL-3.0或商业许可；在线安装版本由依赖解析决定。[上游许可](https://pymupdf.io/licensing) |
+| PyMuPDF及MuPDF | 离线运行时使用PyMuPDF 1.28.2及MuPDF 1.28.2，采用AGPL-3.0或商业许可。[上游许可](https://pymupdf.io/licensing) |
 | Levenshtein | 离线运行时包含0.27.6，GPL-2.0-or-later。[上游源码及许可](https://pypi.org/project/Levenshtein/0.27.6/) |
 | DocLayout-YOLO ONNX权重 | [ONNX转换版本](https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx)与[原始权重](https://huggingface.co/juliozhao/DocLayout-YOLO-DocStructBench)均标注Apache-2.0。随包ONNX文件的SHA-256为`fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21`，与转换版本一致。[上游代码](https://github.com/opendatalab/DocLayout-YOLO)随其自身许可提供。 |
 | CMap和分词数据 | CMap JSON来自[BabelDOC-Assets](https://github.com/funstory-ai/BabelDOC-Assets/tree/main/cmap)，Adobe上游资源的版权及许可见[Adobe CMap Resources](https://github.com/adobe-type-tools/cmap-resources/blob/master/LICENSE.md)。分词数据采用[tiktoken的o200k_base](https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py)，tiktoken的许可证随对应Python包保留。 |
 | LitMTrans工作脚本 | 对应源码为2.1.9的`src/babeldoc-worker.py`，构建入口为`scripts/build-babeldoc-parser-package.py`，两者也收录在源码附件。 |
-| OpenCV及随包FFmpeg | Windows、Linux运行时包含`opencv-python-headless` 5.1.0.95；macOS ARM64包含5.0.0.93，macOS x64包含4.11.0.86。OpenCV采用Apache-2.0。macOS两个运行时中的FFmpeg均启用GPL组件，不能一概视为LGPL；各平台FFmpeg及其依赖的实际构建来源和对应源码仍须核对。上游许可文件位于运行时的`cv2/LICENSE*.txt`。 |
+| OpenCV及随包FFmpeg | 五个平台运行时均使用`opencv-python-headless` 5.1.0.95（OpenCV采用Apache-2.0）。Windows、Linux运行时随包FFmpeg为LGPL构型（Windows对应`opencv_3rdparty`构建，Linux对应FFmpeg 9.0.2），对应源码已收录在源码附件；macOS ARM64与x64运行时由上游`opencv-python-headless` 5.1.0.95源码以`-DWITH_FFMPEG=OFF`及内置宽松许可编解码器编译，不含FFmpeg及任何Homebrew GPL/LGPL动态库，仅链接macOS系统库。上游许可文件位于运行时的`cv2/LICENSE*.txt`。 |
 
 离线运行时对应的BabelDOC、PyMuPDF、MuPDF及Levenshtein源码应与运行时一起提供；具体版本和校验值见发布附件的源码清单。工作脚本直接使用BabelDOC和PyMuPDF，独立进程调用本身不能确定组合许可边界，发布前需对实际分发方案确认该边界。
 

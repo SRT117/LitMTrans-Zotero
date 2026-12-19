@@ -9,7 +9,7 @@
       title: "欢迎使用LitMTrans",
       paragraphs: Object.freeze([
         "LitMTrans是一个免费的开源项目；日常使用网页模式时，翻译和问答也免费。(取决于DeepSeek官方)",
-        "LitMTrans支持使用MinerU或PaddleOCR解析文献。首次使用前，请在设置中选择解析服务，并配置对应的访问令牌。",
+        "LitMTrans支持使用MinerU或PaddleOCR解析文献。首次使用前，请在设置中选择解析服务，并配置对应的访问令牌。若选择本地解析，则无需配置访问令牌，但是部分功能会不支持，本地解析无法处理扫描件。",
         "程序内置DeepSeek网页模式，扫码登录后即可使用官方免费问答。若需要使用其他AI服务，可以切换到API模式；API模式需要自行配置API密钥，费用由用户自行承担，LitMTrans本身不收取任何费用。"
       ]),
       calloutTitle: "开始使用",

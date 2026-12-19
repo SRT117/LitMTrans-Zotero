@@ -226,11 +226,63 @@
   }
 
   const pdfCitation = /\[[\d\s,，;；\-–—]+\]|【[\d\s,，;；\-–—]+】|[⁰¹²³⁴⁵⁶⁷⁸⁹]+/gu;
-  const formulaSlot = /\[v\d+\]/gi;
+  const nativeSlot = /\[v\d+\]|\(cid:\d+\)|\uFFFD/gi;
+  const cjkChar = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+
+  function decodeEntities(text) {
+    return String(text || "")
+      .replace(/&#x([0-9a-f]+);/gi, (match, code) => {
+        const point = Number.parseInt(code, 16);
+        return Number.isFinite(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+      })
+      .replace(/&#(\d+);/g, (match, code) => {
+        const point = Number(code);
+        return Number.isFinite(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+      })
+      .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'")
+      .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&amp;/gi, "&");
+  }
 
   function nativeSentenceText(text) {
     return text.replace(pdfCitation, value => " ".repeat(value.length))
-      .replace(formulaSlot, value => " ".repeat(value.length));
+      .replace(nativeSlot, value => " ".repeat(value.length));
+  }
+
+  function slotWeight(text) {
+    const cjk = (text.match(cjkChar) || []).length;
+    return text.length + cjk * 2;
+  }
+
+  function* slotPDFRanges(pageKey, parts, maxGap = 36) {
+    const first = parts[0];
+    let searchFrom = 0;
+    while (searchFrom <= pageKey.length - first.length) {
+      const start = pageKey.indexOf(first, searchFrom);
+      if (start < 0) break;
+      let steps = 0;
+      const matchFrom = (partIndex, cursor) => {
+        if (partIndex === parts.length) return cursor;
+        if (++steps > 200) return -1;
+        const part = parts[partIndex];
+        let from = cursor;
+        const limit = Math.min(pageKey.length - part.length, cursor + maxGap);
+        while (from <= limit) {
+          const offset = pageKey.indexOf(part, from);
+          if (offset < 0 || offset > limit) break;
+          const end = matchFrom(partIndex + 1, offset + part.length);
+          if (end >= 0) return end;
+          from = offset + 1;
+        }
+        return -1;
+      };
+      const end = matchFrom(1, start + first.length);
+      if (end >= 0) {
+        yield { index: start, 0: pageKey.slice(start, end) };
+        searchFrom = end;
+      } else {
+        searchFrom = start + 1;
+      }
+    }
   }
 
   function pdfReferences(text) {
@@ -394,7 +446,8 @@
   }
 
   function pdfMatchRanges(index, text, box, pageBox, native) {
-    const key = normalize(text);
+    const decoded = decodeEntities(text);
+    const key = normalize(decoded);
     if (!index || !key) return [];
     const exact = findPDFRanges(index, index.key, key, box, pageBox);
     if (exact.length) return exact;
@@ -402,14 +455,13 @@
       const citationFree = index.citationFree ||= pdfKeyOffsets(index.text.replace(pdfCitation, value => " ".repeat(value.length)));
       const withOffsets = { ...index, offsets: citationFree.offsets };
       const pageKey = citationFree.key;
-      const query = text.replace(pdfCitation, "");
-      const parts = query.split(formulaSlot).map(normalize).filter(Boolean);
+      const query = decoded.replace(pdfCitation, "");
+      const parts = query.split(nativeSlot).map(normalize).filter(Boolean);
       if (parts.length === 1) {
         const citationMatches = parts[0] ? findPDFRanges(withOffsets, pageKey, parts[0], box, pageBox) : [];
         if (citationMatches.length) return citationMatches;
-      } else if (parts.join("").length >= 12) {
-        const pattern = new RegExp(parts.join(".{0,24}?"), "gu");
-        const matches = measurePDFRanges(withOffsets, pageKey.matchAll(pattern), box, pageBox);
+      } else if (parts.length > 1 && slotWeight(parts.join("")) >= (box ? 6 : 12)) {
+        const matches = measurePDFRanges(withOffsets, slotPDFRanges(pageKey, parts), box, pageBox);
         if (matches.length) return matches;
       }
     }
@@ -421,18 +473,19 @@
     return variants.length === 1 ? variants : [];
   }
 
-  function pdfParagraphMatches(index, candidates, pageBox) {
+  function pdfParagraphMatches(index, candidates, pageBox, native = false) {
     if (index && candidates.length > 1) {
       const { box } = candidates[0];
       const paragraph = pdfParagraphSentences(index, box, pageBox);
       if (paragraph.length === candidates.length) {
-        return paragraph.map(({ start, end }) => {
+        const mapped = paragraph.map(({ start, end }) => {
           const rects = pdfRects(index, start, end, pageBox).filter(rect => pdfRectInBox(rect, box));
           return rects.length ? [rects] : [];
         });
+        if (mapped.every(hits => hits.length)) return mapped;
       }
     }
-    const ranges = candidates.map(({ text, box }) => pdfMatchRanges(index, text, box, pageBox));
+    const ranges = candidates.map(({ text, box }) => pdfMatchRanges(index, text, box, pageBox, native));
     return pdfRemainingSentence(index, candidates, ranges, pageBox);
   }
 
@@ -610,5 +663,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
 })(this);

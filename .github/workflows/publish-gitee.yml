@@ -88,8 +88,23 @@ jobs:
           export GIT_CONFIG_VALUE_0="Authorization: Basic $GITEE_BASIC"
           if retry git ls-remote --exit-code --heads gitee main >/dev/null 2>&1; then
             retry git fetch -4 gitee main
-            git checkout -B gitee-sync FETCH_HEAD
-            git merge --no-edit --no-ff "$RELEASE_TAG"
+            GITEE_BASE="$(git rev-parse FETCH_HEAD)"
+            git checkout -B gitee-sync "$GITEE_BASE"
+            # 同步源码时保留 Gitee 现有更新清单，待新版 XPI 上传校验后再由发布脚本切换。
+            if ! git merge --no-commit --no-ff "$RELEASE_TAG"; then
+              git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1
+            fi
+            if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+              if git cat-file -e "${GITEE_BASE}:update.json" 2>/dev/null; then
+                git checkout "$GITEE_BASE" -- update.json
+              fi
+              unmerged="$(git diff --name-only --diff-filter=U)"
+              if [ -n "$unmerged" ]; then
+                echo "Merge conflict outside update.json: $unmerged" >&2
+                exit 1
+              fi
+              git commit --no-edit
+            fi
           else
             git checkout -B gitee-sync "$RELEASE_TAG"
           fi

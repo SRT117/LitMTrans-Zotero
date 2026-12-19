@@ -3156,7 +3156,438 @@ async function testDocumentCleanupRemovesGeneratedPDFsAndFontOnly() {
   assert.equal(callbacks, 1, 'partial cleanup must not trigger attachment removal');
 }
 
+async function testMinerUReadingOrderAndLegacyFallback() {
+  const storage = new MemoryStorage();
+  const service = new LayoutTranslationService(storage, { getSettings: () => ({ targetLanguage: "简体中文" }) });
+  const mineruPage = {
+    page_size: [612, 792],
+    preproc_blocks: [
+      { index: 1, type: "title", bbox: [45, 423, 143, 435], lines: [{ spans: [{ type: "text", content: "INTRODUCTION" }] }] },
+      { index: 2, type: "text", bbox: [45, 446, 290, 578], lines: [{ spans: [{ type: "text", content: "Left column first paragraph." }] }] },
+      { index: 3, type: "text", bbox: [45, 578, 290, 675], lines: [{ spans: [{ type: "text", content: "Ends with microsec-" }] }] },
+      { index: 4, type: "text", bbox: [304, 423, 549, 483], lines: [{ spans: [{ type: "text", content: "onds after detonation." }] }] },
+      {
+        index: 6, type: "table", bbox: [45, 80, 550, 220], lines: [],
+        blocks: [
+          { index: 5, type: "table_caption", bbox: [45, 60, 200, 76], lines: [{ spans: [{ type: "text", content: "Table 1" }] }] },
+          { index: 6, type: "table_body", bbox: [45, 80, 550, 200], image_path: "images/t1.png", lines: [] },
+          { index: 7, type: "table_footnote", bbox: [45, 202, 400, 220], lines: [{ spans: [{ type: "text", content: "Note. Footnote text." }] }] }
+        ]
+      }
+    ]
+  };
+  const flat = service.flattenPage(mineruPage, 0, "doc-mineru", {});
+  const translatableIDs = flat.blocks.filter(block => block.translatable).map(block => block.id);
+  assert.deepEqual(translatableIDs, ["p001_b0001", "p001_b0002", "p001_b0003", "p001_b0004", "p001_c0005", "p001_c0006"],
+    "MinerU 页面应遵循 index 阅读顺序，同时保持块 ID 不变");
+
+  const legacyPage = {
+    page_size: [612, 792],
+    preproc_blocks: [
+      { type: "text", bbox: [45, 300, 290, 360], lines: [{ spans: [{ type: "text", content: "Lower block" }] }] },
+      { type: "text", bbox: [45, 100, 290, 160], lines: [{ spans: [{ type: "text", content: "Upper block" }] }] }
+    ]
+  };
+  const legacyFlat = service.flattenPage(legacyPage, 0, "doc-legacy", {});
+  assert.deepEqual(legacyFlat.blocks.map(block => block.text), ["Upper block", "Lower block"],
+    "缺少 index 元数据的旧布局仍回退坐标排序");
+}
+
+async function testExtractRecordsDefersInterruptingCaptionsAndSplitChunks() {
+  const storage = new MemoryStorage();
+  const service = new LayoutTranslationService(storage, { getSettings: () => ({ targetLanguage: "简体中文" }) });
+  const layout = {
+    pages: [
+      {
+        page_size: [612, 792],
+        preproc_blocks: [
+          { index: 1, type: "text", bbox: [45, 500, 290, 650], lines: [{ spans: [{ type: "text", content: "This behavior is related" }] }] },
+          {
+            index: 2, type: "chart", bbox: [304, 80, 550, 260], lines: [],
+            blocks: [{ index: 3, type: "chart_caption", bbox: [304, 262, 550, 290], lines: [{ spans: [{ type: "text", content: "Fig. 2 Experimental oscillograms." }] }] }]
+          },
+          { index: 4, type: "text", bbox: [304, 300, 550, 480], lines: [{ spans: [{ type: "text", content: "to specific features of the scheme. Moreover, the measure-" }] }] }
+        ]
+      },
+      {
+        page_size: [612, 792],
+        preproc_blocks: [
+          {
+            index: 2, type: "table", bbox: [45, 80, 550, 240], lines: [],
+            blocks: [
+              { index: 1, type: "table_caption", bbox: [45, 60, 200, 76], lines: [{ spans: [{ type: "text", content: "Table 1" }] }] },
+              { index: 3, type: "table_footnote", bbox: [45, 244, 480, 268], lines: [{ spans: [{ type: "text", content: "Note. Mean particle size." }] }] }
+            ]
+          },
+          { index: 4, type: "text", bbox: [45, 280, 290, 380], lines: [{ spans: [{ type: "text", content: "ment conductors may experience deformation." }] }] },
+          { index: 5, type: "title", bbox: [45, 400, 290, 420], lines: [{ spans: [{ type: "text", content: "DISCUSSION" }] }] }
+        ]
+      }
+    ]
+  };
+  const records = await service.extractRecords("doc-float", layout, {});
+  assert.deepEqual(records.map(record => record.id), [
+    "p001_b0001", "p001_b0003", "p002_b0003", "p001_c0002", "p002_c0001", "p002_c0002", "p002_b0004"
+  ], "跨栏与跨页浮动图注应后移至续写正文之后，使断句紧邻");
+
+  // BabelDoc 浮动表格单元格（table_text）夹在跨页断句之间时，整张表格应保持单元格相对顺序整体后移。
+  const babelDocID = "doc-babel-float";
+  const babelRaw = {
+    pages: [
+      {
+        blocks: [
+          { id: "p001-b0001", bbox: [40, 500, 280, 620], text: "Chromogenic detection was then", nativeText: "Chromogenic detection was then" },
+          { id: "p002-b0001", bbox: [40, 60, 500, 80], text: "Table 1 Summary", nativeText: "Table 1 Summary" },
+          { id: "p002-b0002", bbox: [40, 90, 200, 110], text: "Column A", nativeText: "Column A", tablePosition: [0, 0, 0] },
+          { id: "p002-b0003", bbox: [210, 90, 400, 110], text: "Column B", nativeText: "Column B", tablePosition: [0, 0, 1] },
+          { id: "p002-b0004", bbox: [40, 260, 280, 340], text: "conducted by addition of substrate.", nativeText: "conducted by addition of substrate." }
+        ]
+      }
+    ]
+  };
+  await storage.writeJSON(storage.path(babelDocID, "parser-source", "babeldoc", "babeldoc-result.json"), babelRaw);
+  const babelLayout = {
+    pages: [
+      {
+        parser_schema: "litmtrans-document-v1",
+        page_size: [612, 792],
+        preproc_blocks: [
+          { type: "text", bbox: [40, 500, 280, 620], parser: { schema: "litmtrans-document-v1", id: "p001-b0001", readingOrder: 0, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Chromogenic detection was then" }] }] },
+          { type: "table_caption", bbox: [40, 60, 500, 80], parser: { schema: "litmtrans-document-v1", id: "p002-b0001", readingOrder: 1, translatable: true, semanticRole: "table_caption", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Table 1 Summary" }] }] },
+          { type: "text", bbox: [40, 90, 200, 110], parser: { schema: "litmtrans-document-v1", id: "p002-b0002", readingOrder: 2, translatable: true, semanticRole: "table_text", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Column A" }] }] },
+          { type: "text", bbox: [210, 90, 400, 110], parser: { schema: "litmtrans-document-v1", id: "p002-b0003", readingOrder: 3, translatable: true, semanticRole: "table_text", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Column B" }] }] },
+          { type: "text", bbox: [40, 260, 280, 340], parser: { schema: "litmtrans-document-v1", id: "p002-b0004", readingOrder: 4, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "conducted by addition of substrate." }] }] }
+        ]
+      }
+    ]
+  };
+  const babelRecords = await service.extractRecords(babelDocID, babelLayout, {}, { translateTables: true });
+  assert.deepEqual(babelRecords.map(record => record.id), [
+    "p001-b0001", "p002-b0004", "p002-b0001", "p002-b0002", "p002-b0003"
+  ], "BabelDoc 浮动表格单元格不应阻断跨页断句顺排，且单元格相对顺序保持不变");
+
+  // BabelDoc 同行被错误拆分成不同类型的图注/表注碎片不得触发浮动避让。
+  const inlineSplitDocID = "doc-babel-inline-caption";
+  const inlineSplitRaw = {
+    pages: [
+      {
+        blocks: [
+          { id: "p001-b0001", bbox: [114.5, 241.4, 150.7, 251.0], text: "Fig. 4. QS", nativeText: "Fig. 4. QS" },
+          { id: "p001-b0002", bbox: [151.2, 241.4, 326.1, 249.4], text: "P data for 15 tests. Each test shows data from two", nativeText: "P data for 15 tests. Each test shows data from two" },
+          { id: "p001-b0003", bbox: [329.5, 241.4, 355.8, 249.4], text: "sensors.", nativeText: "sensors." },
+          { id: "p001-b0004", bbox: [68.6, 547.8, 296.8, 558.9], text: "Figure 5 shows the measured shock particle velocity", nativeText: "Figure 5 shows the measured shock particle velocity" },
+          { id: "p001-b0005", bbox: [67.0, 587.8, 255.9, 597.6], text: "TABLE I. Hugoniot parameters obtained in this expe", nativeText: "TABLE I. Hugoniot parameters obtained in this expe" },
+          { id: "p001-b0006", bbox: [256.1, 587.8, 278.9, 595.9], text: "riment.", nativeText: "riment." }
+        ]
+      }
+    ]
+  };
+  await storage.writeJSON(storage.path(inlineSplitDocID, "parser-source", "babeldoc", "babeldoc-result.json"), inlineSplitRaw);
+  const inlineSplitLayout = {
+    pages: [
+      {
+        parser_schema: "litmtrans-document-v1",
+        page_size: [612, 792],
+        preproc_blocks: [
+          { type: "text", bbox: [114.5, 241.4, 150.7, 251.0], parser: { schema: "litmtrans-document-v1", id: "p001-b0001", readingOrder: 0, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Fig. 4. QS" }] }] },
+          { type: "image_caption", bbox: [151.2, 241.4, 326.1, 249.4], parser: { schema: "litmtrans-document-v1", id: "p001-b0002", readingOrder: 1, translatable: true, semanticRole: "caption", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "P data for 15 tests. Each test shows data from two" }] }] },
+          { type: "text", bbox: [329.5, 241.4, 355.8, 249.4], parser: { schema: "litmtrans-document-v1", id: "p001-b0003", readingOrder: 2, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "sensors." }] }] },
+          { type: "text", bbox: [68.6, 547.8, 296.8, 558.9], parser: { schema: "litmtrans-document-v1", id: "p001-b0004", readingOrder: 3, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Figure 5 shows the measured shock particle velocity" }] }] },
+          { type: "table_caption", bbox: [67.0, 587.8, 255.9, 597.6], parser: { schema: "litmtrans-document-v1", id: "p001-b0005", readingOrder: 4, translatable: true, semanticRole: "caption", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "TABLE I. Hugoniot parameters obtained in this expe" }] }] },
+          { type: "text", bbox: [256.1, 587.8, 278.9, 595.9], parser: { schema: "litmtrans-document-v1", id: "p001-b0006", readingOrder: 5, translatable: true, semanticRole: "paragraph", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "riment." }] }] }
+        ]
+      }
+    ]
+  };
+  const inlineSplitRecords = await service.extractRecords(inlineSplitDocID, inlineSplitLayout, {}, { translateTables: true });
+  assert.deepEqual(inlineSplitRecords.map(record => record.id), [
+    "p001-b0001", "p001-b0002", "p001-b0003", "p001-b0004", "p001-b0005", "p001-b0006"
+  ], "同一水平行被错误分类拆分的图注/表注碎片应保持原序，不得误移");
+
+  const splitChunkInput = [
+    { id: "b1", type: "text", text: "Complete first paragraph." },
+    { id: "b2", type: "text", text: "Split across chunk boundary with measure-" },
+    { id: "b3", type: "text", text: "ment conductors remaining intact." },
+    { id: "b4", type: "text", text: "Final complete paragraph." }
+  ];
+  const groups = service.groupRecords(splitChunkInput, 0, 2);
+  assert.deepEqual(groups.map(group => group.map(record => record.id)), [["b1", "b2", "b3"], ["b4"]],
+    "分块边界命中跨块断句时应延后切分以保持句意完整");
+  const singleGroups = service.groupRecords(splitChunkInput, 0, 1);
+  assert.equal(singleGroups.length, 4, "显式单块分块（maxBlocks=1）保持逐块切分");
+}
+
+async function testFastGroupRecordsIndependentCursorMatching() {
+  const service = new LayoutTranslationService(new MemoryStorage(), {});
+  const longLead = `${"Detonation conductivity measurements [v1] reveal complex behavior across the reaction zone. ".repeat(24)}This behavior is related`;
+  const longContinuation = `to specific features of the measurement scheme and is caused by small current leads. ${"Experimental results confirm microsecond oxidation on particle surfaces. ".repeat(8)}`;
+  const records = [
+    { id: "p001_b0001", page: 1, type: "title", text: "Interaction of Aluminum with Detonation Products" },
+    { id: "p001_b0002", page: 1, type: "text", text: "Abstract with [v0] placeholder that cannot exact-match cleaned Markdown." },
+    { id: "p001_b0003", page: 1, type: "text", text: longLead },
+    { id: "p001_b0004", page: 1, type: "text", text: longContinuation },
+    { id: "p001_c0005", page: 1, type: "chart_caption", text: "Fig. 2 Experimental oscillograms obtained with different measuring cells." },
+    { id: "p002_b0001", page: 2, type: "text", text: `${"The final conclusion confirms microsecond reaction kinetics on the particle surface. ".repeat(8)}` }
+  ];
+  const fullMarkdown = [
+    "# Interaction of Aluminum with Detonation Products",
+    "Abstract with x+y formula that differs from placeholder text.",
+    "Fig. 2 Experimental oscillograms obtained with different measuring cells.",
+    records[5].text
+  ].join("\n\n");
+  const groups = service.fastGroupRecords(records, fullMarkdown);
+  const bodyGroups = groups.filter(group => group.every(record => record.type === "text"));
+  const bodyIDs = bodyGroups.flat().map(record => record.id);
+  assert.deepEqual(bodyIDs, ["p001_b0002", "p001_b0003", "p001_b0004", "p002_b0001"],
+    "未精确命中全文 Markdown 的块（如 BabelDoc [v1] 占位符或 Paddle 公式块）必须保留在原阅读顺序，不得被甩至文末");
+  const splitGroup = bodyGroups.find(group => group.some(record => record.id === "p001_b0003"));
+  assert(splitGroup && splitGroup.some(record => record.id === "p001_b0004"),
+    "fastGroupRecords 切块边界命中跨块断句时应复用 continuesSplitSentence 保持同组");
+
+  // 验证 translateTableRecords 对 BabelDoc 压缩表格输出 parts 格式且不误开 cells，以及快速模式前缀稳定性与图片补译提示词。
+  const prompts = [];
+  const promptService = new LayoutTranslationService(new MemoryStorage(), {
+    getSettings: () => ({ provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k", targetLanguage: "简体中文" }),
+    isWebEngineActive: () => false,
+    resolveConfig: config => config,
+    ensureConfiguredModel: async config => config,
+    complete: async messages => {
+      const userText = messages.at(-1).content;
+      prompts.push(userText);
+      const payload = userText.split("Input blocks JSON:\n")[1] || userText;
+      if (payload.includes('"parts"')) {
+        const rows = [{ id: "p001-b0002", parts: ["列 A", "列 B"] }];
+        if (payload.includes("p001-b0004")) rows.push({ id: "p001-b0004", text: "公式 [v1]" });
+        return { text: JSON.stringify({ translations: rows }) };
+      }
+      if (payload.includes("p001-b0001")) return { text: JSON.stringify({ translations: [{ id: "p001-b0001", text: "标题" }] }) };
+      if (payload.includes("I1")) return { text: JSON.stringify({ translations: [{ id: "I1", cells: [[1, "无需翻译"]] }], formula_replacements: [] }) };
+      return { text: JSON.stringify({ translations: [{ id: "T1", cells: [[1, "方案"], [2, "Rx, mΩ"]] }] }) };
+    }
+  });
+  await promptService.translateTableRecords(
+    [
+      { id: "p001-b0002", page: 1, type: "text", semanticRole: "table_text", babeldoc: true, table_position: [0, 0, 0], text: "Column A" },
+      { id: "p001-b0003", page: 1, type: "text", semanticRole: "table_text", babeldoc: true, table_position: [0, 0, 1], text: "Column B" }
+    ],
+    { provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k", targetLanguage: "简体中文" },
+    false, "Context markdown", "doc-table-prompt", "fp", null, null
+  );
+  assert(!prompts[0].includes('"cells":[[1,'), "BabelDoc 原生 table_text 补译不得混入 table_cells 的 cells 格式规范");
+  assert(prompts[0].includes('- Compacted blocks with "parts"'), "BabelDoc 压缩表格补译顶部格式应明确包含 parts 结构");
+  assert(prompts[0].indexOf("===== END FULL PAPER MARKDOWN =====") < prompts[0].indexOf("Table positions identify"),
+    "table_position 与 parts 细则应位于全文 Markdown 之后以保护前缀缓存");
+
+  await promptService.translateTableRecords(
+    [{ id: "t1", wireID: "T1", page: 1, type: "table_cells", cells: [[0, "Scheme"], [1, "Rx, mΩ"]] }],
+    { provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k", targetLanguage: "简体中文" },
+    false, "Context markdown", "doc-table-prompt", "fp", null, null
+  );
+  assert(prompts[1].includes('"cells":[[1,"translation"]]') && prompts[1].includes("keep pure symbols"),
+    "table_cells 补译应包含统一 cells 格式与纯符号保留说明");
+
+  // 快速模式下标题组与含占位符/压缩表格的正文组在全文 Markdown 结束前的前缀必须逐字节一致。
+  const sharedFastSettings = {
+    provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k",
+    targetLanguage: "简体中文", fullMarkdownContext: "FULL PAPER MARKDOWN BODY",
+    hasTableTargets: false, hasImageTargets: false, hasCompactParts: true
+  };
+  await promptService.translateGroup(
+    [{ id: "p001-b0001", page: 1, type: "title", text: "Title" }],
+    "", "", "doc-fast-prefix", "id-fast", sharedFastSettings, 0, 2, null, null
+  );
+  await promptService.translateGroup(
+    [
+      { id: "p001-b0002", page: 1, type: "text", semanticRole: "table_text", babeldoc: true, table_position: [0, 0, 0], text: "Column A" },
+      { id: "p001-b0003", page: 1, type: "text", semanticRole: "table_text", babeldoc: true, table_position: [0, 0, 1], text: "Column B" },
+      { id: "p001-b0004", page: 1, type: "text", babeldoc: true, babeldocPlaceholders: true, text: "Formula [v1]" }
+    ],
+    "", "", "doc-fast-prefix", "id-fast", sharedFastSettings, 1, 2, null, null
+  );
+  const marker = "===== END FULL PAPER MARKDOWN =====";
+  assert.equal(
+    prompts[2].slice(0, prompts[2].indexOf(marker) + marker.length),
+    prompts[3].slice(0, prompts[3].indexOf(marker) + marker.length),
+    "快速模式各组在全文 Markdown 结束前必须共享完全一致的提示词前缀"
+  );
+
+  // 图片自动补译必须显式声明返回“无需翻译”时不保留保护标记。
+  const imageRecord = { id: "img0", wireID: "I1", page: 1, type: "image_labels", cells: [[0, "⟦0⟧, μsec"]] };
+  await promptService.translateGroup(
+    [imageRecord], "", "", "doc-img-retry", "id-img",
+    {
+      ...sharedFastSettings,
+      fullMarkdownContext: "",
+      hasImageTargets: true,
+      retryDetails: new Map([["img0", { reasons: ["missing"], details: "missing", currentTranslation: "" }]])
+    },
+    0, 1, null, null
+  );
+  assert(prompts[4].includes('return exactly "无需翻译" without its protected markers'),
+    "图片自动补译提示词必须明确“无需翻译”不保留保护标记");
+
+  // 验证补译提示词保留公式/TeX双反斜杠、BabelDoc占位符、术语指南与自定义指令，且原生表格补译漏块时会补发一次。
+  const retryPrompts = [];
+  let tableSuppCalls = 0;
+  const retryStorage = new MemoryStorage();
+  const retryDocID = "doc-retry-rules";
+  const retryBabelRaw = {
+    pages: [{
+      blocks: [
+        { id: "p001-b0001", bbox: [40, 90, 200, 110], text: "Column A", nativeText: "Column A", tablePosition: [0, 0, 0] },
+        { id: "p001-b0002", bbox: [210, 90, 400, 110], text: "Value [v1]", nativeText: "Value [v1]", tablePosition: [0, 0, 1], placeholderHints: { "[v1]": "α" } }
+      ]
+    }]
+  };
+  await retryStorage.writeJSON(retryStorage.path(retryDocID, "parser-source", "babeldoc", "babeldoc-result.json"), retryBabelRaw);
+  await retryStorage.writeText(retryStorage.path(retryDocID, "layout.json"), JSON.stringify({
+    pdf_info: [{
+      parser_schema: "litmtrans-document-v1",
+      page_size: [612, 792],
+      preproc_blocks: [
+        { type: "text", bbox: [40, 90, 200, 110], parser: { schema: "litmtrans-document-v1", id: "p001-b0001", readingOrder: 0, translatable: true, semanticRole: "table_text", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Column A" }] }] },
+        { type: "text", bbox: [210, 90, 400, 110], parser: { schema: "litmtrans-document-v1", id: "p001-b0002", readingOrder: 1, translatable: true, semanticRole: "table_text", source: { provider: "babeldoc" } }, lines: [{ spans: [{ type: "text", content: "Value α" }] }] }
+      ]
+    }]
+  }));
+  await retryStorage.writeText(retryStorage.path(retryDocID, "full.cleaned.md"), "# Table Context");
+  const retrySvc = new LayoutTranslationService(retryStorage, {
+    getSettings: () => ({ provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k", targetLanguage: "简体中文", customTranslationInstruction: "保持术语一致" }),
+    isWebEngineActive: () => false,
+    resolveConfig: config => config,
+    ensureConfiguredModel: async config => config,
+    complete: async messages => {
+      const text = messages.at(-1).content;
+      retryPrompts.push(text);
+      tableSuppCalls++;
+      if (tableSuppCalls === 1) return { text: JSON.stringify({ translations: [{ id: "p001-b0001", text: "列 A" }] }) };
+      return { text: JSON.stringify({ translations: [{ id: "p001-b0002", text: "数值 [v1]" }], formula_replacements: [] }) };
+    }
+  });
+  const suppResult = await retrySvc.supplementNativeTableText(
+    retryDocID,
+    { translations: {}, meta: { targetLanguage: "简体中文", sourceFingerprint: "fp-supp" } },
+    {}, null, null
+  );
+  assert.equal(tableSuppCalls, 2, "BabelDoc 原生表格补译漏块时应补发一次聚焦补译");
+  assert.equal(suppResult["p001-b0001"], "列 A");
+  assert.equal(suppResult["p001-b0002"], "数值 [v1]");
+  assert(retryPrompts[1].includes("Preserve every formula placeholder such as [v1]"), "补译提示词必须保留 BabelDoc 占位符规则");
+  assert(retryPrompts[1].includes("encode every literal TeX backslash"), "补译提示词必须保留 TeX 双反斜杠转义规则");
+  assert(retryPrompts[1].includes("保持术语一致"), "补译提示词应保留用户自定义翻译指令");
+
+  // 验证首轮截断后第 1 轮补译再次截断时，第 2 轮补译仍延续补译末尾 table_cells。
+  const salvageStorage = new MemoryStorage();
+  const salvageDocID = "doc-double-salvage";
+  await salvageStorage.writeText(salvageStorage.path(salvageDocID, "layout.json"), JSON.stringify({
+    pdf_info: [{
+      page_size: [612, 792],
+      preproc_blocks: [
+        { index: 1, type: "text", bbox: [40, 60, 280, 120], lines: [{ spans: [{ type: "text", content: "First paragraph." }] }] },
+        { index: 2, type: "text", bbox: [40, 140, 280, 200], lines: [{ spans: [{ type: "text", content: "Second paragraph." }] }] },
+        { index: 3, type: "text", bbox: [40, 220, 280, 280], lines: [{ spans: [{ type: "text", content: "Third paragraph." }] }] }
+      ]
+    }]
+  }));
+  let salvageAttempt = 0;
+  const salvagePrompts = [];
+  const salvageSvc = new LayoutTranslationService(salvageStorage, {
+    getSettings: () => ({ provider: "deepseek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", apiKey: "k", targetLanguage: "简体中文", translateTables: true, translateImages: false }),
+    isWebEngineActive: () => false,
+    resolveConfig: config => config,
+    ensureConfiguredModel: async config => config,
+    complete: async messages => {
+      salvagePrompts.push(messages.at(-1).content);
+      salvageAttempt++;
+      if (salvageAttempt === 1) return { text: '{"translations":[{"id":"p001_b0001","text":"第一段。"},{"id":"p001_b0002","text":"截断' };
+      if (salvageAttempt === 2) return { text: '{"translations":[{"id":"p001_b0002","text":"第二段。"},{"id":"p001_b0003","text":"再次截断' };
+      return { text: JSON.stringify({ translations: [{ id: "p001_b0003", text: "第三段。" }, { id: "T1", cells: [[1, "方案"]] }], formula_replacements: [] }) };
+    }
+  });
+  const fakeTable = { id: "tbl0_salvage", wireID: "T1", page: 1, type: "table_cells", cells: [[0, "Scheme"]], text: '[[0,"Scheme"]]' };
+  salvageSvc.tableRequestPlan = () => ({ tables: [], records: [fakeTable], machine: false, ids: new Set([fakeTable.id]) });
+  salvageSvc.imageRequestPlan = async () => ({ images: [], records: [], machine: false, ids: new Set() });
+  salvageSvc.saveTableTranslations = async (_id, _s, _l, _p, received) => ({ tables: received[fakeTable.id] ? [{ id: fakeTable.id }] : [] });
+  salvageSvc.buildModel = async () => ({ pages: [] });
+  const salvageOut = await salvageSvc.translate(salvageDocID, { force: true, mode: "full_context" });
+  assert.equal(salvageAttempt, 3, "两次截断抢救后应完成第 2 轮最终补译");
+  assert(salvagePrompts[2].includes('"T1"'), "第 1 轮补译再次截断时，第 2 轮必须继续包含末尾 table_cells");
+  assert.equal(salvageOut.meta.translatedTables, 1, "末尾 table_cells 应在第 2 轮补译中成功恢复");
+
+  const manualHint = promptService.manualTableInstruction([{ id: "t1", wireID: "T1", type: "table_cells", cells: [[0, "Scheme"]] }]);
+  assert(manualHint.includes("纯符号、变量、单位"), "手动翻译表格提示词应同步纯符号保留规则");
+}
+
+async function testManualRequestCodeLegacyCompatibilityAndMediaPrompts() {
+  const storage = new MemoryStorage();
+  const docID = "doc-manual-compat";
+  const settings = { targetLanguage: "简体中文", translateTables: true, translateImages: false };
+  const layout = {
+    pdf_info: [
+      {
+        page_size: [612, 792],
+        preproc_blocks: [
+          { index: 1, type: "text", bbox: [45, 420, 290, 500], lines: [{ spans: [{ type: "text", content: "Left column prose." }] }] },
+          { index: 2, type: "text", bbox: [304, 120, 549, 200], lines: [{ spans: [{ type: "text", content: "Right column prose." }] }] }
+        ]
+      }
+    ]
+  };
+  await storage.writeText(storage.path(docID, "layout.json"), JSON.stringify(layout));
+  const service = new LayoutTranslationService(storage, { getSettings: () => settings });
+  const fakeTableRecord = { id: "tbl0_fp", wireID: "T1", page: 1, type: "table_cells", cells: [[0, "Scheme"]], text: '[[0,"Scheme"]]' };
+  service.tableRequestPlan = () => ({ tables: [], records: [fakeTableRecord], machine: false, ids: new Set([fakeTableRecord.id]) });
+  service.imageRequestPlan = async () => ({ images: [], records: [], machine: false, ids: new Set() });
+
+  const { records, bodyRecords } = await service.manualTranslationInput(docID, settings);
+  assert.deepEqual(bodyRecords.map(record => record.text), ["Left column prose.", "Right column prose."]);
+
+  // 旧版 MinerU 按 bbox 排序时，右栏（y=120）会排在左栏（y=420）之前。
+  const legacyOrder = [bodyRecords[1], bodyRecords[0], fakeTableRecord];
+  const legacyCode = context.LitMTrans.Utils.hashString(JSON.stringify([
+    docID, settings.targetLanguage, legacyOrder.map(record => [record.id, record.cells || record.text])
+  ])).slice(0, 12);
+  assert.notEqual(legacyCode, records.requestCode, "新规范任务码按块 ID 排序生成，与旧版坐标顺序任务码区分");
+
+  const makeAnswer = code => [
+    JSON.stringify({ request: code }),
+    JSON.stringify({ id: bodyRecords[0].id, text: "左栏译文。" }),
+    JSON.stringify({ id: bodyRecords[1].id, text: "右栏译文。" }),
+    JSON.stringify({ id: "T1", cells: [[1, "方案"]] })
+  ].join("\n");
+
+  const fromLegacy = service.parseManualTranslationResponse(makeAnswer(legacyCode), records).translations;
+  assert.equal(fromLegacy[fakeTableRecord.id], JSON.stringify([[0, "方案"]]), "升级前旧版顺序生成的合法回答任务码应被兼容导入");
+  const fromCanonical = service.parseManualTranslationResponse(makeAnswer(records.requestCode), records).translations;
+  assert.equal(fromCanonical[fakeTableRecord.id], JSON.stringify([[0, "方案"]]), "新版顺序无关任务码应正常导入");
+  assert.throws(
+    () => service.parseManualTranslationResponse(makeAnswer("wrongcode123"), records),
+    /任务码/,
+    "其他文档或错误任务码仍必须被严格拦截"
+  );
+
+  // 验证手动首轮与补救命令在含表格时顶部同时列出 text 与 cells 格式。
+  const pipeline = new DocumentPipeline({
+    storage: {},
+    mineru: { loadParsed: async () => ({ hasLayout: true }) },
+    layout: service,
+    translation: {},
+    chat: {},
+    getSettings: () => settings
+  });
+  const cmd = await pipeline.manualTranslationCommand({ documentID: docID }, "layout");
+  assert(cmd.includes('表格（table_cells）与图片（image_labels）块：{"id":"T1","cells":[[1,"译文"]]}'),
+    "含表格/图片的手动首轮命令顶部应同时说明 cells 行格式");
+  const recovery = await pipeline.manualTranslationRecoveryCommand({ documentID: docID }, "layout", { [bodyRecords[0].id]: "左栏译文。" });
+  assert(recovery.includes('表格（table_cells）与图片（image_labels）块：{"id":"T1","cells":[[1,"译文"]]}'),
+    "含缺失表格/图片的手动补救命令顶部应同时说明 cells 行格式");
+}
+
   return {
+    testMinerUReadingOrderAndLegacyFallback,
+    testExtractRecordsDefersInterruptingCaptionsAndSplitChunks,
+    testFastGroupRecordsIndependentCursorMatching,
+    testManualRequestCodeLegacyCompatibilityAndMediaPrompts,
     testTocContextAndBoundaryDetection,
     testMixedSymbolGlossaryLayout,
     testDocumentCleanupRemovesGeneratedPDFsAndFontOnly,

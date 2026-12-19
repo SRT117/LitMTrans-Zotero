@@ -1,6 +1,7 @@
 "use strict";
 
 const http = require("http");
+const { spawnSync } = require("child_process");
 
 module.exports = function createSuite(env) {
   const {
@@ -833,7 +834,50 @@ module.exports = function createSuite(env) {
       "Body cites [1].\n\n## References\n## Appendix A\n\nMore content.");
   }
 
+  function testBabelDocWorkerPreventsWhiteStrokeOcclusion() {
+    assert(BabelDocService.nativeRenderVersion >= 8, "nativeRenderVersion must bump for white-stroke occlusion fix");
+    const workerPath = env.path.join(env.root, "src/babeldoc-worker.py");
+    const script = [
+      "import importlib.util, types",
+      "spec = importlib.util.spec_from_file_location('bw', r'''" + workerPath + "''')",
+      "m = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(m)",
+      "NS = types.SimpleNamespace",
+      "box = lambda x, y, x2, y2: NS(x=x, y=y, x2=x2, y2=y2)",
+      "f_curve = NS(render_order=105)",
+      "para = NS(render_order=100, xobj_id=None, box=box(60, 470, 440, 482), pdf_paragraph_composition=[",
+      "  NS(pdf_line=None, pdf_same_style_characters=NS(pdf_character=[NS(render_order=100), NS(render_order=180)]), pdf_character=None, pdf_formula=None),",
+      "  NS(pdf_line=None, pdf_same_style_characters=None, pdf_character=None, pdf_formula=NS(pdf_character=[NS(render_order=190)], pdf_curve=[f_curve], pdf_form=[])),",
+      "])",
+      "mx = m.paragraph_max_render_order(para)",
+      "assert mx == 190, mx",
+      "m.sync_paragraph_render_order(para, mx)",
+      "assert para.render_order == 190 and f_curve.render_order == 190",
+      "mk_curve = lambda ro, b, inst, **kw: NS(render_order=ro, box=b, xobj_id=kw.get('xobj_id'), passthrough_paint=kw.get('passthrough_paint'), stroke_path=kw.get('stroke_path', True), fill_background=kw.get('fill_background', False), ctm=kw.get('ctm'), graphic_state=NS(passthrough_per_char_instruction=inst))",
+      "c_white = mk_curve(195, box(100, 464, 150, 466), '/GS1 gs 0 g 1 G 12 w', ctm=[1, 0, 0, 1, 0, 0])",
+      "c_white_pt = mk_curve(200, box(120, 472, 160, 474), '1 1 1 RG 8 w S', passthrough_paint=True, stroke_path=False)",
+      "c_black = mk_curve(205, box(100, 472, 150, 474), '0 G 12 w')",
+      "c_fill = mk_curve(210, box(100, 472, 150, 474), '1 g 1 G 12 w', fill_background=True)",
+      "c_other_xobj = mk_curve(215, box(100, 472, 150, 474), '0 0 0 0 K 10 w', xobj_id=2)",
+      "assert m.is_pure_white_stroke_curve(c_white) == (True, 12.0)",
+      "assert m.is_pure_white_stroke_curve(c_white_pt) == (True, 8.0)",
+      "assert m.is_pure_white_stroke_curve(c_black)[0] is False",
+      "assert m.is_pure_white_stroke_curve(c_fill)[0] is False",
+      "page = NS(pdf_curve=[c_white, c_white_pt, c_black, c_fill, c_other_xobj])",
+      "adjusted = m.lower_occluding_white_strokes(page, [para])",
+      "assert adjusted == 2, adjusted",
+      "assert c_white.render_order == 189 and c_white_pt.render_order == 189",
+      "assert c_black.render_order == 205 and c_fill.render_order == 210 and c_other_xobj.render_order == 215",
+      "print('OK')",
+    ].join("\n");
+    const python = process.platform === "win32" ? "python" : "python3";
+    const result = spawnSync(python, ["-B", "-c", script], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr || result.stdout || "python check failed");
+    assert(String(result.stdout || "").includes("OK"));
+  }
+
   return {
+    testBabelDocWorkerPreventsWhiteStrokeOcclusion,
     testBabelDocKeepsBibliographyEntriesInOriginalLayout,
     testBabelDocRegeneratesCachedTranslationAfterFailure,
     testBabelDocCompactAIResponseRestoresOriginalIDs,

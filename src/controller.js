@@ -7884,29 +7884,51 @@
           const candidates = payload.candidates;
           const matchesFor = (index, text, box) => {
             const matches = SentenceHighlight.pdfMatches(index, text, box, pageBox, payload.native);
-            return !matches.length && payload.native && translatedPane
-              ? SentenceHighlight.pdfMatches(index, text, null, pageBox, true) : matches;
+            if (matches.length || !payload.native || !translatedPane) return matches;
+            if (box) {
+              const expanded = [box[0] - .03, box[1] - .04, box[2] + .03, box[3] + .06];
+              const nearby = SentenceHighlight.pdfMatches(index, text, expanded, pageBox, true);
+              if (nearby.length) return nearby;
+            }
+            const wide = SentenceHighlight.pdfMatches(index, text, null, pageBox, true);
+            return wide.length === 1 ? wide : [];
           };
           let contentIndex;
           let hit = null;
           let fallback = null;
           const paragraphMatches = new Map();
+          const contentParagraphMatches = new Map();
           for (const [index, candidate] of candidates.entries()) {
             if (payload.targetIndex !== undefined && payload.targetIndex !== index) continue;
             const { text, box, allowFallback, occurrence, region, paragraphIndex } = candidate;
             if (paragraphIndex !== undefined && !paragraphMatches.has(candidate)) {
               const paragraph = candidates.filter(item => item.paragraphIndex === paragraphIndex);
-              const matches = SentenceHighlight.pdfParagraphMatches(textIndex, paragraph, pageBox);
+              const matches = SentenceHighlight.pdfParagraphMatches(textIndex, paragraph, pageBox, payload.native);
               paragraph.forEach((item, i) => paragraphMatches.set(item, matches[i]));
             }
-            let matches = paragraphMatches.get(candidate) ?? matchesFor(textIndex, text, box);
+            let matches = paragraphMatches.has(candidate)
+              ? paragraphMatches.get(candidate)
+              : matchesFor(textIndex, text, box);
+            if (!matches.length && paragraphMatches.has(candidate) && payload.native && translatedPane) {
+              matches = matchesFor(textIndex, text, box);
+            }
             if (!matches.length && payload.native && pageView.pdfPage) {
               if (contentIndex === undefined) {
                 const content = await pageView.pdfPage.getTextContent();
                 if (request !== readerState.pdfSentenceRequest) return null;
-                contentIndex = SentenceHighlight.pdfContentIndex(content.items, pageView.viewport);
+                contentIndex = SentenceHighlight.pdfContentIndex(content.items, pageView.viewport, true);
               }
-              matches = matchesFor(contentIndex, text, box);
+              if (paragraphIndex !== undefined && !contentParagraphMatches.has(candidate)) {
+                const paragraph = candidates.filter(item => item.paragraphIndex === paragraphIndex);
+                const contentMatches = SentenceHighlight.pdfParagraphMatches(contentIndex, paragraph, pageBox, payload.native);
+                paragraph.forEach((item, i) => contentParagraphMatches.set(item, contentMatches[i]));
+              }
+              matches = contentParagraphMatches.has(candidate)
+                ? contentParagraphMatches.get(candidate)
+                : matchesFor(contentIndex, text, box);
+              if (!matches.length && contentParagraphMatches.has(candidate) && translatedPane) {
+                matches = matchesFor(contentIndex, text, box);
+              }
             }
             const rects = point
               ? (allowFallback || occurrence !== undefined || matches.length === 1)
@@ -8204,7 +8226,7 @@
           const input = await this.layout.tableTranslationInput(context.documentID, { manual: true });
           if (!input.markdown.trim()) throw new Error("缺少文献全文，无法为表格翻译提供上下文");
           return { fingerprint: input.fingerprint, targetLanguage: input.settings.targetLanguage,
-            command: `请将目标表格单元格翻译为${input.settings.targetLanguage}。全文仅供上下文参考，不输出正文译文。保留每个表格 id、从 1 开始的单元格编号和保护标记，只返回 JSON：{"request":"${input.plan.records.requestCode}","translations":[{"id":"T1","cells":[[1,"译文"]]}]}。\n\n全文 Markdown：\n${input.markdown}\n\nInput blocks JSON:\n${this.layout.formatRequestBlocks(input.missing, input.plan.records.requestCode)}` };
+            command: `请将目标表格单元格翻译为${input.settings.targetLanguage}。全文仅供上下文参考，不输出正文译文。翻译自然语言表头与短语，纯符号、变量、单位、数值、化学缩写与保护标记原样保留。保留每个表格 id、从 1 开始的单元格编号和保护标记，只返回 JSON：{"request":"${input.plan.records.requestCode}","translations":[{"id":"T1","cells":[[1,"译文"]]}]}。\n\n全文 Markdown：\n${input.markdown}\n\nInput blocks JSON:\n${this.layout.formatRequestBlocks(input.missing, input.plan.records.requestCode)}` };
         }
 
         case "translate-layout":

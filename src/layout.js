@@ -135,14 +135,23 @@
   function markdownRecordPositions(records, markdown) {
     const source = normalizedMarkdownSearchText(markdown);
     const positions = new Map();
-    let cursor = 0;
+    let bodyCursor = 0;
+    let auxCursor = 0;
     for (const record of records || []) {
       const needle = normalizedMarkdownSearchText(record?.text);
       if (needle.length < 12) continue;
-      const start = source.indexOf(needle, cursor);
+      // 正文与浮动图注/标题使用独立游标，避免图注提前推进正文游标造成续写块漏匹配。
+      const isBody = fastLayoutKind(record) === "body";
+      const cursor = isBody ? bodyCursor : auxCursor;
+      let start = source.indexOf(needle, cursor);
+      if (start < 0 && cursor > 0) start = source.indexOf(needle);
       if (start < 0) continue;
       positions.set(record.id, [start, start + needle.length]);
-      cursor = start + needle.length;
+      if (isBody) {
+        if (start >= bodyCursor) bodyCursor = start + needle.length;
+      } else if (start >= auxCursor) {
+        auxCursor = start + needle.length;
+      }
     }
     return positions;
   }
@@ -150,6 +159,58 @@
   function recordFinishesSentence(record) {
     const text = String(record?.text || "").replace(/(?:<\/?(?:sup|sub)\b[^>]*>|\s)+$/gi, "");
     return /(?:[.!?。！？]|[)）\]]\s*[.!?。！？])$/.test(text);
+  }
+
+  const FLOATING_CAPTION_TYPES = new Set([
+    "table_caption", "table_footnote", "chart_caption", "image_caption", "image_footnote"
+  ]);
+
+  function isProseBlock(record) {
+    return record?.type === "text" && record?.semanticRole !== "table_text";
+  }
+
+  function continuesSplitSentence(previous, next) {
+    if (!isProseBlock(previous) || !isProseBlock(next)) return false;
+    if (recordFinishesSentence(previous)) return false;
+    const prevText = String(previous.text || "").trimEnd();
+    const nextText = String(next.text || "").trimStart();
+    if (!prevText || !nextText) return false;
+    if (/[-‐‑–]$/.test(prevText) || /^[a-z,;:\)\]]/.test(nextText)) return true;
+    return /[\u4e00-\u9fff，、；]$/.test(prevText) && /^[\u4e00-\u9fff，、；）]/.test(nextText);
+  }
+
+  function isFloatingBlock(record) {
+    return FLOATING_CAPTION_TYPES.has(record?.type) || record?.semanticRole === "table_text";
+  }
+
+  // 判断相邻两块是否位于同一水平文字行（如 BabelDoc 将单行图注/表注拆成多个不同类型的碎片）。
+  function isSameInlineLine(left, right) {
+    if (!left || !right || left.page !== right.page) return false;
+    const a = left.sourceBBox;
+    const b = right.sourceBBox;
+    if (!Array.isArray(a) || a.length !== 4 || !Array.isArray(b) || b.length !== 4
+      || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return false;
+    const maxH = Math.max(1, a[3] - a[1], b[3] - b[1]);
+    const overlapY = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    if (overlapY / maxH < 0.5) return false;
+    const gapX = b[0] - a[2];
+    return gapX >= -4 && gapX <= Math.max(12, maxH * 2.5);
+  }
+
+  // 浮动图注/表注或浮动表格单元格落在跨栏/跨页断句之间时，整段后移至续写正文块之后，避免送译时割裂句子。
+  function deferInterruptingCaptions(records) {
+    const output = [...(records || [])];
+    for (let index = 0; index < output.length; index++) {
+      if (!isProseBlock(output[index]) || recordFinishesSentence(output[index])) continue;
+      let cursor = index + 1;
+      while (cursor < output.length && isFloatingBlock(output[cursor])) cursor++;
+      if (cursor === index + 1 || cursor >= output.length) continue;
+      if (!continuesSplitSentence(output[index], output[cursor])) continue;
+      if (isSameInlineLine(output[index], output[index + 1]) || isSameInlineLine(output[cursor - 1], output[cursor])) continue;
+      const floats = output.slice(index + 1, cursor);
+      output.splice(index + 1, cursor - index, output[cursor], ...floats);
+    }
+    return output;
   }
 
   function fastLayoutKind(record) {
@@ -2209,6 +2270,8 @@
       const rawBlocks = Array.isArray(page?.preproc_blocks) ? page.preproc_blocks : Array.isArray(page?.blocks) ? page.blocks : [];
       const pageSize = normalizePageSize(page, rawBlocks);
       const output = [];
+      const sortMeta = new Map();
+      let visitSequence = 0;
       let viewSequence = 0;
       let translationSequence = 0;
       let formulaSequence = 0;
@@ -2219,9 +2282,10 @@
         return stored ? this.storage.resourceURL(documentID, stored) : "";
       };
 
-      const visit = (block, depth = 0) => {
+      const visit = (block, depth = 0, rootIndex = null) => {
         if (!block || typeof block !== "object") return;
         if (block.parser?.source?.provider === "paddle" && block.parser.source.label === "aside_text") return;
+        const blockIndex = Number.isFinite(block.index) ? block.index : rootIndex;
         const bbox = validBBox(block.bbox);
         // 旧版 Paddle 缓存中的图表附注在内存中补回语义，无需重新解析。
         const legacyVisionFootnote = block.type === "unknown"
@@ -2272,7 +2336,7 @@
               tex
             };
           });
-          output.push({
+          const entry = {
             id,
             page: pageIndex + 1,
             type,
@@ -2288,13 +2352,22 @@
             depth,
             translatable,
             original: block
-          });
+          };
+          sortMeta.set(entry, { visitOrder: visitSequence++, mineruIndex: blockIndex });
+          output.push(entry);
         }
-        for (const child of Array.isArray(block.blocks) ? block.blocks : []) visit(child, depth + 1);
+        for (const child of Array.isArray(block.blocks) ? block.blocks : []) visit(child, depth + 1, blockIndex);
       };
-      for (const block of rawBlocks) visit(block, 0);
-      if (page?.parser_schema === "litmtrans-document-v1") output.sort((a, b) => a.original.parser.readingOrder - b.original.parser.readingOrder || a.id.localeCompare(b.id));
-      else output.sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0] || a.id.localeCompare(b.id));
+      for (const block of rawBlocks) visit(block, 0, Number.isFinite(block?.index) ? block.index : null);
+      // 优先遵循解析器自带的阅读顺序（v1 的 readingOrder 或 MinerU 的 index），仅在缺失顺序元数据时回退坐标排序。
+      const hasMinerUOrder = rawBlocks.length > 0 && rawBlocks.every(block => Number.isFinite(block?.index));
+      if (page?.parser_schema === "litmtrans-document-v1") {
+        output.sort((a, b) => a.original.parser.readingOrder - b.original.parser.readingOrder || a.id.localeCompare(b.id));
+      } else if (hasMinerUOrder) {
+        output.sort((a, b) => sortMeta.get(a).mineruIndex - sortMeta.get(b).mineruIndex || sortMeta.get(a).visitOrder - sortMeta.get(b).visitOrder);
+      } else {
+        output.sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0] || a.id.localeCompare(b.id));
+      }
       return { index: pageIndex + 1, width: pageSize[0], height: pageSize[1], blocks: output };
     }
 
@@ -2691,13 +2764,15 @@
         ]);
       }
       const records = this.extractRecordsFromLayout(layout, documentID, assetMap);
-      if (!layout.pages?.some(page => page.preproc_blocks?.some(block => block.parser?.source?.provider === "babeldoc"))) return records;
+      if (!layout.pages?.some(page => page.preproc_blocks?.some(block => block.parser?.source?.provider === "babeldoc"))) {
+        return deferInterruptingCaptions(records);
+      }
       const adapter = LitMTrans.BabelDocAdapter;
       const raw = await adapter.readRawResult(this.storage, documentID);
       const source = new Map((raw?.pages || []).flatMap(page => page.blocks.map(block => [block.id, block])));
       const bibliography = adapter.bibliographyBlockIDs(raw);
       const cover = adapter.publisherCoverBlockIDs(raw);
-      return records.flatMap(record => {
+      return deferInterruptingCaptions(records.flatMap(record => {
         const block = source.get(record.id);
         if (block?.fragmentOf || bibliography.has(record.id) || cover.has(record.id)
             || (mediaSettings.translateTables === false && record.semanticRole === "table_text")) return [];
@@ -2708,7 +2783,7 @@
           ...(block?.nativeText && /\[v\d+\]/.test(text) && { babeldocPlaceholders: true }),
           ...(block?.tablePosition && { table_position: block.tablePosition }),
           ...(Object.keys(hints).length && { placeholder_hints: hints }) }];
-      });
+      }));
     }
 
     async extractFormulaContext(documentID) {
@@ -2736,15 +2811,24 @@
       const groups = [];
       let current = [];
       let length = 0;
+      let splitOverflow = 0;
+      const allowSplitContinuation = maxBlocks <= 0 || maxBlocks > 1;
       for (const record of records) {
         const nextLength = record.text.length + record.id.length + 80;
-        if (current.length && (
+        const hitsLimit = current.length && (
           (maxBlocks > 0 && current.length >= maxBlocks)
           || (maxChars > 0 && length + nextLength > maxChars)
-        )) {
-          groups.push(current);
-          current = [];
-          length = 0;
+        );
+        if (hitsLimit) {
+          // 切块边界若正好落在跨块断句处，最多延后两块以保持句意完整。
+          if (allowSplitContinuation && splitOverflow < 2 && continuesSplitSentence(current[current.length - 1], record)) {
+            splitOverflow++;
+          } else {
+            groups.push(current);
+            current = [];
+            length = 0;
+            splitOverflow = 0;
+          }
         }
         current.push(record);
         length += nextLength;
@@ -2757,20 +2841,9 @@
       const input = Array.isArray(records) ? records : [];
       const tables = input.filter(record => ["table_cells", "image_labels"].includes(record.type));
       const source = input.filter(record => !["table_cells", "image_labels"].includes(record.type));
-      const sourceOrder = new Map(source.map((record, index) => [record.id, index]));
-      const positions = markdownRecordPositions(source, fullMarkdownContext);
-      // MinerU's visual block order can interleave columns.  When a block can
-      // be located in full Markdown, use that textual stream as the reading
-      // order; retain the original stable order for unmatched/short blocks.
-      const ordered = [...source].sort((first, second) => {
-        const firstPosition = positions.get(first.id);
-        const secondPosition = positions.get(second.id);
-        if (firstPosition && secondPosition) return firstPosition[0] - secondPosition[0];
-        if (firstPosition) return -1;
-        if (secondPosition) return 1;
-        return sourceOrder.get(first.id) - sourceOrder.get(second.id);
-      });
-      const titles = ordered.filter(record => record.type === "title");
+      // 输入块已按解析器阅读顺序与断句顺排整理，直接沿用输入顺序，避免未命中 Markdown 的块被甩至文末。
+      const positions = fullMarkdownContext ? markdownRecordPositions(source, fullMarkdownContext) : new Map();
+      const titles = source.filter(record => record.type === "title");
       const groups = titles.length ? [titles] : [];
       const bodyGroups = [];
       const supplementary = [];
@@ -2787,7 +2860,7 @@
         currentChars = 0;
         titleBoundaryAfterCurrent = false;
       };
-      for (const record of ordered) {
+      for (const record of source) {
         if (record.type === "title") {
           if (current.length) titleBoundaryAfterCurrent = true;
           continue;
@@ -2799,9 +2872,10 @@
         const size = String(record.text || "").length;
         let previousContinues = false;
         if (current.length && !titleBoundaryAfterCurrent && !recordFinishesSentence(current[current.length - 1])) {
-          const previous = positions.get(current[current.length - 1].id);
+          const prev = current[current.length - 1];
+          const previous = positions.get(prev.id);
           const position = positions.get(record.id);
-          previousContinues = !fullMarkdownContext || Boolean(
+          previousContinues = continuesSplitSentence(prev, record) || !fullMarkdownContext || Boolean(
             previous && position && position[0] - previous[1] >= 0 && position[0] - previous[1] <= 160
           );
         }
@@ -2886,14 +2960,43 @@
       const tablePlan = this.tableRequestPlan(layout, bodyRecords, mediaSettings, false, U.hashString(layout.rawText || ""));
       const imagePlan = await this.imageRequestPlan(documentID, layout, [...bodyRecords, ...tablePlan.records], mediaSettings);
       const mediaPlan = { ids: new Set([...tablePlan.ids, ...imagePlan.ids]) };
-      const records = this.bindManualRequest(documentID, [...bodyRecords, ...tablePlan.records, ...imagePlan.records], settings.targetLanguage);
+      const combined = [...bodyRecords, ...tablePlan.records, ...imagePlan.records];
+      const legacyRecords = combined.some(record => record.wireID)
+        ? [...this.legacyManualBodyOrder(documentID, layout, bodyRecords), ...tablePlan.records, ...imagePlan.records]
+        : null;
+      const records = this.bindManualRequest(documentID, combined, settings.targetLanguage, legacyRecords);
       return { layout, bodyRecords, tablePlan, imagePlan, mediaPlan, records };
     }
 
-    bindManualRequest(documentID, records, targetLanguage) {
-      if (records.some(record => record.wireID)) records.requestCode = U.hashString(JSON.stringify([
-        documentID, targetLanguage, records.map(record => [record.id, record.cells || record.text])
-      ])).slice(0, 12);
+    // 还原阅读顺序调整前的旧版正文块顺序，仅用于兼容导入升级前生成的手动翻译回答任务码。
+    legacyManualBodyOrder(documentID, layout, bodyRecords) {
+      const rank = new Map();
+      let sequence = 0;
+      const pages = Array.isArray(layout?.pages) ? layout.pages : [];
+      for (let index = 0; index < pages.length; index++) {
+        const page = pages[index];
+        const blocks = [...this.flattenPage(page, index, documentID, {}).blocks];
+        if (page?.parser_schema !== "litmtrans-document-v1") {
+          blocks.sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0] || a.id.localeCompare(b.id));
+        }
+        for (const block of blocks) rank.set(block.id, sequence++);
+      }
+      return [...bodyRecords].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+    }
+
+    bindManualRequest(documentID, records, targetLanguage, legacyRecords = null) {
+      if (records.some(record => record.wireID)) {
+        const hashOf = items => U.hashString(JSON.stringify([
+          documentID, targetLanguage, items.map(record => [record.id, record.cells || record.text])
+        ])).slice(0, 12);
+        // 按块 ID 排序生成规范任务码，与阅读顺序解耦；同时接受当前顺序与旧版顺序任务码以兼容历史回答。
+        const canonical = [...records].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+        const code = hashOf(canonical);
+        const accepted = new Set([code, hashOf(records)]);
+        if (Array.isArray(legacyRecords) && legacyRecords.length === records.length) accepted.add(hashOf(legacyRecords));
+        records.requestCode = code;
+        records.acceptedRequestCodes = accepted;
+      }
       return records;
     }
 
@@ -2965,7 +3068,9 @@
       return (requestCode ? `每轮回答的代码块首行原样输出 {"request":"${requestCode}"}，只输出一次任务码。\n` : "")
         + (records.some(record => record.babeldocPlaceholders) ? "可用placeholder_hints理解公式。返回时原样保留[v1]、[v2]等占位符。\n" : "")
         + (records.some(record => ["table_cells", "image_labels"].includes(record.type))
-          ? 'T1、T2 是表格，I1、I2 是图片。每个 cells 内从 1 开始连续编号，按 [编号,译文] 返回，保留编号和 ⟦0⟧ 等标记：{"id":"I1","cells":[[1,"译文"]]}。\n' : "")
+          ? 'T1、T2 是表格，I1、I2 是图片。每个 cells 内从 1 开始连续编号，按 [编号,译文] 返回，保留编号和 ⟦0⟧ 等标记：{"id":"I1","cells":[[1,"译文"]]}。'
+            + (records.some(record => record.type === "table_cells") ? "表格 table_cells 翻译自然语言表头与短语，纯符号、变量、单位、数值、化学缩写与标记原样保留。" : "")
+            + "\n" : "")
         + (records.some(record => record.type === "image_labels")
           ? '对于图片 image_labels，逐个判断 cell 是否确实需要翻译：需要时返回译文并保留 ⟦0⟧ 等标记；纯公式、变量、单位、化学式、数值、无需翻译的缩写或已是目标语言的文字等，返回固定文本“无需翻译”，无需保留该 cell 内的标记。不要猜测或展开符号、缩写，也不要省略任何编号。含有需要翻译的自然语言时只翻译文字、保留符号和单位。“无需翻译”仅适用于图片标签，不适用于表格或正文。\n' : "");
     }
@@ -3011,8 +3116,9 @@
       const translations = {};
       if (responses && !Array.isArray(responses) && typeof responses === "object") {
         if (Array.isArray(responses.translations)) return this.parseManualTranslationResponse(JSON.stringify(responses), records).translations;
+        const validCodes = records.acceptedRequestCodes || (records.requestCode ? new Set([records.requestCode]) : null);
         if (Object.keys(responses).some(id => expected.get(id)?.wireID === id)
-          && (!records.requestCode || responses.request !== records.requestCode)) throw new Error("回答缺少当前任务码，请复制本轮命令中的 request 后重试");
+          && (!validCodes || !validCodes.has(responses.request))) throw new Error("回答缺少当前任务码，请复制本轮命令中的 request 后重试");
         for (const [id, text] of Object.entries(responses)) {
           const record = expected.get(id);
           if (["table_cells", "image_labels"].includes(record?.type)) {
@@ -3193,8 +3299,9 @@
         const rows = Array.isArray(payload?.translations) ? payload.translations : [payload];
         if (rows.some(row => row?.id && expected.get(row.id)?.wireID === row.id)) hasShortID = true;
       }
-      if ((codes.length && group.requestCode && codes.some(code => code !== group.requestCode))
-        || (hasShortID && (!group.requestCode || !codes.includes(group.requestCode)))) {
+      const validCodes = group.acceptedRequestCodes || (group.requestCode ? new Set([group.requestCode]) : null);
+      if ((codes.length && validCodes && codes.some(code => !validCodes.has(code)))
+        || (hasShortID && (!validCodes || !codes.some(code => validCodes.has(code))))) {
         throw new Error("回答缺少当前任务码或属于其他任务，请检查代码块首行的 request");
       }
       // Manual translation deliberately uses independent JSON records so a
@@ -3250,15 +3357,36 @@
         ? settings.retryDetails
         : null;
       const { blocks: source, compact, duplicates } = this.compactBabelDOCRequest(group, !retryDetails);
+      const hasMediaTargets = Boolean(settings.hasTableTargets || settings.hasImageTargets);
+      const hasPartsTargets = settings.hasCompactParts !== undefined
+        ? Boolean(settings.hasCompactParts)
+        : compact.size > 0;
+      const primaryShapeInstruction = (hasMediaTargets || hasPartsTargets)
+        ? (() => {
+          const lines = ['Return ONLY valid JSON with a single root "translations" array preserving input order:'];
+          const examples = ['{"id":"...","text":"..."}'];
+          lines.push(hasPartsTargets
+            ? '- Text/caption blocks with "text": {"id":"...","text":"..."}'
+            : '- Text/caption blocks: {"id":"...","text":"..."}');
+          if (hasPartsTargets) {
+            lines.push('- Compacted blocks with "parts": {"id":"...","parts":["...","..."]} (same id, exact length and order as input "parts")');
+            examples.push('{"id":"...","parts":["...","..."]}');
+          }
+          if (hasMediaTargets) {
+            lines.push('- table_cells and image_labels records: {"id":"...","cells":[[1,"translation"]]}');
+            examples.push('{"id":"T1","cells":[[1,"..."]]}');
+          }
+          lines.push(`Example: {"translations":[${examples.join(",")}]}`);
+          return lines.join("\n") + "\n";
+        })()
+        : 'Return ONLY valid JSON with this exact shape:\n{"translations":[{"id":"...","text":"..."}]}\n';
       const buildPrimaryUser = requestRecords => (
         `Translate the following academic-paper layout text blocks into ${settings.targetLanguage}.\n` +
         `${U.targetLanguageInstruction(settings.targetLanguage)}\n` +
         "This is a layout-preserving academic-paper translation task. Each block is an isolated physical layout box extracted by visual layout analysis with an id, page, type, and text.\n" +
         "Our typesetting engine places each translated block back into its exact original coordinates. Therefore, each block's translation must strictly correspond to its own source content; moving or migrating content across blocks is strictly prohibited as it causes severe layout collisions and overflow.\n" +
         "Only the listed text-like blocks and captions are translation targets. Image bodies, table bodies, and standalone equation/media blocks must not be translated, described, or reconstructed.\n" +
-        "Return ONLY valid JSON with this exact shape:\n" +
-        '{"translations":[{"id":"...","text":"..."}]}\n' +
-        (compact.size ? 'Each input "text" string must return a "text" string. Only an input with a "parts" array may return {"id":"...","parts":["...","..."]}. Keep exactly the same id, number and order of parts. Translate each part as a separate table cell, using neighbouring cells for context.\n' : "") +
+        primaryShapeInstruction +
         "Rules:\n" +
         "1. Preserve every id exactly and return one translation for every input block.\n" +
         "2. Physical block boundary and sentence continuation:\n" +
@@ -3283,8 +3411,6 @@
         C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + " Encode these breaks as JSON \\n escapes within the existing text field.\n" +
         "10. Repair obvious OCR spacing or line-break defects silently; do not invent missing data.\n" +
         "11. Do not add notes, explanations, Markdown fences, or extra fields.\n" +
-        (group.some(record => record.babeldocPlaceholders) ? "Preserve every formula placeholder such as [v1] or [v2] exactly as supplied. Read placeholder_hints for context only. Never echo placeholder_hints, page, type, or table_position in the response.\n" : "") +
-        (group.some(record => record.table_position) ? "Table positions identify a table, row, and column. Use those coordinates only as context and translate each cell independently.\n" : "") +
         (settings.transportRecovery
           ? "\nTransport recovery notice: a previous candidate for one or more of these blocks contained forbidden JSON control characters, usually because TeX backslashes were not escaped. This is not a request for an explanation. Return a fresh complete JSON result only; encode every TeX backslash as two consecutive backslashes in the JSON text, and do not emit any control characters.\n"
           : "") +
@@ -3295,8 +3421,12 @@
           ? "\nFull paper Markdown context follows. It is context only: do not translate, repeat, summarize, or return it. Use it to resolve continuations across pages or columns, but translate ONLY the target blocks supplied after this fixed context and never merge their output.\n===== BEGIN FULL PAPER MARKDOWN =====\n" +
             `${settings.fullMarkdownContext}\n===== END FULL PAPER MARKDOWN =====\n`
           : "") +
-        (settings.hasTableTargets || settings.hasImageTargets
-          ? "Translate the table_cells and image_labels records at the end last. These contain only supplied text, never reconstruct images or invent labels. Each record uses consecutive local cell indices starting at 1. Return {\"id\":\"...\",\"cells\":[[1,\"translation\"]]}, preserving each cell index and marker such as ⟦0⟧.\n"
+        // 分组相关的动态指令统一放在全文上下文之后，确保快速模式下各组共享完整的全文 Markdown 前缀缓存。
+        (compact.size ? 'Each input "text" string must return a "text" string. Only an input with a "parts" array may return {"id":"...","parts":["...","..."]}. Keep exactly the same id, number and order of parts. Translate each part as a separate table cell, using neighbouring cells for context.\n' : "") +
+        (group.some(record => record.babeldocPlaceholders) ? "Preserve every formula placeholder such as [v1] or [v2] exactly as supplied. Read placeholder_hints for context only. Never echo placeholder_hints, page, type, or table_position in the response.\n" : "") +
+        (group.some(record => record.table_position) ? "Table positions identify a table, row, and column. Use those coordinates only as context and translate each cell independently.\n" : "") +
+        (hasMediaTargets
+          ? "Translate the table_cells and image_labels records at the end last, inside the same \"translations\" array. These contain only supplied text; never reconstruct images or invent labels. Each record uses consecutive local cell indices starting at 1, returning {\"id\":\"...\",\"cells\":[[1,\"translation\"]]} and preserving each cell index and marker such as ⟦0⟧. For table_cells, translate natural-language headers and phrases, and keep pure symbols, variables, units, numbers, chemical abbreviations, and protected markers verbatim unchanged.\n"
           : "") +
         (group.some(record => record.type === "image_labels")
           ? 'For image_labels only, judge each cell individually: translate it only if it actually needs translation. For formulas, variables, units, chemical formulas, numbers, abbreviations that need no translation, or text already in the target language, return exactly "无需翻译" as the cell value, without its protected markers. Do not guess or expand symbols or abbreviations. For mixed natural language and symbols, translate only the words that need translation and preserve the symbols, units, and protected markers. Keep every cell index, including skipped cells. Never use this sentinel for table_cells or body text.\n'
@@ -3332,22 +3462,35 @@
       const retryFormatOnly = retryPayload.length > 0
         && retryPayload.every(item => item.repair_mode === "symbol-format-only");
       const retryHasMedia = group.some(record => ["table_cells", "image_labels"].includes(record.type));
+      const retryShapeInstruction = retryHasMedia
+        ? 'Return only JSON with a single root "translations" array (and "formula_replacements":[]) and no explanation: text blocks use {"id":"...","text":"..."}, while table_cells and image_labels records use {"id":"...","cells":[[1,"translation"]]} (example: {"translations":[{"id":"...","text":"..."},{"id":"T1","cells":[[1,"..."]]}],"formula_replacements":[]}).\n'
+        : 'Return only JSON with shape {"translations":[{"id":"...","text":"..."}],"formula_replacements":[]} and no explanation.\n';
       const retryMediaInstruction = retryHasMedia
-        ? "For table_cells and image_labels records, return {\"id\":\"...\",\"cells\":[[1,\"translation\"]]}, preserving each cell index and marker such as ⟦0⟧.\n"
+        ? "For table_cells and image_labels records, preserve each cell index starting at 1 and markers such as ⟦0⟧ (except skipped image_labels cells below). For table_cells, translate natural-language headers and phrases, and keep pure symbols, variables, units, numbers, chemical abbreviations, and protected markers verbatim unchanged.\n"
           + (group.some(record => record.type === "image_labels")
-            ? 'For image_labels only, return "无需翻译" for formulas, variables, units, numbers, abbreviations, or text already in the target language.\n'
+            ? 'For image_labels only, return exactly "无需翻译" without its protected markers for formulas, variables, units, chemical formulas, numbers, abbreviations that need no translation, or text already in the target language. Keep every cell index, including skipped cells. Never use this sentinel for table_cells or body text.\n'
             : "")
         : "";
-      const retryUser = retryDetails ? (
-        retryFormatOnly
-          ? "This is a surgical formula/JSON-format check. Do not explain your reasoning, retranslate, or polish prose. retry_reasons and retry_details are fallible program guesses, not factual conclusions; independently verify the source, current_translation, and math structure. If normalized math is already equivalent (whitespace, redundant braces, \\mathrm wrappers, or OCR list markers), or you cannot confirm a real error, return current_translation unchanged. Otherwise repair only the named missing/altered delimiter or math token and keep surrounding prose, citations, and identifiers unchanged. Return only JSON with shape {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}],\"formula_replacements\":[]}; use normal JSON escaping.\n\n"
-          : `Translate the missing blocks listed below into ${settings.targetLanguage || "Simplified Chinese"}. No nonempty translation has been received for these IDs. Return one nonempty translation for every listed ID. Translate strictly within each visible block's own scope. Never complete sentences prematurely with text from other blocks, never merge blocks, and never duplicate or migrate content between blocks. Return only JSON with shape {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}],\"formula_replacements\":[]} and no explanation.\n${retryMediaInstruction}\n`
-      ) + (retryFormatOnly ? "" : C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + "\n\n") + JSON.stringify({ blocks_to_correct: retryPayload }, null, 2) : "";
       const retryContext = retryDetails && Array.isArray(settings.retryContextGroup)
         ? settings.retryContextGroup.map(record => record.wireID ? LitMTrans.LayoutTables.wireRecord(record)
           : { id: record.id, page: record.page, type: record.type, text: record.text,
             ...(record.placeholder_hints && { placeholder_hints: record.placeholder_hints }) })
         : null;
+      const retryBodyRules =
+        `${U.targetLanguageInstruction(settings.targetLanguage || "简体中文")}\n` +
+        "Preserve inline formulas, variables, citations, units, and numerical values verbatim with their original TeX and delimiters; encode every literal TeX backslash as two consecutive backslashes in JSON text (e.g. `\\\\frac`), and never emit control characters. Mark superscript citation/reference markers with <sup>...</sup>. Keep multiline Keywords/Key words line breaks as JSON \\n escapes.\n" +
+        (group.some(record => record.babeldocPlaceholders) ? "Preserve every formula placeholder such as [v1] or [v2] exactly as supplied. Read placeholder_hints for context only. Never echo placeholder_hints, page, type, or table_position in the response.\n" : "") +
+        (group.some(record => record.table_position) ? "Table positions identify a table, row, and column. Use those coordinates only as context and translate each cell independently.\n" : "") +
+        (!retryContext?.length
+          ? (referenceContext ? `User-provided reference corpus for terminology/style only:\n${referenceContext}\nUse it as soft evidence only; source blocks have absolute priority.\n` : "")
+            + (settings.customTranslationInstruction ? `User-provided translation instructions (follow these when they do not conflict with source facts):\n${settings.customTranslationInstruction}\n` : "")
+            + (guide ? `Global translation guide:\n${guide}\n` : "")
+          : "");
+      const retryUser = retryDetails ? (
+        retryFormatOnly
+          ? "This is a surgical formula/JSON-format check. Do not explain your reasoning, retranslate, or polish prose. retry_reasons and retry_details are fallible program guesses, not factual conclusions; independently verify the source, current_translation, and math structure. If normalized math is already equivalent (whitespace, redundant braces, \\mathrm wrappers, or OCR list markers), or you cannot confirm a real error, return current_translation unchanged. Otherwise repair only the named missing/altered delimiter or math token and keep surrounding prose, citations, and identifiers unchanged. Return only JSON with shape {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}],\"formula_replacements\":[]}; use normal JSON escaping.\n\n"
+          : `Translate the missing blocks listed below into ${settings.targetLanguage || "Simplified Chinese"}. No nonempty translation has been received for these IDs. Return one nonempty translation for every listed ID. Translate strictly within each visible block's own scope. Never complete sentences prematurely with text from other blocks, never merge blocks, and never duplicate or migrate content between blocks. ${retryShapeInstruction}${retryBodyRules}${retryMediaInstruction}\n`
+      ) + (retryFormatOnly ? "" : C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + "\n\n") + JSON.stringify({ blocks_to_correct: retryPayload }, null, 2) : "";
       const primaryMessages = retryDetails && retryContext?.length
         ? [{ role: "system", content: system }, { role: "user", content: buildPrimaryUser(retryContext) }, { role: "user", content: retryUser }]
         : [{ role: "system", content: system }, { role: "user", content: retryUser || buildPrimaryUser(source) }];
@@ -3861,7 +4004,7 @@
         Object.assign(settings, config, { engine: "api", aiMode: "api" });
       }
       return (await this.translateGroup(records, "", "", documentID, fingerprint, {
-        ...settings, hasTableTargets: true, fullMarkdownContext: markdown, deferLayoutRetry: true
+        ...settings, hasTableTargets: records.some(record => record.type === "table_cells"), fullMarkdownContext: markdown, deferLayoutRetry: true
       }, 0, 1, emit, signal)).translations;
     }
 
@@ -3873,7 +4016,26 @@
       const machine = !this.llm.isWebEngineActive?.(settings) && U.isWebMachineProvider(settings.provider);
       const markdown = await this.translationContext(documentID);
       const translated = await this.translateTableRecords(records, settings, machine, markdown, documentID, current.meta.sourceFingerprint, emit, signal);
-      return { ...current.translations, ...translated };
+      const merged = { ...current.translations, ...translated };
+      const missing = records.filter(record => !String(merged[record.id] || "").trim());
+      if (missing.length && !machine) {
+        emit?.({ type: "warning", message: `仍有 ${missing.length} 个表格单元格缺少译文，正在补译一次。` });
+        const retryDetails = new Map(missing.map(record => [record.id, {
+          reasons: ["missing"],
+          details: retryDetailsForRecord(record, merged, ["missing"]),
+          currentTranslation: ""
+        }]));
+        try {
+          const repaired = await this.translateGroup(missing, "", "", documentID, current.meta.sourceFingerprint, {
+            ...settings, hasTableTargets: false, deferLayoutRetry: true, transportRecovery: true, retryDetails, fullMarkdownContext: ""
+          }, 0, 1, emit, signal);
+          Object.assign(merged, repaired.translations);
+        } catch (error) {
+          U.throwIfAborted(signal);
+          emit?.({ type: "warning", message: `表格补译重试失败，已完成单元格已保留：${error?.message || error}` });
+        }
+      }
+      return merged;
     }
 
     async translationContext(documentID) {
@@ -4092,6 +4254,7 @@
       const allGroups = fastMode
         ? this.fastGroupRecords(records, fullMarkdownContext)
         : this.groupRecords(records, layoutMaxChars, layoutMaxBlocks);
+      settings.hasCompactParts = [...allGroups, ...groups].some(group => this.compactBabelDOCRequest(group, true).compact.size > 0);
       const guide = !fastMode && allGroups.length > 1
         ? await this.buildGuide(records, documentID, settings, paths, identity, emit, signal)
         : "";
@@ -4360,6 +4523,7 @@
         const commitRetryResult = (index, result) => {
           const task = retryCommitTail.then(async () => {
             retryResults.set(index, result);
+            if (result?.salvaged) hasTruncatedSalvage = true;
             translations = { ...retryBaseTranslations };
             formulaReplacements = { ...retryBaseFormulaReplacements };
             for (const retryIndex of [...retryResults.keys()].sort((a, b) => a - b)) {

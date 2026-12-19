@@ -121,7 +121,7 @@ LitMTrans在请求结构中尽量保持全文和历史消息的前缀稳定，�
 
 [Zotero 中文社区插件商店](https://zotero-chinese.com/plugins/)是第三方社区维护的插件目录。LitMTrans 的收录信息以该页面实际显示为准；尚未显示时请使用下方 GitHub Releases 安装。
 
-阅读带文字层的论文时，可在设置的“文献解析”中选择“BabelDoc（本地解析，部分功能不支持）”。首次使用时联网安装独立运行时，并下载或导入[解析资源包](https://github.com/SRT117/LitMTrans-Zotero/releases/tag/babeldoc-parser-v1)。解析在本机完成，翻译模型仍在“翻译模型设置”中选择。译文可导出为保留原版式的译文PDF或双语PDF。
+阅读带文字层的论文时，可在设置的“文献解析”中选择“BabelDoc（本地解析，部分功能不支持）”。首次使用时联网下载离线运行时和[解析资源包](https://github.com/SRT117/LitMTrans-Zotero/releases/tag/babeldoc-parser-v1)（也可在设置中导入本地解析包）。解析在本机完成，翻译模型仍在“翻译模型设置”中选择。译文可导出为保留原版式的译文PDF或双语PDF。
 
 工作台的「解析服务」可为当前文献单独切换服务。扫描版PDF可改用MinerU或PaddleOCR。已有译文而PDF生成失败时，可以直接选择「重试生成译文PDF」。
 

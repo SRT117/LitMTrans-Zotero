@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -1492,6 +1493,124 @@ def has_readable_translation(text: str) -> bool:
 
 
 
+def paragraph_max_render_order(paragraph):
+    orders = []
+    if getattr(paragraph, "render_order", None) is not None:
+        orders.append(paragraph.render_order)
+    for comp in paragraph.pdf_paragraph_composition or []:
+        if comp.pdf_line:
+            orders.extend(
+                ch.render_order for ch in (comp.pdf_line.pdf_character or [])
+                if getattr(ch, "render_order", None) is not None
+            )
+        if comp.pdf_same_style_characters:
+            orders.extend(
+                ch.render_order for ch in (comp.pdf_same_style_characters.pdf_character or [])
+                if getattr(ch, "render_order", None) is not None
+            )
+        if comp.pdf_character and getattr(comp.pdf_character, "render_order", None) is not None:
+            orders.append(comp.pdf_character.render_order)
+        if comp.pdf_formula:
+            for item in (
+                *(comp.pdf_formula.pdf_character or []),
+                *(comp.pdf_formula.pdf_curve or []),
+                *(comp.pdf_formula.pdf_form or []),
+            ):
+                if getattr(item, "render_order", None) is not None:
+                    orders.append(item.render_order)
+    return max(orders) if orders else None
+
+
+def sync_paragraph_render_order(paragraph, max_order):
+    if max_order is None:
+        return
+    paragraph.render_order = max_order
+    for comp in paragraph.pdf_paragraph_composition or []:
+        if comp.pdf_formula:
+            for item in (*(comp.pdf_formula.pdf_curve or []), *(comp.pdf_formula.pdf_form or [])):
+                if getattr(item, "render_order", None) is not None and item.render_order < max_order:
+                    item.render_order = max_order
+
+
+def is_pure_white_stroke_curve(curve):
+    passthrough = bool(getattr(curve, "passthrough_paint", False))
+    inst = getattr(getattr(curve, "graphic_state", None), "passthrough_per_char_instruction", None) or ""
+    if not inst:
+        return False, 0.0
+    if passthrough:
+        if not re.search(r"(?:^|\s)[Ss](?:\s|$)", inst):
+            return False, 0.0
+        if re.search(r"(?:^|\s)(?:f|F|f\*|B|B\*|b|b\*|Do|sh)(?:\s|$)", inst):
+            return False, 0.0
+    else:
+        if not getattr(curve, "stroke_path", False) or getattr(curve, "fill_background", False):
+            return False, 0.0
+    color_ops = list(re.finditer(
+        r"(?:(?P<g>[0-9.]+)\s+G|(?P<r>[0-9.]+)\s+(?P<gg>[0-9.]+)\s+(?P<b>[0-9.]+)\s+RG|(?P<c>[0-9.]+)\s+(?P<m>[0-9.]+)\s+(?P<y>[0-9.]+)\s+(?P<k>[0-9.]+)\s+K)(?=\s|$)",
+        inst,
+    ))
+    if not color_ops:
+        return False, 0.0
+    last = color_ops[-1]
+    if last.group("g") is not None:
+        is_white = float(last.group("g")) >= 0.98
+    elif last.group("r") is not None:
+        is_white = float(last.group("r")) >= 0.98 and float(last.group("gg")) >= 0.98 and float(last.group("b")) >= 0.98
+    else:
+        is_white = max(float(last.group("c")), float(last.group("m")), float(last.group("y")), float(last.group("k"))) <= 0.02
+    if not is_white:
+        return False, 0.0
+    widths = re.findall(r"([0-9.]+)\s+w(?=\s|$)", inst)
+    line_width = float(widths[-1]) if widths else 0.0
+    ctm = getattr(curve, "ctm", None)
+    if ctm and len(ctm) == 6:
+        try:
+            scale = max(math.hypot(float(ctm[0]), float(ctm[1])), math.hypot(float(ctm[2]), float(ctm[3])))
+            if math.isfinite(scale) and scale > 0:
+                line_width *= scale
+        except (TypeError, ValueError):
+            pass
+    return True, line_width
+
+
+def lower_occluding_white_strokes(page, translated_paragraphs):
+    # 出版商校样常在段落间插入宽白描边盖住旧词；将其层序压到相交已译段落之下，避免跨行削切上方中文。
+    if not translated_paragraphs or not getattr(page, "pdf_curve", None):
+        return 0
+    targets = []
+    for paragraph in translated_paragraphs:
+        order = getattr(paragraph, "render_order", None)
+        box = getattr(paragraph, "box", None)
+        if order is None or box is None:
+            continue
+        targets.append((getattr(paragraph, "xobj_id", None), order, float(box.x), float(box.y) - 5.0, float(box.x2), float(box.y2) + 2.0))
+    if not targets:
+        return 0
+    adjusted = 0
+    for curve in page.pdf_curve:
+        curve_order = getattr(curve, "render_order", None)
+        box = getattr(curve, "box", None)
+        if curve_order is None or box is None:
+            continue
+        is_white, line_width = is_pure_white_stroke_curve(curve)
+        if not is_white:
+            continue
+        half_w = line_width / 2.0
+        cx0, cy0, cx1, cy1 = float(box.x) - half_w, float(box.y) - half_w, float(box.x2) + half_w, float(box.y2) + half_w
+        xobj_id = getattr(curve, "xobj_id", None)
+        lower_to = None
+        for p_xobj, p_order, px0, py0, px1, py1 in targets:
+            if p_xobj != xobj_id or curve_order < p_order:
+                continue
+            if cx1 > px0 and cx0 < px1 and cy1 > py0 and cy0 < py1:
+                candidate = p_order - 1
+                lower_to = candidate if lower_to is None else min(lower_to, candidate)
+        if lower_to is not None:
+            curve.render_order = lower_to
+            adjusted += 1
+    return adjusted
+
+
 def join_overlapping_caption_fragments(page, captions):
     merged = set()
     for lead, lead_paragraph in captions:
@@ -1503,6 +1622,11 @@ def join_overlapping_caption_fragments(page, captions):
             tail_paragraph.pdf_paragraph_composition = [
                 *lead_paragraph.pdf_paragraph_composition, *tail_paragraph.pdf_paragraph_composition
             ]
+            combined_order = max(
+                (o for o in (getattr(lead_paragraph, "render_order", None), getattr(tail_paragraph, "render_order", None)) if o is not None),
+                default=None,
+            )
+            sync_paragraph_render_order(tail_paragraph, combined_order)
             merged.add(id(lead_paragraph))
             break
     if merged:
@@ -1547,6 +1671,11 @@ def join_body_continuations(page, paragraphs, target):
         head.box = copy(head.box)
         head.box.y = min(head.box.y, second.box.y)
         head.box.x2 = max(head.box.x2, second.box.x2)
+        combined_order = max(
+            (o for o in (getattr(head, "render_order", None), getattr(second, "render_order", None)) if o is not None),
+            default=None,
+        )
+        sync_paragraph_render_order(head, combined_order)
         merged.add(id(second))
         lead_paragraph = head
     if merged:
@@ -1767,6 +1896,7 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
             used = set()
             translated_captions = []
             translated_body = []
+            translated_paragraphs = []
             fragment_paragraphs = []
             returned = set()
             for paragraph in page.pdf_paragraph:
@@ -1807,7 +1937,12 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
                     restored += 1
                 used.add(block["id"])
                 if translated != source:
+                    # 段落译文默认沿用首字符 render_order，原段落中后段内的出版商白底修补描边会盖在译文之上；
+                    # 统一提升至原段落末字符的 render_order，保持译文与行内公式位于原段背景图形之上。
+                    max_order = paragraph_max_render_order(paragraph)
                     translator.post_translate_paragraph(paragraph, tracker, prepared, translated)
+                    sync_paragraph_render_order(paragraph, max_order)
+                    translated_paragraphs.append(paragraph)
                     returned.add(block["id"])
                     if block.get("role") == "caption":
                         translated_captions.append((block, paragraph))
@@ -1819,6 +1954,8 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
                 page.pdf_paragraph = [paragraph for paragraph in page.pdf_paragraph if id(paragraph) not in removed]
             join_overlapping_caption_fragments(page, translated_captions)
             joined += join_body_continuations(page, translated_body, target)
+            active_ids = {id(paragraph) for paragraph in page.pdf_paragraph}
+            lower_occluding_white_strokes(page, [p for p in translated_paragraphs if id(p) in active_ids])
             missing_blocks.extend(row["id"] for blocks in by_text.values() for row in blocks if row["id"] not in used)
 
     ILTranslator.translate = apply_translations
