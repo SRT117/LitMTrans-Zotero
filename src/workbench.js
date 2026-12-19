@@ -3164,6 +3164,7 @@
   function finalizeLayoutTypography(pages) {
     // 公式与自动避碰已收敛；先继承样式，再只增大安全行距，之后不再运行自动修正。
     inheritFinalDualColumnBodyFont(pages);
+    inheritFinalSingleColumnBodyFont(pages);
     inheritFinalTextRegionBodyFont(pages);
     releaseBodyLeading(pages);
     applyLayoutBodyFont(pages);
@@ -3203,7 +3204,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 35;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 36;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3242,6 +3243,7 @@
       node.dataset.blockId || node.id || "",
       node.dataset.styleKind || "",
       node.dataset.bodyFontCandidate || "",
+      node.dataset.singleColumnBodyCandidate || "",
       node.dataset.offsetBodyRole || "",
       node.dataset.offsetBodyPromoted || "",
       node.dataset.flowKind || "",
@@ -3273,7 +3275,7 @@
     if (!Number.isFinite(requested) || requested <= 0) return;
     for (const page of pages || []) {
       if (page.closest?.('#source-layout')) continue;
-      for (const node of page.querySelectorAll(".layout-flow-stream[data-style-kind='body_text'][data-flow-kind='text']")) {
+      for (const node of page.querySelectorAll(".layout-flow-stream[data-style-kind='body_text'][data-flow-kind='text'], .layout-flow-stream[data-body-style-inherited='1'][data-flow-kind='text']")) {
         // 手动字号在自动拟合结束后应用，保留用户主动放大和局部重叠的选择。
         node.style.fontSize = `${(requested * 4 / 3).toFixed(2)}px`;
         node.dataset.userBodyFontPt = requested.toFixed(2);
@@ -3698,6 +3700,99 @@
         const cjk = text.match(/[\u3400-\u9fff]/g) || [];
         const sentences = (text.match(/[.!?。！？]/g) || []).length;
         if (sentences >= 2 && ((words.length >= 32 && text.length >= 180) || cjk.length >= 80)) candidates.add(stream);
+      }
+    }
+    return candidates;
+  }
+
+  function singleColumnBodyFontCandidates(model, abstractIDs = new Set()) {
+    const candidates = new Set();
+    const bodyByPage = new Map();
+    const allBodies = [];
+    for (const page of model?.pages || []) {
+      if (!(page.width > 0 && page.height > 0)) continue;
+      const bodies = [];
+      for (const stream of page.restoration?.streams || []) {
+        if (stream.styleKind !== 'body_text' || stream.bodyInherited || stream.refsOnly) continue;
+        const box = stream.bbox;
+        if (!Array.isArray(box) || box.length < 4 || !box.every(Number.isFinite)) continue;
+        const [left, top, right, bottom] = box;
+        if (bottom <= top) continue;
+        bodies.push({
+          left: left / page.width, right: right / page.width,
+          top: top / page.height, bottom: bottom / page.height,
+          width: (right - left) / page.width
+        });
+      }
+      if (bodies.some(a => bodies.some(b =>
+        b.left >= a.right + .02 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >= .08))) {
+        return candidates;
+      }
+      if (bodies.length) {
+        bodyByPage.set(page, bodies);
+        allBodies.push(...bodies);
+      }
+    }
+    const wideBodies = allBodies.filter(b => b.width >= .50);
+    if (wideBodies.length < 2) return candidates;
+    const docLefts = wideBodies.map(b => b.left).sort((a, b) => a - b);
+    const docRights = wideBodies.map(b => b.right).sort((a, b) => a - b);
+    const docLane = {
+      left: docLefts[Math.floor(docLefts.length / 2)],
+      minLeft: docLefts[0],
+      maxRight: docRights[docRights.length - 1]
+    };
+    for (const page of model?.pages || []) {
+      if (!(page.index > 1 && page.width > 0 && page.height > 0)) continue;
+      const streams = page.restoration?.streams || [];
+      const laneBoxes = streams
+        .filter(s => ['text', 'body_text'].includes(s.styleKind) && !s.refsOnly && Array.isArray(s.bbox) && s.bbox.length >= 4)
+        .map(s => ({
+          left: s.bbox[0] / page.width, right: s.bbox[2] / page.width,
+          top: s.bbox[1] / page.height, bottom: s.bbox[3] / page.height,
+          width: (s.bbox[2] - s.bbox[0]) / page.width
+        }))
+        .filter(b => b.width >= .18 && b.width <= .72 && b.bottom - b.top >= .025);
+      if (laneBoxes.some(a => laneBoxes.some(b =>
+        b.left >= a.right + .035 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >= .06))) {
+        continue;
+      }
+      const pageBodies = (bodyByPage.get(page) || []).filter(b => b.width >= .50);
+      const laneLeftMin = pageBodies.length ? Math.min(...pageBodies.map(b => b.left)) : docLane.minLeft;
+      const laneRightMax = pageBodies.length ? Math.max(...pageBodies.map(b => b.right)) : docLane.maxRight;
+      const laneWidth = Math.max(.2, laneRightMax - laneLeftMin);
+      const equations = (page.restoration?.absoluteBlocks || page.blocks || [])
+        .filter(block => ['interline_equation', 'equation'].includes(String(block?.type || '').toLowerCase()) && Array.isArray(block.bbox) && block.bbox.length >= 4)
+        .map(block => block.bbox);
+      for (const stream of streams) {
+        if (stream.styleKind !== 'text' || stream.debugRole !== 'text' || stream.refsOnly
+          || stream.bodyInherited || stream.textRegion || stream.sidebarInfo) continue;
+        const box = stream.bbox;
+        if (!Array.isArray(box) || box.length < 4 || !box.every(Number.isFinite)) continue;
+        const [leftPx, topPx, rightPx, bottomPx] = box;
+        const left = leftPx / page.width, right = rightPx / page.width;
+        const top = topPx / page.height, bottom = bottomPx / page.height;
+        const width = right - left;
+        if (top < .055 || bottom > .94 || bottom <= top) continue;
+        const leftMatches = pageBodies.length
+          ? pageBodies.some(b => Math.abs(left - b.left) <= .035)
+          : (left >= docLane.minLeft - .045 && left <= docLane.left + .045);
+        const staysInside = right <= laneRightMax + .055;
+        if (!leftMatches || !staysInside) continue;
+        const parts = (stream.items || []).flatMap(item => item.parts || [item]);
+        if (!parts.length || parts.some(p => p.kind !== 'text' || p.fromList || p.symbolGlossary || p.tocRows?.length || abstractIDs.has(p.id))) continue;
+        const sourceLines = parts.reduce((sum, p) => sum + Number(p.originalLineCount || 0), 0);
+        if (sourceLines < 1 || sourceLines > 2) continue;
+        const text = parts.map(p => p.roleText || p.text || '').join(' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        if (/^(?:abstract\b|摘要|fig(?:ure)?\.?\s*\d|table\s*\d|图\s*\d|表\s*\d|citation:|editor:|copyright|funding:|data availability|competing interests|received\b|accepted\b|published\b|correspondence:|keywords?\s*:|doi\s*:)/i.test(text)
+          || /https?:\/\/|www\.|@|©/.test(text)) continue;
+        if (Layout?.affiliationLikeText?.(text) || Layout?.authorBylineLikeText?.(text) || Layout?.bibliographyLikeText?.(text)) continue;
+        if (/^\([A-Z0-9._-]{1,10}\)$/.test(text)
+          || /^\d+(?:\.\d+)?\s*(?:[a-zA-Zμµ°%/]+)?$/.test(text)) continue;
+        const nearEquation = equations.some(eq => Math.max(topPx - eq[3], eq[1] - bottomPx, 0) <= 36);
+        if (width < laneWidth * .20 && !nearEquation) continue;
+        candidates.add(stream);
       }
     }
     return candidates;
@@ -4637,6 +4732,7 @@
     const mixedWidth = useTranslation && firstWidth > 0 && model.pages.some(page => Math.abs(page.width - firstWidth) > 1);
     const abstractIDs = abstractBlockIDs(model);
     const bodyFontCandidates = dualColumnBodyFontCandidates(model);
+    const singleColumnFontCandidates = useTranslation ? singleColumnBodyFontCandidates(model, abstractIDs) : new Set();
     const offsetBodyProfile = useTranslation ? offsetSingleColumnBodyProfile(model, abstractIDs) : null;
     for (const page of model?.pages || []) {
 
@@ -4684,6 +4780,7 @@
             if (stream.textRegion) node.dataset.textRegion = stream.textRegion;
             if (stream.sidebarInfo) node.dataset.sidebarInfo = '1';
             if (bodyFontCandidates.has(stream)) node.dataset.bodyFontCandidate = '1';
+            if (singleColumnFontCandidates.has(stream)) node.dataset.singleColumnBodyCandidate = '1';
             if (offsetBodyProfile?.roles.has(stream)) {
               promoteOffsetBodyNode(node, offsetBodyProfile.roles.get(stream), offsetBodyProfile.sourceFont);
             }
@@ -16655,7 +16752,14 @@
     if (!Number.isFinite(fontSize) || fontSize <= 0) return;
     for (const node of inheritedNodes) {
       const minLineRatio = node.dataset.equationDense === '1' ? 1.02 : 1.1;
-      const lineRatio = Math.max(minLineRatio, parseFloat(node.style.lineHeight || node.dataset.lineRatio || '1.1') || 1.1);
+      const page = node.closest?.('.layout-page');
+      const donor = (page && (
+        bodyNodes.find((body) => body.closest?.('.layout-page') === page && !body.classList?.contains('equation-dense'))
+        || bodyNodes.find((body) => body.closest?.('.layout-page') === page)
+      )) || bodyNodes.find((body) => !body.classList?.contains('equation-dense')) || bodyNodes[0];
+      const donorRatio = parseFloat(donor?.style?.lineHeight || donor?.dataset?.lineRatio || '');
+      const fallbackRatio = parseFloat(node.style.lineHeight || node.dataset.lineRatio || '1.1') || 1.1;
+      const lineRatio = Math.max(minLineRatio, Number.isFinite(donorRatio) && donorRatio > 0 ? donorRatio : fallbackRatio);
       applyGroup([node], fontSize, lineRatio);
     }
   }
@@ -16728,21 +16832,27 @@
     }
   }
 
-  function applyFinalBodyStyle(node, font, lineRatio, alignment, boundBottom = false) {
+  function applyFinalBodyStyle(node, font, lineRatio, alignment, boundBottom = false, options = {}) {
     const originalStyle = { fontSize: node.style.fontSize, lineHeight: node.style.lineHeight, textAlign: node.style.textAlign };
     const minLineRatio = node.dataset.equationDense === '1' ? 1.02 : 1.1;
+    const minFont = Number.isFinite(options.minFont) ? options.minFont : 4.8;
     lineRatio = Math.max(minLineRatio, lineRatio);
     const requestedLineRatio = lineRatio;
     const scale = Number(node.dataset.layoutFontScale || 1);
-    node.style.fontSize = `${(font * scale).toFixed(2)}px`;
+    let currentFont = font;
+    node.style.fontSize = `${(currentFont * scale).toFixed(2)}px`;
     node.style.lineHeight = String(lineRatio);
-    node.style.textAlign = alignment;
+    if (alignment !== undefined) node.style.textAlign = alignment;
     const page = node.closest('.layout-page');
     let failureReason = '';
+    const collisionOptions = {
+      checkAllTextForCollisions: true, avoidPageOverflow: true, includeGroupPeers: true,
+      ...(options.ignoreTopOverflow ? { ignoreTopOverflow: true } : {}),
+      ...(Number.isFinite(options.sharedHorizontalEdgeTolerance)
+        ? { sharedHorizontalEdgeTolerance: options.sharedHorizontalEdgeTolerance } : {})
+    };
     const hasCollision = () => {
-      const detail = textCollisionDetails([node], {
-        checkAllTextForCollisions: true, avoidPageOverflow: true, includeGroupPeers: true
-      });
+      const detail = textCollisionDetails([node], collisionOptions);
       if (detail) { failureReason = `碰到 ${detail.blockerName}`; return true; }
       const rects = textRectsInPage(node);
       if (boundBottom && rects.some(rect => rect.bottom > elementBoxInPage(node).bottom + .01)) {
@@ -16753,21 +16863,28 @@
       failureReason = peer ? `碰到 ${blockDebugName(peer)}` : '';
       return Boolean(peer);
     };
-    // 最后继承正文样式；碰撞时只压缩行距，仍无法避让才整体恢复。
+    // 最后继承正文样式；碰撞时先压缩行距，仍无法避让时按需逐级缩小字号，否则整体恢复。
     let collision = hasCollision();
     while (collision && lineRatio > minLineRatio + .001) {
       lineRatio = Math.max(minLineRatio, Number((lineRatio - .025).toFixed(3)));
       node.style.lineHeight = String(lineRatio);
       collision = hasCollision();
     }
+    if (collision && options.allowFontBackoff) {
+      while (collision && currentFont > minFont + .001) {
+        currentFont = Math.max(minFont, Number((currentFont - .25).toFixed(3)));
+        node.style.fontSize = `${(currentFont * scale).toFixed(2)}px`;
+        collision = hasCollision();
+      }
+    }
     if (collision) Object.assign(node.style, originalStyle);
     if (node.dataset.textRegion) {
       const compressed = lineRatio < requestedLineRatio - .001;
       node.dataset.bodyStyleInheritance = collision
         ? `正文样式继承失败：${failureReason}；保留框内拟合结果`
-        : `正文样式继承成功：${(font * .75).toFixed(1)} pt，行距 ${lineRatio.toFixed(3)}${compressed ? '（已压缩行距以避让）' : ''}`;
+        : `正文样式继承成功：${(currentFont * .75).toFixed(1)} pt，行距 ${lineRatio.toFixed(3)}${compressed ? '（已压缩行距以避让）' : ''}`;
       node.classList.toggle('fit-limiter', collision || compressed);
-      if (!collision) node.dataset.fitDebug = `font=${font.toFixed(2)} line=${lineRatio.toFixed(3)} inheritedBody=1 lineCompressed=${compressed}`;
+      if (!collision) node.dataset.fitDebug = `font=${currentFont.toFixed(2)} line=${lineRatio.toFixed(3)} inheritedBody=1 lineCompressed=${compressed}`;
     }
     return !collision;
   }
@@ -16798,6 +16915,43 @@
       let lineRatio = parseFloat(donor.style.lineHeight || donor.dataset.lineRatio || '');
       if (!Number.isFinite(lineRatio) || lineRatio <= 0) continue;
       if (applyFinalBodyStyle(node, fonts[0], lineRatio, window.getComputedStyle(donor).textAlign)) node.dataset.bodyStyleInherited = '1';
+    }
+  }
+
+  function inheritFinalSingleColumnBodyFont(pages = null) {
+    if (document.body.classList.contains('layout-source-strict-fit')) return;
+    const selector = '.layout-flow-stream[data-single-column-body-candidate="1"]';
+    const candidates = pages ? pages.flatMap(page => Array.from(page.querySelectorAll(selector))) : scopedNodes(selector);
+    for (const node of candidates) {
+      if (node.dataset.styleKind === 'body_text' || node.dataset.bodyStyleInherited === '1'
+        || node.dataset.abstractBody === '1' || node.dataset.textRegion) continue;
+      const pane = node.closest('#translation-layout');
+      if (!pane) continue;
+      const allBodies = Array.from(pane.querySelectorAll('.layout-flow-stream[data-style-kind="body_text"][data-flow-kind="text"]:not([data-body-inherited="1"])'));
+      const mainBodies = allBodies.filter(body => body.dataset.offsetBodyRole);
+      const bodies = mainBodies.length ? mainBodies : allBodies;
+      const fonts = bodies.map(body => /pt$/i.test(body.style?.fontSize || '')
+        ? parseFloat(body.style.fontSize) * 4 / 3 / Number(body.dataset.layoutFontScale || 1)
+        : layoutControlFontSize(body, 0)).filter(font => Number.isFinite(font) && font > 0);
+      if (!fonts.length || fonts.some(font => Math.abs(font - fonts[0]) > .01)) continue;
+      const page = node.closest('.layout-page');
+      const own = elementBoxInPage(node);
+      const samePage = bodies.filter(body => body.closest('.layout-page') === page && !body.classList?.contains('equation-dense'));
+      const pool = samePage.length ? samePage : bodies.filter(body => body.closest('.layout-page') === page);
+      const donor = (pool.length ? pool : bodies).slice().sort((a, b) => {
+        const dist = body => {
+          const box = elementBoxInPage(body);
+          return Math.max(0, own.top - box.bottom, box.top - own.bottom);
+        };
+        return dist(a) - dist(b);
+      })[0];
+      if (!donor) continue;
+      const lineRatio = parseFloat(donor.style.lineHeight || donor.dataset.lineRatio || '');
+      if (!Number.isFinite(lineRatio) || lineRatio <= 0) continue;
+      const alignment = node.dataset.originalLines === 'single' ? undefined : window.getComputedStyle(donor).textAlign;
+      if (applyFinalBodyStyle(node, fonts[0], lineRatio, alignment, false, {
+        allowFontBackoff: true, ignoreTopOverflow: true, sharedHorizontalEdgeTolerance: 3.0
+      })) node.dataset.bodyStyleInherited = '1';
     }
   }
 
@@ -17462,14 +17616,13 @@
         && collision.rect
         && collision.rect.top < ownBox.top - 1;
       // Increase leading when first-line ink crosses the source box's top edge.
-      if (ALLOW_INHERITED_BODY_FONT_BACKOFF && isInheritedBodyText && fontSize > minFont + 0.001) {
-        // The shared body font is restored first. If this one narrow
-        // transition cannot fit, only this source may give back font size.
-        fontSize = Math.max(minFont, fontSize - 0.25);
-      } else if (firstLineTopCollision && lineRatio < 1.85 - 0.001) {
+      if (firstLineTopCollision && lineRatio < 1.85 - 0.001) {
         lineRatio = Math.min(1.85, lineRatio + 0.025);
       } else if (lineRatio > minLineRatio + 0.001) {
         lineRatio = Math.max(minLineRatio, lineRatio - 0.025);
+      } else if (ALLOW_INHERITED_BODY_FONT_BACKOFF && isInheritedBodyText && fontSize > minFont + 0.001) {
+        // 先压缩行距至可读下限，仍碰撞时再局部回退字号，避免短段无故明显小于正文。
+        fontSize = Math.max(minFont, fontSize - 0.25);
       } else if (isBodyText) {
         // 最终安全检查同样禁止单独缩小正文。行距到底仍冲突时放弃处理该正文块，
         // 避免最后一道检查重新破坏二次迭代已经保证的统一字号。
@@ -17520,7 +17673,7 @@
       // then fill until actual glyphs collide. The explicit strict-source view
       // remains an opt-in no-overflow inspection mode.
       const collisionFirstTextFit = !strictSourceFit;
-      for (const node of scopedNodes('.layout-flow-stream[data-body-font-candidate="1"]')) {
+      for (const node of scopedNodes('.layout-flow-stream[data-body-font-candidate="1"], .layout-flow-stream[data-single-column-body-candidate="1"]')) {
         node.style.textAlign = '';
         delete node.dataset.bodyStyleInherited;
       }

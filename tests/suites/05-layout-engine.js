@@ -2409,6 +2409,7 @@ async function testManualBodyFontRemainsUnconstrained() {
     layoutFitPageKey: () => 'current', restoreLayoutFitSnapshot: async () => new Set(),
     fitLayoutPages: () => { automaticFits++; body.style.fontSize = fittedFont; body.style.lineHeight = '1.4'; },
     inheritFinalDualColumnBodyFont: () => assert.equal(body.style.fontSize, fittedFont, 'style inheritance must finish before the manual override'),
+    inheritFinalSingleColumnBodyFont: () => assert.equal(body.style.fontSize, fittedFont, 'single-column style inheritance must finish before the manual override'),
     inheritFinalTextRegionBodyFont() {}, fitLayoutFormulas() {}, fitSingleLineTextInk() {}, clampTranslatedCodeOverflow: () => false,
     releaseBodyLeading: () => { released++; assert.equal(body.style.fontSize, fittedFont); },
     fitArticleTitlesWithinFrames: () => {},
@@ -2674,10 +2675,11 @@ function testBoundedBodyLeadingRelease() {
   const order = [];
   vm.runInNewContext(`${finalize}\nfinalizeLayoutTypography([])`, {
     inheritFinalDualColumnBodyFont: () => order.push('columns'),
+    inheritFinalSingleColumnBodyFont: () => order.push('single-columns'),
     inheritFinalTextRegionBodyFont: () => order.push('regions'),
     releaseBodyLeading: () => order.push('leading'), applyLayoutBodyFont: () => order.push('manual')
   });
-  assert.deepEqual(order, ['columns', 'regions', 'leading', 'manual']);
+  assert.deepEqual(order, ['columns', 'single-columns', 'regions', 'leading', 'manual']);
 }
 
 function testBodyLeadingCollisionRollback() {
@@ -3583,6 +3585,186 @@ async function testManualRequestCodeLegacyCompatibilityAndMediaPrompts() {
     "含缺失表格/图片的手动补救命令顶部应同时说明 cells 行格式");
 }
 
+function testInheritedBodyLeadingSyncAndBackoffOrder() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const syncHelper = source.slice(source.indexOf('  function syncInheritedBodyFontToBodyGroup('), source.indexOf('  function tuneEach('));
+  const page = {};
+  const bodyNode = {
+    dataset: { styleKind: 'body_text', bodyInherited: '0', lineRatio: '1.18' },
+    style: { fontSize: '11.20px', lineHeight: '1.16' },
+    classList: { contains: () => false },
+    closest: selector => selector === '.layout-page' ? page : null
+  };
+  const inheritedNode = {
+    dataset: { styleKind: 'body_text', bodyInherited: '1', equationDense: '0', lineRatio: '1.28' },
+    style: { fontSize: '10.60px', lineHeight: '1.28' },
+    closest: selector => selector === '.layout-page' ? page : null
+  };
+  const applied = [];
+  const sync = vm.runInNewContext(`${syncHelper}\nsyncInheritedBodyFontToBodyGroup`, {
+    scopedNodes: selector => selector.includes(':not([data-body-inherited="1"])') ? [bodyNode] : [inheritedNode],
+    layoutControlFontSize: node => parseFloat(node.style.fontSize),
+    applyGroup: (nodes, font, ratio) => {
+      for (const n of nodes) {
+        n.style.fontSize = `${font.toFixed(2)}px`;
+        n.style.lineHeight = ratio.toFixed(3);
+      }
+      applied.push({ font, ratio });
+    }
+  });
+  sync();
+  assert.equal(applied.length, 1);
+  assert.equal(inheritedNode.style.fontSize, '11.20px', 'inherited short block must receive the solved body font');
+  assert.equal(inheritedNode.style.lineHeight, '1.160', 'inherited short block must align with the donor body leading instead of staying at 1.28');
+
+  const safetyHelper = source.slice(source.indexOf('  function enforceFinalTextCollisionSafety('), source.indexOf('  function refreshLayoutPageScales('));
+  const steps = [];
+  const target = {
+    dataset: { styleKind: 'body_text', bodyInherited: '1', flowKind: 'text', equationDense: '0', lineRatio: '1.20' },
+    style: { fontSize: '11.00px', lineHeight: '1.20' },
+    closest: () => page
+  };
+  const audit = vm.runInNewContext(`${safetyHelper}\nenforceFinalTextCollisionSafety`, {
+    ALLOW_INHERITED_BODY_FONT_BACKOFF: true,
+    document: { body: { classList: { contains: () => false } } },
+    scopedNodes: () => [target],
+    beginBodyIterationProbe: () => ({}),
+    recordBodyIterationCollision() {},
+    elementBoxInPage: () => ({ top: 632, bottom: 658 }),
+    layoutControlFontSize: node => parseFloat(node.style.fontSize),
+    applyGroup: (nodes, font, ratio) => {
+      for (const n of nodes) {
+        n.style.fontSize = `${font.toFixed(2)}px`;
+        n.style.lineHeight = ratio.toFixed(3);
+      }
+      steps.push({ font: Number(font.toFixed(2)), ratio: Number(ratio.toFixed(3)) });
+    },
+    // Requires lineHeight <= 1.10 AND font <= 10.50 so we verify leading compresses FIRST, then font backs off.
+    textCollisionDetails: () => {
+      const f = parseFloat(target.style.fontSize);
+      const r = parseFloat(target.style.lineHeight);
+      return (r > 1.101 || f > 10.501) ? { source: target, rect: { top: 632, bottom: 662 }, blockerName: 'footer' } : null;
+    }
+  });
+  audit();
+  assert(steps.length >= 6, 'collision repair must iterate leading then font');
+  assert(steps.slice(0, 4).every(step => step.font === 11), 'leading must be compressed to its floor before reducing inherited body font');
+  assert.equal(steps[3].ratio, 1.1, 'leading must reach minLineRatio (1.1) before font backoff starts');
+  assert.equal(target.style.lineHeight, '1.100');
+  assert.equal(target.style.fontSize, '10.50px', 'font backs off only after leading hits minimum and still collides');
+}
+
+function testSingleColumnFinalBodyFontInheritance() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const candidateHelper = source.slice(source.indexOf('  function singleColumnBodyFontCandidates('), source.indexOf('  function offsetSingleColumnBodyProfile('));
+  const findCandidates = vm.runInNewContext(`${candidateHelper}\nsingleColumnBodyFontCandidates`, { Layout: LayoutHelpers });
+  const bodyStream = (bbox, text = 'Long single-column body paragraph with multiple sentences. It proves the main lane.') => ({
+    styleKind: 'body_text', debugRole: 'merged_body', bodyInherited: false, refsOnly: false, bbox,
+    items: [{ id: 'body', kind: 'text', text, originalLineCount: 6 }]
+  });
+  const textStream = (id, bbox, text, lines = 1) => ({
+    styleKind: 'text', debugRole: 'text', bodyInherited: false, refsOnly: false, bbox,
+    items: [{ id, kind: 'text', text, originalLineCount: lines }]
+  });
+  const andStream = textStream('p13_and', [45, 119, 65, 130], 'and', 1);
+  const respStream = textStream('p13_resp', [47, 192, 104, 203], 'respectively.', 1);
+  const timestampStream = textStream('p17_ts', [69, 320, 99, 332], '1.630 ms', 1);
+  const anchorlessShort = textStream('p15_short', [45, 500, 420, 526], 'These two lines appear on a figure-heavy page without a long anchor.', 2);
+  const firstPageMeta = textStream('p1_meta', [45, 220, 350, 236], 'Received 28 July 2024', 1);
+  const model = {
+    pages: [
+      { index: 1, width: 493, height: 700, restoration: { streams: [firstPageMeta, bodyStream([44, 300, 433, 600])] } },
+      {
+        index: 13, width: 493, height: 700,
+        restoration: {
+          streams: [bodyStream([44, 203, 432, 240]), andStream, respStream],
+          absoluteBlocks: [
+            { type: 'interline_equation', bbox: [130, 77, 346, 112] },
+            { type: 'interline_equation', bbox: [57, 133, 418, 171] }
+          ]
+        }
+      },
+      {
+        index: 15, width: 493, height: 700,
+        restoration: { streams: [anchorlessShort], absoluteBlocks: [] }
+      },
+      {
+        index: 17, width: 493, height: 700,
+        restoration: { streams: [bodyStream([44, 420, 433, 620]), timestampStream], absoluteBlocks: [] }
+      }
+    ]
+  };
+  const candidates = findCandidates(model, new Set());
+  assert(candidates.has(andStream), 'equation-adjacent "and" must be selected for post-fit body inheritance');
+  assert(candidates.has(respStream), 'equation-adjacent "respectively." must be selected for post-fit body inheritance');
+  assert(candidates.has(anchorlessShort), 'short prose on an anchorless single-column page must be selected');
+  assert(!candidates.has(timestampStream), 'figure timestamp without equation adjacency must be excluded');
+  assert(!candidates.has(firstPageMeta), 'first-page front matter must remain excluded');
+
+  // Dual-column papers must yield zero single-column candidates.
+  const dualModel = {
+    pages: [
+      { index: 1, width: 600, height: 800, restoration: { streams: [bodyStream([40, 100, 280, 600]), bodyStream([320, 100, 560, 600])] } },
+      { index: 2, width: 600, height: 800, restoration: { streams: [bodyStream([40, 100, 280, 600]), bodyStream([320, 100, 560, 600]), textStream('p2_and', [40, 620, 65, 632], 'and', 1)], absoluteBlocks: [{ type: 'interline_equation', bbox: [60, 595, 250, 615] }] } }
+    ]
+  };
+  assert.equal(findCandidates(dualModel, new Set()).size, 0, 'dual-column documents must never trigger single-column candidate inheritance');
+
+  // Runtime inheritance: leading compresses first, then font backs off if still colliding; alignment preserved on single-line blocks.
+  const inheritHelper = source.slice(source.indexOf('  function applyFinalBodyStyle('), source.indexOf('  function titleFrameFill('));
+  const peer = { dataset: {} };
+  const page = { querySelectorAll: selector => selector.includes('single-column-body-candidate') ? [singleNode, multiNode] : [singleNode, multiNode, peer] };
+  const donorBody = {
+    dataset: { layoutFontScale: '1' },
+    style: { fontSize: '11.00px', lineHeight: '1.22' },
+    classList: { contains: () => false },
+    box: { top: 203, bottom: 240 },
+    closest: selector => selector === '.layout-page' ? page : pane
+  };
+  const singleNode = {
+    dataset: { styleKind: 'text', originalLines: 'single', layoutFontScale: '1', singleColumnBodyCandidate: '1' },
+    style: { fontSize: '7.60px', lineHeight: '1.28', textAlign: 'left' },
+    box: { top: 119, bottom: 130 },
+    closest: selector => selector === '.layout-page' ? page : pane
+  };
+  const multiNode = {
+    dataset: { styleKind: 'text', originalLines: 'multi', layoutFontScale: '1', singleColumnBodyCandidate: '1' },
+    style: { fontSize: '13.00px', lineHeight: '1.35', textAlign: '' },
+    box: { top: 500, bottom: 526 },
+    closest: selector => selector === '.layout-page' ? page : pane
+  };
+  const pane = { querySelectorAll: () => [donorBody] };
+  const multiTrace = [];
+  const runInherit = vm.runInNewContext(`${inheritHelper}\ninheritFinalSingleColumnBodyFont`, {
+    document: { body: { classList: { contains: () => false } } },
+    scopedNodes: () => [singleNode, multiNode],
+    layoutControlFontSize: body => parseFloat(body.style.fontSize),
+    elementBoxInPage: n => n.box,
+    blockDebugName: () => 'peer',
+    window: { getComputedStyle: () => ({ textAlign: 'justify' }) },
+    textCollisionDetails: ([n]) => {
+      if (n !== multiNode) return null;
+      const f = parseFloat(n.style.fontSize);
+      const r = parseFloat(n.style.lineHeight);
+      multiTrace.push({ f, r });
+      return (r > 1.101 || f > 10.251) ? { blocker: peer, blockerName: 'peer' } : null;
+    },
+    textRectsInPage: () => [{}],
+    renderedContentRectsInPage: () => [{}],
+    rectsOverlap: () => false
+  });
+  runInherit([page]);
+  assert.equal(singleNode.style.fontSize, '11.00px', 'single-line transition must inherit exact body font when clear');
+  assert.equal(singleNode.style.lineHeight, '1.22', 'single-line transition must inherit donor body leading');
+  assert.equal(singleNode.style.textAlign, 'left', 'single-line transition must preserve left alignment');
+  assert.equal(singleNode.dataset.bodyStyleInherited, '1');
+  assert(multiTrace.length >= 6 && multiTrace.slice(0, 5).every(step => step.f === 11), 'tight multi-line candidate must compress leading before reducing font');
+  assert.equal(multiNode.style.lineHeight, '1.1');
+  assert.equal(multiNode.style.fontSize, '10.25px', 'tight candidate must back off font only as much as needed to clear collision');
+  assert.equal(multiNode.style.textAlign, 'justify');
+  assert.equal(multiNode.dataset.bodyStyleInherited, '1');
+}
+
   return {
     testMinerUReadingOrderAndLegacyFallback,
     testExtractRecordsDefersInterruptingCaptionsAndSplitChunks,
@@ -3599,6 +3781,8 @@ async function testManualRequestCodeLegacyCompatibilityAndMediaPrompts() {
     testArticleTitlesFitWithinTheirOwnFrames,
     testTitleTypographyUsesDocumentParseProvider,
     testDualColumnBodyFontCandidateProtection,
+    testInheritedBodyLeadingSyncAndBackoffOrder,
+    testSingleColumnFinalBodyFontInheritance,
     testOffsetSingleColumnBodyProfile,
     testOffsetBodyUnifiedFitPromotion,
     testOffsetBodyToolbarFont,
