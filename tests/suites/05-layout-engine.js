@@ -3845,6 +3845,76 @@ function testCenteredSingleColumnBodyProfileAndInheritance() {
   assert.equal(classes.has('debug-body_candidate'), true);
 }
 
+function testTypographyAuditPolishFixes() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  // #1: Safe entity decoding prevents literal &amp; / &lt; / &quot; / &#39; without reviving escaped <sup> tags.
+  const decodeSrc = source.slice(source.indexOf('  function decodeCommonLayoutEntities('), source.indexOf('  function renderLayoutTranslatedText('));
+  const decode = vm.runInNewContext(`${decodeSrc}\ndecodeCommonLayoutEntities`);
+  assert.equal(decode('Zhang &amp; Li'), 'Zhang & Li');
+  assert.equal(decode('Al (&lt;5 μm) &amp; &quot;attention&quot; &#39;test&#39;'), 'Al (<5 μm) & "attention" \'test\'');
+  assert.equal(decode('double &amp;amp; encoded'), 'double & encoded');
+  assert.equal(decode('literal &lt;sup&gt;1&lt;/sup&gt; stays escaped'), 'literal &lt;sup>1&lt;/sup> stays escaped');
+  assert.equal(decode('real <sup>1</sup> untouched'), 'real <sup>1</sup> untouched');
+
+  // #2: calibrateEquationNumberRight expands the matching formula erasure box and re-erases live PDF background.
+  const calSrc = source.slice(source.indexOf('  function calibrateEquationNumberRight('), source.indexOf('  function fitLayoutFormulas('));
+  let reerased = null;
+  let repainted = false;
+  const props = new Map();
+  const block = { style: { left: '33.5%', width: '32.5%' } };
+  const target = { style: { getPropertyValue: k => props.get(k) || '', setProperty: (k, v) => props.set(k, v) } };
+  const erasureItem = { node: block, kind: 'formula', boxes: [[205, 679, 404, 708]] };
+  const fakeCanvas = {};
+  const page = {
+    dataset: { sourceWidth: '612' },
+    _litmtransErasureItems: [erasureItem],
+    _litmtransPageModel: { width: 612, height: 792 },
+    classList: { contains: cls => cls === 'has-pdf-bg' },
+    querySelector: () => fakeCanvas
+  };
+  const calibrate = vm.runInNewContext(`${calSrc}\ncalibrateEquationNumberRight`, {
+    eraseAndPatchPageBackground: (_canvas, _model, items) => { reerased = items; return true; },
+    window: { LitMTrans: { ReaderImages: { paintBackground: () => { repainted = true; } } } }
+  });
+  calibrate(block, target, page, [{ anchor: 86, minLeft: 86, maxRight: 523 }]);
+  assert(erasureItem.boxes[0][2] >= 529, 'formula erasure right edge must expand past calibrated equation number');
+  assert.equal(reerased?.[0], erasureItem, 'already painted PDF background must immediately re-erase expanded formula number');
+  assert.equal(repainted, true);
+
+  // #3: Page-1 2-line post-abstract intro & indented list/theorem blocks inside single-column lane inherit body style.
+  const scSrc = source.slice(source.indexOf('  function isNonProseSingleColumnText('), source.indexOf('  function offsetSingleColumnBodyProfile('));
+  const findCandidates = vm.runInNewContext(`${scSrc}\nsingleColumnBodyFontCandidates`, { Layout: LayoutHelpers });
+  const make = (id, bbox, styleKind, text, lines) => ({
+    styleKind, debugRole: styleKind === 'body_text' ? 'merged_body' : 'text', bodyInherited: false, refsOnly: false, bbox,
+    items: [{ id, kind: 'text', text, originalLineCount: lines }]
+  });
+  const p1Abs = make('p1_abs', [106, 260, 504, 420], 'text', 'We study variance estimation.', 10);
+  const p1TwoLineIntro = make('p1_intro2', [86, 480, 523, 506], 'text', 'Consider the problem of estimating signals from noisy data.', 2);
+  const p2Body = make('p2_b', [86, 120, 523, 280], 'body_text', 'Main body paragraph establishing the single-column lane.', 8);
+  const p3Body = make('p3_b', [86, 120, 523, 280], 'body_text', 'Another main body paragraph on page three.', 8);
+  const p3IndentedCont = make('p3_ind_cont', [118, 600, 523, 660], 'text', 'If we ignore logarithmic factors, the estimator achieves the minimax rate across graphs.', 4);
+  const p9IndentedShort = make('p9_ind_short', [118, 480, 145, 492], 'text', 'then', 1);
+  const p9IndentedRule = make('p9_ind_rule', [118, 530, 290, 542], 'text', 'can be chosen satisfying the rate', 1);
+  const jmlrLike = {
+    pages: [
+      { index: 1, width: 612, height: 792, restoration: { streams: [p1Abs, p1TwoLineIntro], absoluteBlocks: [] } },
+      { index: 2, width: 612, height: 792, restoration: { streams: [p2Body], absoluteBlocks: [] } },
+      { index: 3, width: 612, height: 792, restoration: { streams: [p3Body, p3IndentedCont], absoluteBlocks: [] } },
+      { index: 9, width: 612, height: 792, restoration: { streams: [p9IndentedShort, p9IndentedRule], absoluteBlocks: [{ type: 'interline_equation', bbox: [180, 445, 440, 470] }] } }
+    ]
+  };
+  const hits = findCandidates(jmlrLike, new Set(['p1_abs']), null);
+  assert(hits.has(p1TwoLineIntro), 'page-1 2-line post-abstract intro must inherit body style');
+  assert(hits.has(p3IndentedCont), 'indented list continuation aligned to column right edge must inherit body style');
+  assert(hits.has(p9IndentedShort), 'indented equation-adjacent transition must inherit body style');
+  assert(hits.has(p9IndentedRule), 'indented 1-line theorem clause must inherit body style');
+
+  // #5: Short URL/ORCID paragraphs force left alignment to avoid justified word gaps.
+  assert(source.includes('plainPara.length <= 120 && /https?:\\/\\/\\S{16,}/i.test(plainPara)')
+    && source.includes('paragraphNode.style.textAlign = "left";'),
+    'short URL paragraphs must stay left-aligned');
+}
+
   return {
     testMinerUReadingOrderAndLegacyFallback,
     testExtractRecordsDefersInterruptingCaptionsAndSplitChunks,
@@ -3864,6 +3934,7 @@ function testCenteredSingleColumnBodyProfileAndInheritance() {
     testInheritedBodyLeadingSyncAndBackoffOrder,
     testSingleColumnFinalBodyFontInheritance,
     testCenteredSingleColumnBodyProfileAndInheritance,
+    testTypographyAuditPolishFixes,
     testOffsetSingleColumnBodyProfile,
     testOffsetBodyUnifiedFitPromotion,
     testOffsetBodyToolbarFont,

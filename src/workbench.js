@@ -1662,6 +1662,22 @@
   // 默认按内容类型保留换行；仅实验时开启模型换行全量保留。
   const LAYOUT_PRESERVE_MODEL_LINE_BREAKS = false;
 
+  function decodeCommonLayoutEntities(text) {
+    let value = String(text || "");
+    if (!/&(?:amp|lt|gt|quot|apos|#39|#x27);/i.test(value)) return value;
+    // 解析器或机翻结果常自带文本实体；先还原再交给 Markdown.renderInline 单次安全转义，
+    // 避免页面出现字面 &amp; / &lt; / &quot; / &#39;，同时不把 &lt;sup&gt; 等还原成白名单标签。
+    const decodeOnce = str => str
+      .replace(/&quot;/gi, '"')
+      .replace(/&(?:apos|#39|#x27);/gi, "'")
+      .replace(/&lt;(?!\/?(?:sup|sub|br)\b)/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&amp;/gi, "&");
+    value = decodeOnce(value);
+    if (/&(?:amp|lt|gt|quot|apos|#39|#x27);/i.test(value)) value = decodeOnce(value);
+    return value;
+  }
+
   function renderLayoutTranslatedText(text, preserveLineBreaks = false) {
     // Layout translations are stored as plain text blocks.  Models can retain
     // TeX but omit its delimiters (for example `\\sigma _ { t }`), which
@@ -1669,10 +1685,10 @@
     // deliberately narrow repair path used for rendered chat replies.
     // Never trust persisted model text to be DOM-safe. Older cache entries
     // may contain JSON escape artefacts such as U+0008 from `\boldsymbol`.
-    const source = [...String(text || "")].filter(character => {
+    const source = decodeCommonLayoutEntities([...String(text || "")].filter(character => {
       const code = character.codePointAt(0);
       return code === 9 || code === 10 || code === 13 || (code >= 32 && !(code >= 0xD800 && code <= 0xDFFF));
-    }).join("");
+    }).join(""));
     const normalized = Markdown.normalizeEscapedTeXDelimiters
       ? Markdown.normalizeEscapedTeXDelimiters(source)
       : source;
@@ -1753,8 +1769,8 @@
     translated = restoreLayoutDOIWraps(translated, block.text);
     const html = useTranslation
       ? renderLayoutTranslatedText(translated, Layout?.isKeywordListText?.(block.text))
-      : Markdown.renderInline(translated, { resolveImage: imageResolver });
-    return markLayoutCitationSupers(html, block.sourceHTML || Markdown.renderInline(String(block.text || ""), { resolveImage: imageResolver }));
+      : Markdown.renderInline(decodeCommonLayoutEntities(translated), { resolveImage: imageResolver });
+    return markLayoutCitationSupers(html, block.sourceHTML || Markdown.renderInline(decodeCommonLayoutEntities(String(block.text || "")), { resolveImage: imageResolver }));
   }
 
   function placeLayoutNode(node, bbox, page) {
@@ -1793,11 +1809,11 @@
 
   function layoutPartHTML(part, useTranslation) {
     const translated = String(part?.translatedText || "");
-    const sourceHTML = part?.html || Markdown.renderInline(String(part?.text || ""), { resolveImage: imageResolver });
+    const sourceHTML = part?.html || Markdown.renderInline(decodeCommonLayoutEntities(String(part?.text || "")), { resolveImage: imageResolver });
     const html = useTranslation && translated
       ? renderLayoutTranslatedText(restoreLayoutDOIWraps(translated, part.text), Layout?.isKeywordListText?.(part.text))
       : !useTranslation && part?.html ? restoreLayoutDOIWraps(part.html, part.text, true)
-      : Markdown.renderInline(restoreLayoutDOIWraps(part?.text, part?.text), { resolveImage: imageResolver });
+      : Markdown.renderInline(decodeCommonLayoutEntities(restoreLayoutDOIWraps(part?.text, part?.text)), { resolveImage: imageResolver });
     return markLayoutCitationSupers(html, sourceHTML);
   }
 
@@ -1968,6 +1984,13 @@
           htmlParts.push(separator, layoutPartHTML(part, useTranslation));
         }
         safeSetElementHTML(paragraphNode, htmlParts.join(""));
+        if (!stream.refsOnly) {
+          const plainPara = String(paragraphNode.textContent || "").replace(/\s+/g, " ").trim();
+          // 含长裸 URL / ORCID 的短段落保持左对齐，避免折行时两端对齐把前面英文词拉散。
+          if (plainPara.length <= 120 && /https?:\/\/\S{16,}/i.test(plainPara)) {
+            paragraphNode.style.textAlign = "left";
+          }
+        }
         for (const part of parts) {
           if (part.id) paragraphNode.dataset.blockID ||= part.id;
         }
@@ -3021,6 +3044,18 @@
       if (!currentVal || desiredNumberRightPx > currentVal + 4) {
         target.style.setProperty("--equation-number-right", `${desiredNumberRightPx.toFixed(2)}px`);
       }
+      const effectiveRight = blockLeft + Math.max(currentVal || 0, desiredNumberRightPx);
+      const erasureItem = (page._litmtransErasureItems || []).find(item => item?.node === block && item.kind === "formula");
+      if (erasureItem?.boxes?.[0] && effectiveRight + 6 > erasureItem.boxes[0][2]) {
+        erasureItem.boxes[0][2] = Math.max(erasureItem.boxes[0][2], effectiveRight + 6);
+        if (page.classList?.contains("has-pdf-bg")) {
+          const canvas = page.querySelector?.(":scope > canvas.layout-page-bg");
+          if (canvas && page._litmtransPageModel) {
+            eraseAndPatchPageBackground(canvas, page._litmtransPageModel, [erasureItem]);
+            window.LitMTrans?.ReaderImages?.paintBackground?.(canvas);
+          }
+        }
+      }
     }
   }
 
@@ -3204,7 +3239,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 37;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 38;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3806,22 +3841,26 @@
         if (/^\([A-Z0-9._-]{1,10}\)$/.test(text)
           || /^\d+(?:\.\d+)?\s*(?:[a-zA-Zμµ°%/]+)?$/.test(text)) continue;
         if (page.index === 1) {
-          // 首页仅对摘要之后的整栏多行引言段做末尾继承，保持作者、单位、摘要和脚注原路径。
+          // 首页仅对摘要之后的整栏引言段做末尾继承（有明确摘要时允许 2 行起），保持作者、单位、摘要和脚注原路径。
           const minTop = p1AbstractBottom > 0 ? p1AbstractBottom - .01 : .50;
-          if (top < minTop || sourceLines < 3) continue;
+          const minP1Lines = p1AbstractBottom > 0 ? 2 : 3;
+          if (top < minTop || sourceLines < minP1Lines) continue;
           if (Math.abs(left - docLane.left) > .035 || Math.abs(right - docLane.right) > .035) continue;
-          if (width < docLaneWidth * .88) continue;
+          if (width < docLaneWidth * .85) continue;
           candidates.add(stream);
           continue;
         }
         const leftMatches = pageBodies.length
           ? pageBodies.some(b => Math.abs(left - b.left) <= .035)
           : (left >= docLane.minLeft - .045 && left <= docLane.left + .045);
+        // 允许单栏内缩进列表/定理子项（右缩进不超过栏宽 16% 且右边界仍在主栏内）走末尾纯继承。
+        const indentedInLane = left >= laneLeftMin - .045 && left <= laneLeftMin + laneWidth * .16;
         const staysInside = right <= laneRightMax + .055;
-        if (!leftMatches || !staysInside) continue;
+        if ((!leftMatches && !indentedInLane) || !staysInside) continue;
         const fullLaneMatch = Math.abs(left - docLane.left) <= .045 && Math.abs(right - docLane.right) <= .045 && width >= docLaneWidth * .85;
+        const indentedRightMatch = indentedInLane && Math.abs(right - docLane.right) <= .045 && width >= docLaneWidth * .72;
         if (sourceLines >= 3) {
-          if (fullLaneMatch) candidates.add(stream);
+          if (fullLaneMatch || indentedRightMatch) candidates.add(stream);
           continue;
         }
         if (sourceLines < 1 || sourceLines > 2) continue;
