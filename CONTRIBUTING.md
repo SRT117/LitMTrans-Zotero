@@ -19,7 +19,7 @@ npm run build:windows
 
 请始终使用项目提供的隔离测试库，**切勿修改日常 Zotero 配置或文献库**：
 
-- `npm run dev`（或 `dev:7` / `dev:8` / `dev:9` / `dev:10`）：快速同步源码并在对应版本的隔离测试库中启动 Zotero。
+- `npm run dev`（或 `dev:7` / `dev:8` / `dev:9` / `dev:10` / `dev:11`）：快速同步源码并在对应版本的隔离测试库中启动 Zotero。
 - `npm run dev:new-user`：以无 Key、无缓存的纯净新用户状态启动最新构建，关闭后自动清理临时数据并归档日志。
 - `npm run dev:upgrade`：预装上一正式发行版并推送本地未发布构建，用于验证升级提示与老用户数据兼容性。
 

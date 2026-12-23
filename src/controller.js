@@ -3276,6 +3276,11 @@
       };
     }
 
+    activeMainWindow() {
+      // Zotero 11的getMainWindow可能跳过只有阅读器的前台窗口。
+      return Services.wm.getMostRecentWindow("navigator:browser") || Zotero.getMainWindow?.();
+    }
+
     addToAllWindows() {
       const enumerator = Services.wm.getEnumerator("navigator:browser");
       while (enumerator.hasMoreElements()) this.addToWindow(enumerator.getNext());
@@ -3293,15 +3298,14 @@
       catch (_) {}
       try { state.menuItem?.remove?.(); } catch (_) {}
       try {
-        if (state.itemsTree && state.onDblClick) {
-          state.itemsTree.removeEventListener("dblclick", state.onDblClick, true);
+        if (state.onDblClick) {
+          win.document.removeEventListener("dblclick", state.onDblClick, true);
         }
       }
       catch (_) {}
       state.itemMenu = null;
       state.itemMenuRefresh = null;
       state.menuItem = null;
-      state.itemsTree = null;
       state.onDblClick = null;
       state.ensureScheduled = false;
       if (this.windowBindings.get(win) === state) this.windowBindings.delete(win);
@@ -3314,7 +3318,7 @@
         state.ensure?.();
         return;
       }
-      state = { itemMenu: null, itemMenuRefresh: null, menuItem: null, itemsTree: null, onDblClick: null, observer: null, ensureScheduled: false, ensure: null };
+      state = { itemMenu: null, itemMenuRefresh: null, menuItem: null, onDblClick: null, observer: null, ensureScheduled: false, ensure: null };
       this.windowBindings.set(win, state);
 
       const schedule = () => {
@@ -3383,61 +3387,51 @@
           state.itemMenuRefresh = refresh;
           itemMenu.addEventListener("popupshowing", refresh);
         }
-
-        const itemsTree = doc.getElementById("zotero-items-tree");
-        if (state.itemsTree !== itemsTree) {
-          if (state.itemsTree && state.onDblClick) {
-            try { state.itemsTree.removeEventListener("dblclick", state.onDblClick, true); } catch (_) {}
-          }
-          state.itemsTree = itemsTree || null;
-          state.onDblClick = null;
-        }
-        if (itemsTree && !state.onDblClick) {
-          const onDblClick = async (event) => {
-            try {
-              // 未配置时每次询问；已有用户选择仍由首选项中的值决定。
-              const action = U.getPref("cajDoubleClickAction", "ask");
-              if (action === "default" || action === "external") return;
-              const selected = win.ZoteroPane?.getSelectedItems?.() || [];
-              if (selected.length !== 1 || event.button !== 0) return;
-              const cajAttachment = this.getCAJAttachment(selected[0]);
-              if (!cajAttachment) return;
-
-              if (action === "litmtrans") {
-                event.preventDefault();
-                event.stopPropagation();
-                await this.openFromCurrentSelection(win);
-                return;
-              }
-
-              if (action === "ask") {
-                const prompts = Services.prompt;
-                const checkState = { value: false };
-                const flags = (prompts.BUTTON_POS_0 * prompts.BUTTON_TITLE_IS_STRING) +
-                              (prompts.BUTTON_POS_1 * prompts.BUTTON_TITLE_IS_STRING);
-                const button0Title = localize("使用 LitMTrans 打开", "Open in LitMTrans");
-                const button1Title = localize("默认 / 外部或其他插件处理", "Default / Other Plugins");
-                const checkMsg = localize("记住我的选择，不再提示", "Remember my choice and do not ask again");
-                const dialogTitle = localize("打开 CAJ 文献", "Open CAJ Document");
-                const dialogText = localize("检测到此文献为 CAJ 格式。您希望如何打开？", "This item is a CAJ document. How would you like to open it?");
-                const buttonPressed = prompts.confirmEx(win, dialogTitle, dialogText, flags, button0Title, button1Title, null, checkMsg, checkState);
-                if (checkState.value) U.setPref("cajDoubleClickAction", buttonPressed === 0 ? "litmtrans" : "default");
-                if (buttonPressed !== 1) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }
-                if (buttonPressed === 0) {
-                  event.stopPropagation();
-                  await this.openFromCurrentSelection(win);
-                }
-              }
-            }
-            catch (error) { this.log(`Double click handler error: ${error}`); }
-          };
-          state.onDblClick = onDblClick;
-          itemsTree.addEventListener("dblclick", onDblClick, true);
-        }
       };
+      // Zotero 11会为每个文库标签创建带独立ID的条目树。
+      state.onDblClick = async event => {
+        if (event.button !== 0 || !event.target.closest?.("#zotero-items-tree, .zotero-items-tree")) return;
+        try {
+          // 未配置时每次询问；已有用户选择仍由首选项中的值决定。
+          const action = U.getPref("cajDoubleClickAction", "ask");
+          if (action === "default" || action === "external") return;
+          const selected = win.ZoteroPane?.getSelectedItems?.() || [];
+          if (selected.length !== 1) return;
+          const cajAttachment = this.getCAJAttachment(selected[0]);
+          if (!cajAttachment) return;
+
+          if (action === "litmtrans") {
+            event.preventDefault();
+            event.stopPropagation();
+            await this.openFromCurrentSelection(win);
+            return;
+          }
+
+          if (action === "ask") {
+            const prompts = Services.prompt;
+            const checkState = { value: false };
+            const flags = (prompts.BUTTON_POS_0 * prompts.BUTTON_TITLE_IS_STRING) +
+                          (prompts.BUTTON_POS_1 * prompts.BUTTON_TITLE_IS_STRING);
+            const button0Title = localize("使用 LitMTrans 打开", "Open in LitMTrans");
+            const button1Title = localize("默认 / 外部或其他插件处理", "Default / Other Plugins");
+            const checkMsg = localize("记住我的选择，不再提示", "Remember my choice and do not ask again");
+            const dialogTitle = localize("打开 CAJ 文献", "Open CAJ Document");
+            const dialogText = localize("检测到此文献为 CAJ 格式。您希望如何打开？", "This item is a CAJ document. How would you like to open it?");
+            const buttonPressed = prompts.confirmEx(win, dialogTitle, dialogText, flags, button0Title, button1Title, null, checkMsg, checkState);
+            if (checkState.value) U.setPref("cajDoubleClickAction", buttonPressed === 0 ? "litmtrans" : "default");
+            if (buttonPressed !== 1) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            if (buttonPressed === 0) {
+              event.stopPropagation();
+              await this.openFromCurrentSelection(win);
+            }
+          }
+        }
+        catch (error) { this.log(`Double click handler error: ${error}`); }
+      };
+      win.document.addEventListener("dblclick", state.onDblClick, true);
       state.ensure = ensure;
 
       try {
@@ -3513,15 +3507,6 @@
       try {
         const convertItem = doc.getElementById("litmtrans-convert-caj-menuitem");
         convertItem?.remove();
-      }
-      catch (_) {}
-      try {
-        const itemsTree = doc.getElementById("zotero-items-tree");
-        if (itemsTree?._litmtransDblClickHandler) {
-          itemsTree.removeEventListener("dblclick", itemsTree._litmtransDblClickHandler, true);
-          delete itemsTree._litmtransDblClickHandler;
-          delete itemsTree._litmtransDblClickAttached;
-        }
       }
       catch (_) {}
       for (const [tabID, runtime] of [...this.tabs]) {
@@ -5530,7 +5515,7 @@
     }
 
     async confirmLocalOCRReadiness({ parseProvider } = {}) {
-      const win = Zotero.getMainWindow?.() || [...this.windows][0] || null;
+      const win = this.activeMainWindow() || [...this.windows][0] || null;
       const doc = win?.document;
       if (!doc?.createXULElement || !doc.documentElement) return "cancel";
       return new Promise(resolve => {
@@ -5585,7 +5570,7 @@
     }
 
     async confirmEdgeModelDownload(sourceLanguage, targetLanguage) {
-      const win = Zotero.getMainWindow?.() || [...this.windows][0] || null;
+      const win = this.activeMainWindow() || [...this.windows][0] || null;
       const doc = win?.document;
       if (!doc?.createXULElement || !doc.documentElement) return false;
       return new Promise(resolve => {
@@ -6358,10 +6343,7 @@
         const sourceAttachment = await this.findCAJSourceAttachmentForGeneratedPDF(attachment);
         if (sourceAttachment) attachment = sourceAttachment;
       }
-      const mainWindow = Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
-      const win = mainWindow?.Zotero_Tabs?.add
-        ? mainWindow
-        : (options.window?.Zotero_Tabs?.add ? options.window : null);
+      const win = options.window?.Zotero_Tabs?.add ? options.window : this.activeMainWindow();
       if (!win?.Zotero_Tabs?.add) throw new Error(localize("当前Zotero窗口无法打开LitMTrans标签页", "This Zotero window cannot open a LitMTrans tab"));
       const tabID = this.tabIDForAttachment(attachment.id);
       if (this.tabs.has(tabID)) {
@@ -6941,13 +6923,27 @@
       runtime.translationReader?.refreshNativePDFReferences?.();
     }
 
+    fitWorkbenchPDF(runtime, viewer) {
+      viewer.scrollMode = 0;
+      viewer.spreadMode = 0;
+      const split = runtime.browser?.contentDocument?.getElementById("reader-split");
+      if (split?.dataset.readerView === "both") {
+        // 双栏与排版译文各留6px，避免PDF.js按默认的40px预留宽度缩放。
+        const page = viewer.getPageView(viewer.currentPageNumber - 1);
+        const width = viewer.container.clientWidth - 12;
+        if (width > 0 && page?.width > 0) viewer.currentScale = width / page.width * page.scale;
+        return;
+      }
+      viewer.currentScaleValue = "page-width";
+    }
+
     async dispatch(runtime, method, payload) {
       const attachmentID = runtime.attachmentID;
       const translatedPane = payload?.pane === "translation";
       const readerState = translatedPane ? (runtime.translationReader ||= {}) : runtime;
       switch (method) {
         case "save-layout-cache": {
-          const documentID = await this.pdfDocumentID(attachmentID);
+          const documentID = runtime.documentID;
           if (documentID && payload.key && payload.data) {
             const dir = PathUtils.join(this.storage.documentsRoot, documentID, "fit");
             await this.storage.ensureDir(dir);
@@ -6960,7 +6956,7 @@
         }
 
         case "load-layout-cache": {
-          const documentID = await this.pdfDocumentID(attachmentID);
+          const documentID = runtime.documentID;
           if (documentID && payload.key) {
             const file = PathUtils.join(this.storage.documentsRoot, documentID, "fit", `${U.hashString(payload.key)}.json`);
             if (await this.storage.exists(file)) {
@@ -7011,9 +7007,7 @@
             await Zotero.Promise.delay(50);
           }
           if (!Number(container?.clientWidth || 0) || !Number(container?.clientHeight || 0)) return { available: false };
-          viewer.scrollMode = 0;
-          viewer.spreadMode = 0;
-          viewer.currentScaleValue = "page-width";
+          this.fitWorkbenchPDF(runtime, viewer);
           try { viewer.update?.(); } catch (_) {}
           const firstPageWidth = viewer.getPageView(0)?.div?.clientWidth || 0;
           return { available: true, scale: viewer.currentScale, scaleValue: viewer.currentScaleValue, firstPageWidth };
@@ -7183,27 +7177,22 @@
             spreadMode: 0
           });
           const nativeUpdatePDFAttr = preview.updatePDFAttr;
-          const updatePDFToWidth = () => {
+          const fitPDFToWidth = () => {
             try {
               const viewer = preview._internalReader?._primaryView?._iframeWindow?.PDFViewerApplication?.pdfViewer;
-              if (viewer) {
-                viewer.scrollMode = 0;
-                viewer.spreadMode = 0;
-                viewer.currentScaleValue = "page-width";
-              }
+              if (viewer) this.fitWorkbenchPDF(runtime, viewer);
             } catch (_) {}
           };
-          const disableThumbnailPDFAttr = updatePDFToWidth;
           try {
             Object.defineProperty(preview, "updatePDFAttr", {
               configurable: true,
               enumerable: true,
               writable: true,
-              value: disableThumbnailPDFAttr
+              value: fitPDFToWidth
             });
           }
           catch (_) {
-            preview.updatePDFAttr = disableThumbnailPDFAttr;
+            preview.updatePDFAttr = fitPDFToWidth;
           }
           // Zotero's ReaderPreview explicitly starts PDF.js with
           // `textLayerMode: 0`. That is ideal for an inert thumbnail, but it
@@ -7322,7 +7311,7 @@
                       for (const nestedItem of nestedGroup || []) {
                         const nested = hostWindow.document.createXULElement("menuitem");
                         nested.setAttribute("label", nestedItem.label || "");
-                        nested.setAttribute("disabled", Boolean(nestedItem.disabled));
+                        if (nestedItem.disabled) nested.setAttribute("disabled", "true");
                         nested.addEventListener("command", () => nestedItem.onCommand?.());
                         submenu.appendChild(nested);
                       }
@@ -7332,7 +7321,7 @@
                   }
                   const menuitem = hostWindow.document.createXULElement("menuitem");
                   menuitem.setAttribute("label", item.label || "");
-                  menuitem.setAttribute("disabled", Boolean(item.disabled));
+                  if (item.disabled) menuitem.setAttribute("disabled", "true");
                   if (item.color) {
                     menuitem.className = "menuitem-iconic";
                     try {
@@ -7432,12 +7421,14 @@
           const opened = await Promise.race([
             openPromise,
             new Promise((_, reject) => {
-              openTimer = setTimeout(() => reject(new Error("Zotero PDF阅读器初始化超时")), 45000);
+              openTimer = setTimeout(() => {
+                task.timedOut = true;
+                reject(new Error("Zotero PDF阅读器初始化超时"));
+              }, 45000);
             })
           ]).catch(error => {
             // 超时只会结束等待，不能取消 Zotero 内部的 _open()。等它迟到完成
             // 或失败后再清理，避免旧实例与下一次重试并行存活。
-            task.timedOut = true;
             cleanupPreview();
             throw error;
           }).finally(() => {
@@ -7468,6 +7459,7 @@
           if (readerStyle) {
             readerStyle.id = "litmtrans-interactive-reader-ui";
             readerStyle.textContent = `
+              #split-view, .split-view { top: 0 !important; inset-inline-start: 0 !important; }
               #reader-ui { display: block !important; height: 100% !important; }
               #reader-ui > div > div:first-child { display: none !important; }
               #reader-ui > div > div:nth-child(2), #reader-ui .sidebar, #reader-ui .sidebar-resizer { display: none !important; }
@@ -7477,6 +7469,7 @@
           const style = pdfWindow.document.createElement("style");
           style.id = "litmtrans-scrollable-original-pdf";
           style.textContent = `
+            #mainContainer { margin-inline-start: -1px; }
             #viewerContainer { overflow: auto !important; }
             .pdfViewer { padding-bottom: 24px !important; }
             .litmtrans-reference-layer { display: contents; }
@@ -7496,16 +7489,7 @@
             .litmtrans-reference-link:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
           `;
           pdfWindow.document.head.appendChild(style);
-          pdfViewer.scrollMode = 0;
-          pdfViewer.spreadMode = 0;
-          pdfViewer.currentScaleValue = "page-width";
-          const fitPDFToWidth = () => {
-            try {
-              pdfViewer.scrollMode = 0;
-              pdfViewer.spreadMode = 0;
-              pdfViewer.currentScaleValue = "page-width";
-            } catch (_) {}
-          };
+          fitPDFToWidth();
           pdfWindow.addEventListener("resize", fitPDFToWidth, { passive: true });
           ensureTaskActive();
           readerState.pdfPreview = preview;
@@ -7513,7 +7497,18 @@
           const stopReaderTheme = translatedPane ? null : this.observePDFReaderTheme(runtime, attachmentID);
           const pane = translatedPane ? "translation" : "source";
           const eventBus = pdfWindow.PDFViewerApplication?.eventBus;
+          // Zotero恢复阅读位置时可能再次写入page-width，等本次定位完成再校正双栏宽度。
+          const restoreSplitWidth = ({ presetValue }) => {
+            if (presetValue !== "page-width") return;
+            Promise.resolve().then(() => {
+              if (pdfViewer.currentScaleValue === "page-width"
+                  && frame.ownerDocument.getElementById("reader-split")?.dataset.readerView === "both") {
+                fitPDFToWidth();
+              }
+            });
+          };
           if (eventBus?.on) {
+            eventBus.on("scalechanging", restoreSplitWidth);
             eventBus.on("pagesloaded", fitPDFToWidth);
             eventBus.on("pagesinit", fitPDFToWidth);
           }
@@ -7790,7 +7785,16 @@
             loadRenderedReferencePage();
           };
           readerState.refreshNativePDFReferences();
+          const reportPageNumber = () => {
+            this.sendToPage(runtime, { type: "event", payload: {
+              type: "reader-page-number", pane, attachmentID,
+              page: pdfViewer.currentPageNumber, total: pdfViewer.pagesCount
+            } });
+          };
+          reportPageNumber();
           if (eventBus?.on) {
+            eventBus.on("pagechanging", reportPageNumber);
+            eventBus.on("pagesloaded", reportPageNumber);
             eventBus.on("pagechanging", emitLocation);
             eventBus.on("pagerendered", loadRenderedReferencePage);
             eventBus.on("textlayerrendered", loadRenderedReferencePage);
@@ -7810,8 +7814,11 @@
           {
             readerState.pdfPreviewCleanup = () => {
               try { stopReaderTheme?.(); } catch (_) {}
+              try { eventBus?.off?.("scalechanging", restoreSplitWidth); } catch (_) {}
               try { eventBus?.off?.("pagesloaded", fitPDFToWidth); } catch (_) {}
               try { eventBus?.off?.("pagesinit", fitPDFToWidth); } catch (_) {}
+              eventBus?.off?.("pagechanging", reportPageNumber);
+              eventBus?.off?.("pagesloaded", reportPageNumber);
               try { eventBus?.off?.("pagechanging", emitLocation); } catch (_) {}
               try { eventBus?.off?.("pagerendered", loadRenderedReferencePage); } catch (_) {}
               try { eventBus?.off?.("textlayerrendered", loadRenderedReferencePage); } catch (_) {}
@@ -7882,15 +7889,16 @@
           const textIndex = SentenceHighlight.pdfTextIndex(page.querySelector(".textLayer"));
           const point = payload.point;
           const candidates = payload.candidates;
-          const matchesFor = (index, text, box) => {
-            const matches = SentenceHighlight.pdfMatches(index, text, box, pageBox, payload.native);
+          const matchesFor = (index, text, box, region = false) => {
+            const allowFuzzy = !region;
+            const matches = SentenceHighlight.pdfMatches(index, text, box, pageBox, payload.native, allowFuzzy);
             if (matches.length || !payload.native || !translatedPane) return matches;
             if (box) {
               const expanded = [box[0] - .03, box[1] - .04, box[2] + .03, box[3] + .06];
-              const nearby = SentenceHighlight.pdfMatches(index, text, expanded, pageBox, true);
+              const nearby = SentenceHighlight.pdfMatches(index, text, expanded, pageBox, true, allowFuzzy);
               if (nearby.length) return nearby;
             }
-            const wide = SentenceHighlight.pdfMatches(index, text, null, pageBox, true);
+            const wide = SentenceHighlight.pdfMatches(index, text, null, pageBox, true, allowFuzzy);
             return wide.length === 1 ? wide : [];
           };
           let contentIndex;
@@ -7908,11 +7916,11 @@
             }
             let matches = paragraphMatches.has(candidate)
               ? paragraphMatches.get(candidate)
-              : matchesFor(textIndex, text, box);
+              : matchesFor(textIndex, text, box, region);
             if (!matches.length && paragraphMatches.has(candidate) && payload.native && translatedPane) {
-              matches = matchesFor(textIndex, text, box);
+              matches = matchesFor(textIndex, text, box, region);
             }
-            if (!matches.length && payload.native && pageView.pdfPage) {
+            if (!matches.length && pageView.pdfPage) {
               if (contentIndex === undefined) {
                 const content = await pageView.pdfPage.getTextContent();
                 if (request !== readerState.pdfSentenceRequest) return null;
@@ -7925,9 +7933,9 @@
               }
               matches = contentParagraphMatches.has(candidate)
                 ? contentParagraphMatches.get(candidate)
-                : matchesFor(contentIndex, text, box);
-              if (!matches.length && contentParagraphMatches.has(candidate) && translatedPane) {
-                matches = matchesFor(contentIndex, text, box);
+                : matchesFor(contentIndex, text, box, region);
+              if (!matches.length && contentParagraphMatches.has(candidate) && payload.native && translatedPane) {
+                matches = matchesFor(contentIndex, text, box, region);
               }
             }
             const rects = point
@@ -7940,7 +7948,13 @@
               break;
             }
             if (!fallback && allowFallback && (!point || (!matches.length && SentenceHighlight.contains(box, point)))) {
-              fallback = { index, rects: [box], region: true };
+              const fallbackRects = SentenceHighlight.pdfBoxRects(textIndex, box, pageBox);
+              const contentFallbackRects = !fallbackRects.length && contentIndex
+                ? SentenceHighlight.pdfBoxRects(contentIndex, box, pageBox) : [];
+              const lineRects = fallbackRects.length ? fallbackRects : contentFallbackRects;
+              fallback = lineRects.length
+                ? { index, rects: lineRects, region: true }
+                : { index, rects: [box], region: true, boxFallback: true };
             }
           }
           hit ||= fallback;
@@ -7948,7 +7962,11 @@
             SentenceHighlight.clear(pdfWindow.document);
             return null;
           }
-          SentenceHighlight.paint(page, hit.rects, { theme: this.pdfReaderTheme(runtime), region: hit.region });
+          SentenceHighlight.paint(page, hit.rects, {
+            theme: this.pdfReaderTheme(runtime),
+            region: hit.region,
+            boxFallback: Boolean(hit.boxFallback)
+          });
           if (!point) {
             const viewer = pdfWindow.document.getElementById("viewerContainer");
             const viewport = viewer.getBoundingClientRect();
@@ -8074,7 +8092,7 @@
           if (this.hasCAJAttachment(attachment)) {
             return this.dispatch(runtime, "reader-preview-jump", { page: pageIndex + 1 });
           }
-          await Zotero.Reader.open(attachment.id, { pageIndex });
+          await Zotero.Reader.open(attachment.id, { pageIndex }, { window: runtime.window });
           return { opened: true, pageIndex, page: pageIndex + 1 };
         }
 
@@ -8575,7 +8593,7 @@
           return this.clearStorageData(payload, attachmentID);
 
         case "open-native-pdf":
-          await Zotero.Reader.open(attachmentID);
+          await Zotero.Reader.open(attachmentID, undefined, { window: runtime.window });
           return { opened: true };
 
         case "open-preferences":

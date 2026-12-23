@@ -1056,6 +1056,13 @@
       els["translation-scroll"]._litmtransProgrammaticUntil = 0;
       return;
     }
+    if (type === "reader-page-number") {
+      if (Number(event.attachmentID) !== Number(state.data?.item?.attachmentID)) return;
+      const frame = els[event.pane === "translation" ? "translation-pdf" : "source-pdf"];
+      frame.dataset.pageNumber = event.total ? `${event.page} / ${event.total}` : "";
+      updateReaderPageNumber();
+      return;
+    }
     if (type === "reader-location") {
       const page = Math.max(1, Math.trunc(Number(event.page || 1)));
       const pageRatio = Math.max(-0.15, Math.min(1.15, Number(event.pageRatio || 0)));
@@ -1345,6 +1352,7 @@
     sourcePDFRetryBlocked = false;
     sourcePDFFittedAttachmentID = null;
     sourcePDFFirstPageWidth = 0;
+    delete els["source-pdf"].dataset.pageNumber;
     sourcePDFFitRetries = 0;
     sourcePDFAvailable = false;
     sourcePDFLoading = true;
@@ -2524,14 +2532,15 @@
             }
             const restored = restoredRaw || {
                 box: box.map((value, axis) => Math.round(value * (axis % 2 ? sourceHeight : sourceWidth))),
-                width: 0, height: 0, pixels: [], color: [20, 20, 20], fallback: true
+                width: 0, height: 0, pixels: [], color: [20, 20, 20],
+                fallbackColor: window.LitMTrans.LayoutImages.imageLabelFallbackColor(rotated ? rotatedPixels : pixels, sourceWidth, sourceHeight, box)
               };
             const [x0, y0, x1, y1] = restored.box;
             const labelWidth = (x1 - x0) * scale, labelHeight = (y1 - y0) * scale;
             const left = rotated ? offsetX + (y0 + y1) * scale / 2 - labelWidth / 2 : offsetX + x0 * scale;
             const top = rotated ? offsetY + (canvas.height - (x0 + x1) / 2) * scale - labelHeight / 2 : offsetY + y0 * scale;
             label.style.cssText = `left:${left}px;top:${top}px;width:${labelWidth}px;height:${labelHeight}px;color:rgb(${restored.color.join(",")});${rotated ? "transform:rotate(-90deg)" : ""}`;
-            if (restored.fallback) label.style.backgroundColor = "white";
+            if (restored.fallbackColor) label.style.backgroundColor = restored.fallbackColor;
             if (!rotated) {
               const bx = Math.floor(box[0] * canvas.width), y0 = Math.max(0, Math.floor(box[1] * canvas.height)), y1 = Math.min(canvas.height, Math.ceil(box[3] * canvas.height));
               let colored = 0;
@@ -3239,7 +3248,7 @@
   // The result is deterministic for one translated-layout identity, viewport
   // width and body-font choice, so retain the solved inline styles instead of
   // repeating the measurement whenever the user switches reading modes.
-  const LAYOUT_FIT_SNAPSHOT_VERSION = 38;
+  const LAYOUT_FIT_SNAPSHOT_VERSION = 39;
   const layoutFitSnapshots = new Map();
   let legacyFitStorageCleaned = false;
   function pruneLegacyLayoutFitStorage() {
@@ -3274,6 +3283,8 @@
 
   function layoutFitPageKey(page) {
     const nodes = [...page.querySelectorAll(".layout-block, .layout-flow-stream")];
+    // 公式缩放、碰撞标记和图片着色由渲染过程产生，不能改变排版输入的标识。
+    const transientClasses = new Set(["layout-fitted", "body-iteration-collision", "fit-limiter", "fit-blocker", "reader-image-host"]);
     const structure = nodes.map(node => [
       node.dataset.blockId || node.id || "",
       node.dataset.styleKind || "",
@@ -3287,14 +3298,14 @@
       node.dataset.originalLines || "",
       node.dataset.singleLineAlign || "",
       node.dataset.titleAlign || "",
-      node.className || "",
+      [...node.classList].filter(name => !transientClasses.has(name)).join(" "),
       // Different wording can produce different line breaks, so text is part
       // of the fit-cache identity.
       U.hashString(String(node.textContent || "").replace(/\s+/g, " ").trim())
     ].join(":")).join("|");
     const pageIndex = page.closest(".layout-page-wrap")?.dataset.page || "";
     const pane = page.closest("#source-layout") ? "source" : "translation";
-    return `${layoutFitSnapshotKey(pane)}|${pageIndex}|${Math.round(page.clientWidth || 0)}|${U.hashString(structure)}`;
+    return `${layoutFitSnapshotKey(pane)}|${pageIndex}|${Math.round(page.clientWidth || 0)}|${U.hashString(navigator.userAgent + "|" + structure)}`;
   }
 
   function layoutFitPaneForPages(pages) {
@@ -3341,6 +3352,11 @@
         node.style.fontSize = style.fontSize;
         node.style.lineHeight = style.lineHeight;
         node.style.textAlign = style.textAlign || '';
+        if (style.shortTitleWidth) {
+          node.style.width = style.shortTitleWidth;
+          node.style.whiteSpace = 'nowrap';
+          node.dataset.shortTitleNoWrap = '1';
+        }
         for (const key of ['bodyLeadingBeforeRelease', 'textFontBeforeReduction', 'textLeadingBeforeReduction', 'bodyStyleInherited']) {
           if (style[key] !== undefined) node.dataset[key] = style[key];
           else delete node.dataset[key];
@@ -3364,10 +3380,11 @@
     const pane = layoutFitPaneForPages(pages);
     if (pane === "source") return new Set();
     const key = layoutFitSnapshotKey(pane);
-    const snapshot = state.data?.layout?.fitSnapshot;
+    const snapshot = layoutFitSnapshots.get(key) || state.data?.layout?.fitSnapshot;
     if (snapshot?.version !== LAYOUT_FIT_SNAPSHOT_VERSION || !Array.isArray(snapshot.pages)) return new Set();
-    layoutFitSnapshots.set(key, snapshot);
-    return applyLayoutFitSnapshot(pages, snapshot);
+    const restored = applyLayoutFitSnapshot(pages, snapshot);
+    if (restored.size) layoutFitSnapshots.set(key, snapshot);
+    return restored;
   }
 
   async function restoreLayoutFitSnapshot(pages) {
@@ -3376,9 +3393,6 @@
     if (!snapshot) {
       const restoredInjected = restoreInjectedLayoutFitSnapshot(pages);
       if (restoredInjected.size) return restoredInjected;
-      snapshot = layoutFitSnapshots.get(key);
-    }
-    if (!snapshot) {
       try { snapshot = await hostCall("load-layout-cache", { key }); }
       catch (_) { snapshot = null; }
       if (!snapshot) {
@@ -3399,6 +3413,7 @@
         return {
           key: layoutFitPageKey(page),
           styles: nodes.map(node => ({ fontSize: node.style.fontSize, lineHeight: node.style.lineHeight, textAlign: node.style.textAlign,
+            ...(node.dataset.shortTitleNoWrap === '1' ? { shortTitleWidth: node.style.width } : {}),
             ...(node.dataset.bodyLeadingBeforeRelease !== undefined ? { bodyLeadingBeforeRelease: node.dataset.bodyLeadingBeforeRelease } : {}),
             ...(node.dataset.textFontBeforeReduction !== undefined ? {
               textFontBeforeReduction: node.dataset.textFontBeforeReduction, textLeadingBeforeReduction: node.dataset.textLeadingBeforeReduction,
@@ -3423,6 +3438,11 @@
     // a 0px/0.2-scale solution until another resize happened.
     const requested = (pages || []).filter(page => page?.isConnected);
     const documentRoots = new Set(requested.map(page => page.closest(".layout-document")).filter(Boolean));
+    // 两栏可能同时触发尺寸变化，各自按整篇拟合并保存。
+    if (documentRoots.size > 1) {
+      for (const root of documentRoots) await runLayoutFit([...root.querySelectorAll(".layout-page")]);
+      return;
+    }
     // A resize, cache miss or single-page request still needs a document-wide
     // body-font solution. Expand requests for one document before checking
     // page keys so no page acquires a private body-font result.
@@ -5015,12 +5035,13 @@
           // Measure the unzoomed reader width from the document root, rather
           // than the wrapper itself, so repeated ResizeObserver passes never
           // compound the selected zoom level.
-          const availableWidth = Math.max(0, Number(documentRoot?.clientWidth || wrap?.clientWidth || 0) - 24);
+          const dualPane = state.readerView === "both" && documentRoot?.id === "translation-layout";
+          const availableWidth = Math.max(0, Number(documentRoot?.clientWidth || wrap?.clientWidth || 0) - (dualPane ? 12 : 24));
           // 混合纸张沿用原文首页的显示倍率，窄页不再单独放大。
           const matchPDF = mixedWidth && state.readerView === "both";
           const renderedWidth = matchPDF
             ? Math.min(availableWidth, (sourcePDFFirstPageWidth || availableWidth) * sourceWidth / firstWidth)
-            : Math.min(920, availableWidth);
+            : dualPane ? availableWidth : Math.min(920, availableWidth);
           // `display: none` is used for the inactive pane.  Its ResizeObserver
           // callback is expected, but it is not a valid layout measurement.
           // Do not write a fallback scale or cache a fit while that happens.
@@ -5036,7 +5057,7 @@
               // Preserve the reader's regular dual-pane and 100% layout
               // rules. The single-pane footprint below is strictly a custom
               // display zoom, not a replacement for normal positioning.
-              wrap.style.width = matchPDF ? `${renderedWidth}px` : "";
+              wrap.style.width = dualPane ? `${renderedWidth}px` : "";
               wrap.style.marginLeft = "";
               wrap.style.marginRight = "";
             }
@@ -5850,6 +5871,7 @@
       placeholder.querySelector("p").textContent = "点击“翻译”即可翻译当前阅读模式。";
     }
     if (native && visible && translatedPDF?.url !== native.url) {
+      delete frame.dataset.pageNumber;
       const previous = translatedPDF;
       const request = { url: native.url, loading: true };
       translatedPDF = request;
@@ -5858,6 +5880,7 @@
         const result = await hostCall("initialize-pdf-preview", { pane: "translation", nativeRevision: native.revision,
           targetLanguage: state.data?.layout?.meta?.targetLanguage });
         request.available = Boolean(result?.available);
+        if (result?.reopenRequired) request.error = "PDF阅读器初始化超时，请关闭标签页后重新打开。";
         request.attachmentID = Number(result?.translationAttachmentID || 0);
         if (request.available && state.readerSyncPage) {
           void hostCall("reader-preview-jump", { pane: "translation", page: state.readerSyncPage,
@@ -5881,7 +5904,7 @@
       placeholder.querySelector("h2").textContent = translatedPDF?.loading ? "正在加载译文PDF" : "译文PDF加载失败";
       placeholder.querySelector("p").textContent = translatedPDF?.error || "";
     } else if (visible && state.data?.layout?.canRegenerateNativePDF) {
-      placeholder.hidden = false;
+      placeholder.hidden = !els["translation-layout"].hidden || hasLayoutLivePreview();
       placeholder.querySelector("h2").textContent = "译文PDF尚未生成";
       placeholder.querySelector("p").textContent = "译文已保存，可重试生成PDF。";
     } else {
@@ -5891,6 +5914,7 @@
     const regenerate = document.getElementById("regenerate-native-pdf-button");
     if (regenerate) {
       regenerate.hidden = !state.data?.layout?.canRegenerateNativePDF;
+      regenerate.textContent = native ? "重新生成译文PDF" : "重试生成译文PDF";
       regenerate.disabled = state.running.size > 0;
     }
     renderNativePDFSelectionToolbar();
@@ -6096,6 +6120,19 @@
     renderReaderView();
   }
 
+  function updateReaderPageNumber() {
+    const badge = document.getElementById("reader-page-number");
+    const translation = state.readerView === "translation" || (state.readerView === "both" && state.swapped);
+    const frame = els[translation ? "translation-pdf" : "source-pdf"];
+    let text = frame.hidden ? "" : frame.dataset.pageNumber || "";
+    if (translation && !els["translation-layout"].hidden) {
+      const current = layoutPageAtViewportAnchor(els["translation-scroll"], .35);
+      const total = state.data?.layout?.model?.pages?.length;
+      text = current && total ? `${current.page} / ${total}` : "";
+    }
+    if (badge.textContent !== text) badge.textContent = text;
+  }
+
   function renderReaderView() {
     const view = ["source", "translation"].includes(state.readerView) ? state.readerView : "both";
     els["export-pdf-button"].textContent = "导出";
@@ -6109,12 +6146,13 @@
     const caps = state.data?.capabilities || {};
     const layoutLocked = state.mode === "layout";
     updateTranslatedPDFPane(layoutLocked && view !== "source");
+    updateReaderPageNumber();
     const showTablesControl = layoutLocked && (caps.supportsTableHTML !== false || caps.supportsTableTranslation === true);
     const showImagesControl = layoutLocked && caps.supportsImageTranslation !== false;
     els["translate-tables-control"].hidden = !showTablesControl;
     els["translate-images-control"].hidden = !showImagesControl;
     if (state.data?.layout?.nativePDF) {
-      els["translate-tables-check"].checked = state.data.layout.meta?.nativeTables !== false;
+      els["translate-tables-check"].checked = nativeTablePreference();
       els["translate-images-check"].checked = Boolean(state.data.layout.meta?.nativeImages);
     }
     els["translate-images-control"].parentElement.hidden = !(showTablesControl || showImagesControl);
@@ -8982,6 +9020,15 @@
         state.data.item.layoutPDFIdentity = layoutIdentity;
         state.data.item.tablePDFPending = false;
         state.data.item.imagePDFPending = false;
+        // 缓存预览与附件入库并行完成。仅在同一版本的首次预览失败后改用新附件。
+        const preview = state.data.layout.nativePDF && translatedPDF;
+        if (attachments.translationAttachmentID && preview && preview.url === state.data.layout.nativePDF?.url) {
+          void preview.promise.then(() => {
+            if (translatedPDF !== preview || preview.available || preview.url !== state.data?.layout?.nativePDF?.url) return;
+            translatedPDF = null;
+            renderReaderView();
+          });
+        }
         addLog(`已在文献条目下生成PDF附件：${attachments.translationTitle}、${attachments.comparisonTitle}`);
         toast("译文和对照PDF附件已保存", "success");
       } catch (error) {
@@ -9096,10 +9143,16 @@
     });
   }
 
+  function nativeTablePreference() {
+    const layout = state.data?.layout;
+    return layout?.nativePDF && layout.hasNativeTableText !== false
+      ? layout.meta?.nativeTables !== false : state.settings?.translateTables !== false;
+  }
+
   async function changeTablePreference(enabled, { external = false } = {}) {
     const originalKey = tableDocumentKey();
     const hasNativePDF = Boolean(state.data?.layout?.nativePDF);
-    const before = hasNativePDF ? state.data.layout.meta?.nativeTables !== false : state.settings?.translateTables !== false;
+    const before = nativeTablePreference();
     const revision = ++tablePreferenceRevision;
     tablePreferenceSaving = true;
     updateOperationUI();
@@ -9118,6 +9171,7 @@
       return;
     } finally { tablePreferenceSaving = false; updateOperationUI(); }
     if (state.data?.capabilities?.parseProvider === "babeldoc") {
+      if (state.data.layout?.hasNativeTableText === false) return;
       if (external) {
         if (hasNativePDF) els["translate-tables-check"].checked = before;
         return;
@@ -10193,7 +10247,7 @@
           height: 0,
           pixels: [],
           color: [20, 20, 20],
-          fallback: true
+          fallbackColor: window.LitMTrans.LayoutImages.imageLabelFallbackColor(rotated ? rotatedPixels : pixels, sourceWidth, sourceHeight, box)
         };
         if (window.LitMTrans.LayoutImages.applyRestoredImageLabel) {
           window.LitMTrans.LayoutImages.applyRestoredImageLabel(combined.data, pixels, canvas.width, canvas.height, restored, rotated);
@@ -10254,8 +10308,8 @@
         ctx.save();
         ctx.translate(cx, cy);
         if (item.rotated) ctx.rotate(-Math.PI / 2);
-        if (item.restored.fallback) {
-          ctx.fillStyle = "#ffffff";
+        if (item.restored.fallbackColor) {
+          ctx.fillStyle = item.restored.fallbackColor;
           ctx.fillRect(-labelWidth / 2, -labelHeight / 2, labelWidth, labelHeight);
         }
         ctx.fillStyle = `rgb(${item.restored.color.join(",")})`;
@@ -13110,6 +13164,7 @@
       flushReaderJump();
     };
     els["translation-scroll"].addEventListener("scroll", () => {
+      if (state.readerView === "translation" || state.swapped) updateReaderPageNumber();
       if (state.mode !== "layout" || !state.syncScroll) return;
       const now = performance.now();
       const programmaticUntil = Number(translationScroll._litmtransProgrammaticUntil || 0);
@@ -14055,6 +14110,7 @@
     els["swap-panes-button"].addEventListener("click", () => {
       state.swapped = !state.swapped;
       els["reader-split"].classList.toggle("swapped", state.swapped);
+      updateReaderPageNumber();
     });
     els["debug-boxes-check"]?.addEventListener("change", () => {
       toggleLayoutDebugMode(els["debug-boxes-check"].checked);
@@ -16544,6 +16600,8 @@
 
   function textCollisionDetails(nodes, options = {}) {
     const nodeSet = new Set(nodes);
+    // 仅在本次只读检测内复用块框，下一轮调字号或行距后重新测量。
+    const pageBlocks = new Map();
     const renderedRectCache = new Map();
     const includeGroupPeers = Boolean(options.includeGroupPeers);
     const ignoreTopOverflow = Boolean(options.ignoreTopOverflow);
@@ -16590,27 +16648,31 @@
           rect.right > own.right + 1;
       });
       if (!sourceRects.length) continue;
-      const barriers = Array.from(page.querySelectorAll('.layout-flow-stream, .layout-block'))
-        .filter((candidate) => candidate !== node && (includeGroupPeers || !nodeSet.has(candidate)))
-        .map((element) => {
-          const box = elementBoxInPage(element);
-          // 正文迭代：正文实际文字对所有块的实际内容；其它文本迭代：自己的
-          // 实际文字对所有块的边框。这样正文不受空白边框的保守限制，而题注、
-          // 标题等仍以稳定的布局边框作为外部约束。
-          const barrierUsesTextGeometry = Boolean(options.bodyTextCollisionGeometry) &&
-            sourceIsBodyText;
-          const contentGeometry = barrierUsesTextGeometry
-            ? (renderedRectCache.get(element) || (() => {
-              const rects = renderedContentRectsInPage(element);
-              const geometry = { rects, bounds: rectUnion(rects) || box };
-              renderedRectCache.set(element, geometry);
-              return geometry;
-            })())
-            : { rects: [box], bounds: box };
-          return { element, box, contentRects: contentGeometry.rects, contentBounds: contentGeometry.bounds };
-        });
+      if (!pageBlocks.has(page)) {
+        pageBlocks.set(page, Array.from(page.querySelectorAll('.layout-flow-stream, .layout-block'))
+          .filter(element => includeGroupPeers || !nodeSet.has(element))
+          .map(element => ({ element, box: element === node ? own : elementBoxInPage(element) })));
+      }
+      const barriers = [];
+      for (const { element, box } of pageBlocks.get(page)) {
+        if (element === node) continue;
+        // 先按原始框筛掉独立的邻栏，再测量同列障碍物的实际内容。
+        if (bodyColumnIndependentFit && sourceIsBodyText && !horizontalBoxesOverlap(own, box, 1.5)) continue;
+        let contentGeometry;
+        if (options.bodyTextCollisionGeometry && sourceIsBodyText) {
+          contentGeometry = renderedRectCache.get(element);
+          if (!contentGeometry) {
+            const rects = renderedContentRectsInPage(element);
+            contentGeometry = { rects, bounds: rectUnion(rects) || box };
+            renderedRectCache.set(element, contentGeometry);
+          }
+        } else {
+          contentGeometry = { rects: [box], bounds: box };
+        }
+        barriers.push({ element, box, contentRects: contentGeometry.rects, contentBounds: contentGeometry.bounds });
+      }
+      const pageSize = avoidPageOverflow && layoutPageSourceSize(page);
       for (const rect of sourceRects) {
-        const pageSize = layoutPageSourceSize(page);
         if (avoidPageOverflow && (
           rect.left < -1.5 || rect.top < -1.5 ||
           rect.right > pageSize.width + 1.5 || rect.bottom > pageSize.height + 1.5
@@ -16624,14 +16686,6 @@
           };
         }
         const hit = barriers.find((barrier) => {
-          // 正文的字号填充只受同列（或原始框已相互侵入）的块约束。
-          // 并列栏即使处于同一高度，也不应互相压低字号；页面左右越界仍由
-          // avoidPageOverflow 单独保护。这里按源框投影而非文字墨迹判断，故仍能
-          // 捕获错误扩宽的正文框和向下增长压到同列块的情形。
-          if (bodyColumnIndependentFit && node.dataset.styleKind === 'body_text' &&
-              !horizontalBoxesOverlap(own, barrier.box, 1.5)) {
-            return false;
-          }
           if (!rectsOverlap(rect, barrier.contentBounds, 1.5)) return false;
           const contentHit = barrier.contentRects.some((contentRect) => rectsOverlap(rect, contentRect, 1.5));
           if (!contentHit) return false;

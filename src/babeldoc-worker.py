@@ -153,6 +153,7 @@ def configure_offline_env(assets_dir: Path, native_fonts: bool = False) -> Path:
     babeldoc_assets.download_file = _forbid_network_download
     babeldoc_assets.get_font_metadata = _forbid_network_download
     if native_fonts:
+        babeldoc_assets.get_font_and_metadata = functools.cache(babeldoc_assets.get_font_and_metadata)
         return onnx_path
 
     # 仅解析模式不调用 BabelDOC 渲染回写 PDF，替换为 PyMuPDF 内置轻量字体以避免下载 250MB+ TTF
@@ -1030,6 +1031,36 @@ def build_synthetic_markdown(pages_data: list[dict[str, Any]], scanned_pages: li
     return "\n\n".join(lines).strip()
 
 
+def layout_key(pdf, onnx):
+    import hashlib
+
+    with pdf.open("rb") as source:
+        return [hashlib.file_digest(source, "sha256").hexdigest(), package_version("babeldoc"),
+                onnx.name, onnx.stat().st_size]
+
+
+def save_page_layouts(path, pdf, onnx, docs):
+    # 段落合并会修改版面框，在此之前保留检测结果和补充行框。
+    pages = {page.page_number: [[r.id, r.class_name, r.conf, r.box.x, r.box.y, r.box.x2, r.box.y2]
+                                for r in page.page_layout] for page in docs.page}
+    try:
+        atomic_write_text(path, json.dumps({"key": layout_key(pdf, onnx), "pages": pages}))
+    except OSError:
+        pass
+
+
+def load_page_layouts(path, pdf, onnx):
+    from babeldoc.format.pdf.document_il.il_version_1 import Box, PageLayout
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["key"] == layout_key(pdf, onnx):
+            return {int(i): [PageLayout(id=n, class_name=name, conf=conf, box=Box(*box))
+                             for n, name, conf, *box in rows] for i, rows in data["pages"].items()}
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
 def run_parse(
     input_pdf: Path,
     output_dir: Path,
@@ -1102,6 +1133,7 @@ def run_parse(
                 total_pages=total_pages,
             )
             LayoutParser(cfg).process(docs, doc_pdf)
+            save_page_layouts(output_dir / "parser-source/babeldoc/page-layouts.json", input_pdf, onnx_path, docs)
 
             write_status(
                 status_file,
@@ -1534,16 +1566,15 @@ def sync_paragraph_render_order(paragraph, max_order):
 
 def is_pure_white_stroke_curve(curve):
     passthrough = bool(getattr(curve, "passthrough_paint", False))
-    inst = getattr(getattr(curve, "graphic_state", None), "passthrough_per_char_instruction", None) or ""
+    if not passthrough and (not getattr(curve, "stroke_path", False) or getattr(curve, "fill_background", False)):
+        return False, 0.0
+    inst = str(getattr(getattr(curve, "graphic_state", None), "passthrough_per_char_instruction", None) or "")
     if not inst:
         return False, 0.0
     if passthrough:
         if not re.search(r"(?:^|\s)[Ss](?:\s|$)", inst):
             return False, 0.0
         if re.search(r"(?:^|\s)(?:f|F|f\*|B|B\*|b|b\*|Do|sh)(?:\s|$)", inst):
-            return False, 0.0
-    else:
-        if not getattr(curve, "stroke_path", False) or getattr(curve, "fill_background", False):
             return False, 0.0
     color_ops = list(re.finditer(
         r"(?:(?P<g>[0-9.]+)\s+G|(?P<r>[0-9.]+)\s+(?P<gg>[0-9.]+)\s+(?P<b>[0-9.]+)\s+RG|(?P<c>[0-9.]+)\s+(?P<m>[0-9.]+)\s+(?P<y>[0-9.]+)\s+(?P<k>[0-9.]+)\s+K)(?=\s|$)",
@@ -1696,6 +1727,9 @@ def write_native_media(document, media, fonts, x_offsets, translated_figures=Non
             continue
         offset = x_offsets[index]
         image_boxes = [pymupdf.Rect(image["bbox"]) for image in page.get_image_info()]
+        # 同页的标注共享字符框，按原阅读顺序取与标注矩形相交的文字。
+        chars = [(ch["bbox"], ch["c"]) for block in page.get_textpage().extractRAWDICT()["blocks"]
+                 for line in block.get("lines", []) for span in line["spans"] for ch in span["chars"]]
         inserts = []
         for bbox, text, source, angle, figure in regions:
             x0, y0, x1, y1 = bbox
@@ -1703,8 +1737,10 @@ def write_native_media(document, media, fonts, x_offsets, translated_figures=Non
             if not page.rect.contains(box) or min(box.width, box.height) < 3:
                 continue
             source_key = "".join(source.split())
-            visible_text = "".join(page.get_textbox(box).split())
-            if not figure and "".join(page.get_textbox(box + (-1, -1, 1, 1)).split()) != source_key:
+            left, top, right, bottom = box if figure else box + (-1, -1, 1, 1)
+            visible_text = "".join(c for (x, y, x2, y2), c in chars
+                                   if x < right and x2 > left and y < bottom and y2 > top and not c.isspace())
+            if not figure and visible_text != source_key:
                 continue
             raster = any((image & box).get_area() >= box.get_area() * .8 for image in image_boxes)
             native_label = bool(figure and not raster and source_key and visible_text.casefold() == source_key.casefold())
@@ -1782,10 +1818,14 @@ def uncover_scanned_translations(mono, dual, request: dict, missing_blocks: list
         boxes = [b["bbox"] for b in blocks] + [b["bbox"] for b in row.get("fragments", []) if b["fragmentOf"] in ids]
         if not boxes:
             continue
+        # 仅整页扫描图需要解码并匹配图像指纹。
+        min_area = page.rect.get_area() * .7
+        if not any((pymupdf.Rect(image["bbox"]) & page.rect).get_area() >= min_area for image in page.get_image_info()):
+            continue
         images = page.get_image_info(xrefs=True)
         for image in images:
             bounds = pymupdf.Rect(image["bbox"])
-            if not image["xref"] or (bounds & page.rect).get_area() < page.rect.get_area() * .7:
+            if not image["xref"] or (bounds & page.rect).get_area() < min_area:
                 continue
             if image["transform"][1] or image["transform"][2] or image["transform"][0] <= 0 or image["transform"][3] <= 0:
                 continue
@@ -1830,7 +1870,173 @@ def uncover_scanned_translations(mono, dual, request: dict, missing_blocks: list
     return changed
 
 
+def prepare_native_render(high_level, pdf, onnx, layout_path):
+    from functools import lru_cache, partial
+    from types import SimpleNamespace
+    from babeldoc.docvision.doclayout import OnnxModel
+    from babeldoc.format.pdf.document_il.backend import pdf_creater
+    from babeldoc.format.pdf.document_il.midend import paragraph_finder
+    from babeldoc.format.pdf.document_il.utils.fontmap import FontMapper
+
+    # 同一次排版的各处理阶段使用相同的字体配置。
+    init_fonts = FontMapper.__init__
+    mapper = None
+
+    def reuse_fonts(self, translation_config):
+        nonlocal mapper
+        if mapper is None or mapper.translation_config is not translation_config:
+            init_fonts(self, translation_config)
+            mapper = self
+        else:
+            self.__dict__.update(vars(mapper))
+
+    FontMapper.__init__ = reuse_fonts
+
+    # 正文归属和公式归属会连续查询同一个字符框。
+    build_index = paragraph_finder.build_layout_index
+
+    def page_index(page):
+        index, layouts = build_index(page)
+
+        @lru_cache(maxsize=1)
+        def intersection(box):
+            return tuple(index.intersection(box))
+
+        return SimpleNamespace(intersection=intersection), layouts
+
+    paragraph_finder.build_layout_index = page_index
+
+    # 这里的PDF绘图流只追加整字节，无需为每条指令创建位数组。
+    class DrawingStream(bytearray):
+        append = bytearray.extend
+
+        def tobytes(self):
+            return bytes(self)
+
+    pdf_creater.BitStream = DrawingStream
+    high_level.MemoryMonitor = partial(high_level.MemoryMonitor, interval=0.5)
+    path = Path(layout_path) if layout_path else None
+    layouts = load_page_layouts(path, pdf, onnx) if path else None
+    if not path:
+        return OnnxModel(str(onnx))
+
+    class PageLayoutParser(high_level.LayoutParser):
+        def process(self, docs, mupdf_doc):
+            if layouts and all(page.page_number in layouts for page in docs.page):
+                for page in docs.page:
+                    page.page_layout = layouts[page.page_number]
+                return docs
+            if layouts:
+                self.model = OnnxModel(str(onnx))
+            super().process(docs, mupdf_doc)
+            save_page_layouts(path, pdf, onnx, docs)
+            return docs
+
+    high_level.LayoutParser = PageLayoutParser
+    return layouts or OnnxModel(str(onnx))
+
+
+def compact_babeldoc_graphics_history():
+    from dataclasses import replace
+    from babeldoc.format.pdf.document_il.frontend import il_creater_active as frontend
+
+    original = getattr(frontend, "replace_first_passthrough_operator", None)
+    if not original or not hasattr(frontend, "PassthroughSnapshot"):
+        return
+
+    def replace_operator(snapshot, operator, instruction):
+        result = original(snapshot, operator, instruction)
+        # 连续设置同一绘图属性时，新值已覆盖上一值。仅缩短新快照的链，保留旧快照和事件计数。
+        tail = getattr(snapshot, "tail", None)
+        if tail and tail.replace_key == operator:
+            result.tail = replace(result.tail, parent=tail.parent)
+        return result
+
+    frontend.replace_first_passthrough_operator = replace_operator
+
+
+def native_body_key(input_pdf, request):
+    import hashlib
+
+    # 表格和图片在正文排版完成后单独回填，不参与正文缓存键。
+    pages = [{**page, "blocks": [b for b in page["blocks"] if not b.get("table")]} for page in request["pages"]]
+    with input_pdf.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256")
+    digest.update(json.dumps([package_version("babeldoc"), request["renderVersion"], request["targetLanguage"], pages],
+                             sort_keys=True, ensure_ascii=False).encode())
+    return digest.hexdigest()
+
+
+def load_native_body(path, key, work):
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if archive.comment != key.encode():
+                return None
+            return (archive.extract("mono.pdf", work), archive.extract("dual.pdf", work),
+                    json.loads(archive.read("stats.json")))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+
+
+def save_native_body(path, key, mono, dual, stats):
+    import zipfile
+
+    # 每篇只保留最近一版，写入失败不影响本次译文。
+    tmp = path.with_suffix(".tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w") as archive:
+            archive.comment = key.encode()
+            archive.write(mono, "mono.pdf")
+            archive.write(dual, "dual.pdf")
+            archive.writestr("stats.json", json.dumps(stats))
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
+def native_glossary_cells(input_pdf, page_number, block, translated, hints):
+    # BabelDOC可能将多行符号表合并成一个段落，按原PDF的符号列定位每条译文。
+    if not re.match(r"(?i)^(?:nomenclature|list of symbols|symbols\b)", block["text"]) or len(block.get("lines") or []) < 8:
+        return []
+    import pymupdf
+
+    left, top, right, bottom = block["bbox"]
+    with pymupdf.open(input_pdf) as pdf:
+        words = pdf[page_number].get_text("words")
+    rows = sorted((w for w in words if abs(w[0] - left) < 5 and top + 5 < w[1] < bottom
+                   and re.fullmatch(r"[A-Za-zΑ-ω]{1,8}", w[4])), key=lambda w: w[1])
+    if len(rows) < 8:
+        return []
+    matches = []
+    cursor = 0
+    for row in rows:
+        symbol = row[4]
+        markers = [symbol] + [symbol[:-len(value)] + token for token, value in hints.items()
+                              if value and symbol.endswith(value)]
+        match = re.compile(r"(?<!\S)(?:" + "|".join(map(re.escape, markers)) + r")(?=\s)").search(translated, cursor)
+        if not match:
+            return []
+        matches.append(match)
+        cursor = match.end()
+    column = min((w[0] for w in words if abs(w[1] - rows[0][1]) < 3 and w[0] > left + 15), default=None)
+    if not column:
+        return []
+    title = translated[:matches[0].start()].strip()
+    cells = [(left, top, right, top + rows[0][3] - rows[0][1], title)] if title else []
+    for i, (row, match) in enumerate(zip(rows, matches)):
+        end = matches[i + 1].start() if i + 1 < len(rows) else len(translated)
+        definition = translated[match.end():end].strip()
+        if not definition:
+            return []
+        cells.append((left, row[1], column, row[3], match.group()))
+        cells.append((column, row[1], right, row[3], definition))
+    return cells
+
+
 def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, request: dict) -> dict:
+    from copy import copy
     import html
     import shutil
     from collections import defaultdict
@@ -1839,13 +2045,6 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
 
     onnx = configure_offline_env(assets_dir, native_fonts=True)
     from babeldoc.assets import assets
-    from babeldoc.docvision.doclayout import OnnxModel
-    from babeldoc.format.pdf import high_level
-    from babeldoc.format.pdf.document_il.midend.il_translator import (
-        ILTranslator,
-        ParagraphTranslateTracker,
-    )
-    from babeldoc.format.pdf.translation_config import TranslationConfig, WatermarkOutputMode
 
     target = request["targetLanguage"]
     for family in assets.get_font_family(target).values():
@@ -1898,6 +2097,7 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
             translated_body = []
             translated_paragraphs = []
             fragment_paragraphs = []
+            glossary_cells = []
             returned = set()
             for paragraph in page.pdf_paragraph:
                 text = extract_paragraph_text(paragraph)
@@ -1940,6 +2140,20 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
                     # 段落译文默认沿用首字符 render_order，原段落中后段内的出版商白底修补描边会盖在译文之上；
                     # 统一提升至原段落末字符的 render_order，保持译文与行内公式位于原段背景图形之上。
                     max_order = paragraph_max_render_order(paragraph)
+                    cells = native_glossary_cells(input_pdf, page.page_number, block, translated,
+                                                  prepared.get_placeholders_hint() or {})
+                    if cells:
+                        for x0, y0, x1, y1, content in cells:
+                            cell = copy(paragraph)
+                            cell.box = copy(paragraph.box)
+                            cell.box.x, cell.box.y, cell.box.x2, cell.box.y2 = x0, height - y1, x1, height - y0
+                            translator.post_translate_paragraph(cell, tracker, prepared, content)
+                            sync_paragraph_render_order(cell, max_order)
+                            glossary_cells.append(cell)
+                        fragment_paragraphs.append((paragraph, block["id"]))
+                        returned.add(block["id"])
+                        matched += 1
+                        continue
                     translator.post_translate_paragraph(paragraph, tracker, prepared, translated)
                     sync_paragraph_render_order(paragraph, max_order)
                     translated_paragraphs.append(paragraph)
@@ -1952,27 +2166,48 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
             removed = {id(paragraph) for paragraph, owner in fragment_paragraphs if owner in returned}
             if removed:
                 page.pdf_paragraph = [paragraph for paragraph in page.pdf_paragraph if id(paragraph) not in removed]
+            page.pdf_paragraph.extend(glossary_cells)
+            translated_paragraphs.extend(glossary_cells)
             join_overlapping_caption_fragments(page, translated_captions)
             joined += join_body_continuations(page, translated_body, target)
             active_ids = {id(paragraph) for paragraph in page.pdf_paragraph}
             lower_occluding_white_strokes(page, [p for p in translated_paragraphs if id(p) in active_ids])
             missing_blocks.extend(row["id"] for blocks in by_text.values() for row in blocks if row["id"] not in used)
 
-    ILTranslator.translate = apply_translations
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="litmtrans-babeldoc-") as working_dir:
-        cfg = TranslationConfig(
-            translator=CachedTranslator(), input_file=input_pdf, lang_in="en", lang_out=target,
-            doc_layout_model=OnnxModel(str(onnx)), output_dir=working_dir,
-            working_dir=Path(working_dir) / "work", use_rich_pbar=False,
-            auto_extract_glossary=False, disable_rich_text_translate=True, min_text_length=1,
-            skip_scanned_detection=True, table_model=None,
-            watermark_output_mode=WatermarkOutputMode.NoWatermark,
-        )
-        result = high_level.do_translate(high_level.ProgressMonitor(high_level.TRANSLATE_STAGES), cfg)
-        if (not matched and not media) or not result.mono_pdf_path or not result.dual_pdf_path:
-            raise RuntimeError("BabelDOC 未生成可用的排版译文")
-        with pymupdf.open(result.mono_pdf_path) as mono, pymupdf.open(result.dual_pdf_path) as dual:
+        base = Path(request["baseCache"]) if request.get("baseCache") else None
+        key = native_body_key(input_pdf, request) if base else None
+        cached = load_native_body(base, key, Path(working_dir)) if base else None
+        if cached:
+            mono_path, dual_path, stats = cached
+            matched, restored, partial, joined, missing_blocks = stats
+        else:
+            compact_babeldoc_graphics_history()
+            from babeldoc.format.pdf import high_level
+            from babeldoc.format.pdf.document_il.midend.il_translator import (
+                ILTranslator,
+                ParagraphTranslateTracker,
+            )
+            from babeldoc.format.pdf.translation_config import TranslationConfig, WatermarkOutputMode
+
+            ILTranslator.translate = apply_translations
+            cfg = TranslationConfig(
+                translator=CachedTranslator(), input_file=input_pdf, lang_in="en", lang_out=target,
+                doc_layout_model=prepare_native_render(high_level, input_pdf, onnx, request.get("pageLayouts")),
+                output_dir=working_dir,
+                working_dir=Path(working_dir) / "work", use_rich_pbar=False,
+                auto_extract_glossary=False, disable_rich_text_translate=True, min_text_length=1,
+                skip_scanned_detection=True, table_model=None,
+                watermark_output_mode=WatermarkOutputMode.NoWatermark,
+            )
+            result = high_level.do_translate(high_level.ProgressMonitor(high_level.TRANSLATE_STAGES), cfg)
+            if (not matched and not media) or not result.mono_pdf_path or not result.dual_pdf_path:
+                raise RuntimeError("BabelDOC 未生成可用的排版译文")
+            mono_path, dual_path = result.mono_pdf_path, result.dual_pdf_path
+            if base and matched:
+                save_native_body(base, key, mono_path, dual_path, [matched, restored, partial, joined, missing_blocks])
+        with pymupdf.open(mono_path) as mono, pymupdf.open(dual_path) as dual:
             page_count = len(mono)
             media_count = 0
             previews = {}
@@ -2001,8 +2236,8 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
                 mono.save(output_dir / "translated.pdf", garbage=3, deflate=True)
                 dual.save(output_dir / "bilingual.pdf", garbage=3, deflate=True)
             else:
-                shutil.copyfile(result.mono_pdf_path, output_dir / "translated.pdf")
-                shutil.copyfile(result.dual_pdf_path, output_dir / "bilingual.pdf")
+                shutil.copyfile(mono_path, output_dir / "translated.pdf")
+                shutil.copyfile(dual_path, output_dir / "bilingual.pdf")
     return {"ok": True, "matched": matched, "restored": restored, "partial": partial, "joined": joined, "missingBlocks": missing_blocks,
             "mediaCount": media_count, "pageCount": page_count, "figures": previews, "scanOverlayChecked": True}
 

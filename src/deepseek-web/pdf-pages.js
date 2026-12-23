@@ -428,9 +428,9 @@
             return null;
           }
           const bytes = await IOUtils.read(filePath);
-          const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          // 跨窗口传入字节视图，避免PDF.js用当前窗口的ArrayBuffer判断失败。
           const doc = await lib.getDocument({
-            data: buffer,
+            data: bytes,
             disableFontFace: true,
             standardFontDataUrl: "resource://zotero/reader/pdf/web/standard_fonts/",
             cMapUrl: "resource://zotero/reader/pdf/web/cmaps/",

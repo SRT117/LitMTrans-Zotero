@@ -528,6 +528,37 @@
     for (const i of holes) for (let c = 0; c < 3; c++) background[i * 3 + c] = values[i * 3 + c];
   }
 
+  // 文字框外可能已经跨过流程图边框，优先从字间空隙估计浅色底。
+  function imageLabelBackground(pixels, width, height, box, fallback = false) {
+    const channels = [[], [], []];
+    let total = 0;
+    for (let y = Math.max(0, Math.floor(box[1] * height)); y < Math.min(height, box[3] * height); y++) {
+      for (let x = Math.max(0, Math.floor(box[0] * width)); x < Math.min(width, box[2] * width); x++) {
+        const at = (y * width + x) * 4;
+        total++;
+        if (pixels[at + 3] < 250 || Math.min(pixels[at], pixels[at + 1], pixels[at + 2]) < 180) continue;
+        for (let c = 0; c < 3; c++) channels[c].push(pixels[at + c]);
+      }
+    }
+    const count = channels[0].length;
+    if (count < 8 || count < total * .4) return null;
+    const sorted = channels.map(values => [...values].sort((a, b) => a - b));
+    const color = sorted.map(values => values[count >> 1]);
+    if (fallback) return color;
+    const nearWhite = Math.min(...color) >= 245;
+    let matches = 0;
+    for (let i = 0; i < count; i++) {
+      if (color.every((value, c) => Math.abs(channels[c][i] - value) <= (nearWhite ? 14 : 5))) matches++;
+    }
+    if (matches < count * (nearWhite ? .65 : .8)) return null;
+    return nearWhite ? sorted.map(values => values[Math.floor(count * .75)]) : color;
+  }
+
+  function imageLabelFallbackColor(pixels, width, height, box) {
+    const color = imageLabelBackground(pixels, width, height, box, true);
+    return color ? `rgb(${color.join(",")})` : "white";
+  }
+
   function restoreImageLabel(pixels, width, height, box, protectedBoxes = [], sourceText = "", neighborBoxes = [], options = {}) {
     const allowPartialEdge = Boolean(options?.allowPartialEdge);
     if (!validBox(box) || protectedBoxes.some(other => {
@@ -668,11 +699,14 @@
     let x0 = Math.max(0, Math.min(...components.map(b => b[0])) - 3), y0 = Math.max(0, Math.min(...components.map(b => b[1])) - 3);
     let x1 = Math.min(w, Math.max(...components.map(b => b[2])) + 3), y1 = Math.min(h, Math.max(...components.map(b => b[3])) + 3);
     if (x1 <= x0 || y1 <= y0) return null;
-    const protectedMask = new Uint8Array(size);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      if (protectedPixel(left + x, top + y) || neighborPixel(left + x, top + y) || coloredPixel(left + x, top + y)) protectedMask[y * w + x] = 1;
+    const fillColor = imageLabelBackground(pixels, width, height, box) || whiteColor;
+    if (!fillColor) {
+      const protectedMask = new Uint8Array(size);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (protectedPixel(left + x, top + y) || neighborPixel(left + x, top + y) || coloredPixel(left + x, top + y)) protectedMask[y * w + x] = 1;
+      }
+      repairImageLabelBackground(pixels, width, left, top, w, h, accepted, chosen, foreground, background, protectedMask);
     }
-    repairImageLabelBackground(pixels, width, left, top, w, h, accepted, chosen, foreground, background, protectedMask);
     // 均匀浅底图中文字行相邻时，上下边缘可能采到另一行，优先用邻近的均匀原生背景。
     if (whiteColor) {
       const color = whiteColor;
@@ -686,7 +720,9 @@
         if (!coloredPixel(left + x, top + y) && !neighborPixel(left + x, top + y) && !protectedPixel(left + x, top + y)
           && Math.max(...rgb) - Math.min(...rgb) < 45 && rgb.some((value, c) => value < color[c] - 4)) accepted[i] = 1;
       }
-      for (let i = 0; i < size; i++) if (accepted[i]) for (let c = 0; c < 3; c++) background[i * 3 + c] = color[c];
+    }
+    if (fillColor) {
+      for (let i = 0; i < size; i++) if (accepted[i]) for (let c = 0; c < 3; c++) background[i * 3 + c] = fillColor[c];
     }
     const patch = new Uint8ClampedArray((x1 - x0) * (y1 - y0) * 4), colors = [[], [], []], darkColors = [[], [], []];
     const acceptedMask = options?.returnMask ? new Uint8Array((x1 - x0) * (y1 - y0)) : null;
@@ -1659,6 +1695,6 @@
     });
   }
 
-  L.LayoutImages = { extract, ocrLineFromPolygon, linesFromOCR, linesFromMinerU, imageTextCandidates, planImageOCRSheets, planPaddleImageSheets, mapPaddleSheetLines, mapPackedImageLines, mergeImageLines, filterRotatedDetections, isColoredCurveCandidate, recognizeLocalImageText, mergeAdjacentRotatedWords, normalizeImageLines, restoreImageLabel, restoreRotatedImageLabel, applyRestoredImageLabel, planAlignedImageLabelGroups, splitMergedImageLabel, splitMergedLegendLines, requestPlan, cacheFromRecords, cachedRecords, attach, mineruUseLocalOCR: MINERU_USE_LOCAL_OCR, resolveImageOCRMode, resolveImageOCRModel };
+  L.LayoutImages = { extract, ocrLineFromPolygon, linesFromOCR, linesFromMinerU, imageTextCandidates, planImageOCRSheets, planPaddleImageSheets, mapPaddleSheetLines, mapPackedImageLines, mergeImageLines, filterRotatedDetections, isColoredCurveCandidate, recognizeLocalImageText, mergeAdjacentRotatedWords, normalizeImageLines, imageLabelFallbackColor, restoreImageLabel, restoreRotatedImageLabel, applyRestoredImageLabel, planAlignedImageLabelGroups, splitMergedImageLabel, splitMergedLegendLines, requestPlan, cacheFromRecords, cachedRecords, attach, mineruUseLocalOCR: MINERU_USE_LOCAL_OCR, resolveImageOCRMode, resolveImageOCRModel };
   L.ImageTranslationService = ImageTranslationService;
 })(this);

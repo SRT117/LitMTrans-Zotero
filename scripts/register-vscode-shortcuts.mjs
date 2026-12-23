@@ -28,6 +28,30 @@ console.log(`[OK] 已确保工作区设置已激活快捷键开关: ${settingsPa
 // 2. 自动检测所有已知 VS Code 衍生 IDE（包括 Trae、VS Code、Cursor、Windsurf 等）
 const targetTasks = [
   {
+    key: 'ctrl+shift+7',
+    command: 'workbench.action.tasks.runTask',
+    args: 'Zotero 7: 验证 → 构建 → 启动隔离测试库',
+    when: 'config.litmtrans.devShortcuts'
+  },
+  {
+    key: 'ctrl+shift+8',
+    command: 'workbench.action.tasks.runTask',
+    args: 'Zotero 8: 验证 → 构建 → 启动隔离测试库',
+    when: 'config.litmtrans.devShortcuts'
+  },
+  {
+    key: 'ctrl+shift+9',
+    command: 'workbench.action.tasks.runTask',
+    args: 'Zotero 9: 验证 → 构建 → 启动隔离测试库',
+    when: 'config.litmtrans.devShortcuts'
+  },
+  {
+    key: 'ctrl+shift+0',
+    command: 'workbench.action.tasks.runTask',
+    args: 'Zotero 10: 验证 → 构建 → 启动隔离测试库',
+    when: 'config.litmtrans.devShortcuts'
+  },
+  {
     key: 'ctrl+shift+n',
     command: 'workbench.action.tasks.runTask',
     args: 'Zotero: 新用户干净测试环境（Ctrl+Shift+N）',
@@ -40,9 +64,10 @@ const targetTasks = [
     when: 'config.litmtrans.devShortcuts'
   }
 ];
+const managedArgs = new Set(targetTasks.map(task => task.args));
 
 const appData = process.env.APPDATA || (process.platform === 'darwin' ? path.join(process.env.HOME, 'Library/Application Support') : path.join(process.env.HOME, '.config'));
-const candidateIdes = ['Trae', 'Code', 'Cursor', 'Windsurf', 'VSCodium', 'Code - Insiders'];
+const candidateIdes = ['Trae', 'Code', 'Cursor', 'Windsurf', 'VSCodium', 'Code - Insiders', 'Antigravity'];
 
 let registeredCount = 0;
 for (const ideName of candidateIdes) {
@@ -68,13 +93,7 @@ for (const ideName of candidateIdes) {
     }
   }
 
-  const filtered = existing.filter(item => {
-    return !(
-      item &&
-      (item.args === 'Zotero: 新用户干净测试环境（Ctrl+Shift+N）' ||
-        item.args === 'Zotero: 老用户更新体验环境（Ctrl+Shift+O）')
-    );
-  });
+  const filtered = existing.filter(item => !(item && managedArgs.has(item.args)));
 
   const finalKeybindings = [...filtered, ...targetTasks];
   fs.writeFileSync(keybindingsPath, JSON.stringify(finalKeybindings, null, 2) + '\n', 'utf8');
@@ -86,6 +105,7 @@ if (registeredCount === 0) {
   console.warn('[WARN] 未在当前系统中检测到已安装的 VS Code / Trae 用户配置目录。');
 } else {
   console.log(`\n快捷键绑定成功（已同步至 ${registeredCount} 个 IDE）：`);
+  console.log(`  - Ctrl+Shift+7/8/9/0 -> Zotero 7/8/9/10 隔离测试库（仅在当前工程生效）`);
   console.log(`  - Ctrl+Shift+N -> Zotero: 新用户干净测试环境（仅在当前工程生效）`);
   console.log(`  - Ctrl+Shift+O -> Zotero: 老用户更新体验环境（仅在当前工程生效）`);
 }

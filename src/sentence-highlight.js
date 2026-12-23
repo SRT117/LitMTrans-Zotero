@@ -441,11 +441,11 @@
       && point.y >= box[1] - padding && point.y <= box[3] + padding;
   }
 
-  function pdfMatches(index, text, box, pageBox, native = false) {
-    return pdfMatchRanges(index, text, box, pageBox, native).map(match => match.rects);
+  function pdfMatches(index, text, box, pageBox, native = false, allowFuzzy = true) {
+    return pdfMatchRanges(index, text, box, pageBox, native, allowFuzzy).map(match => match.rects);
   }
 
-  function pdfMatchRanges(index, text, box, pageBox, native) {
+  function pdfMatchRanges(index, text, box, pageBox, native, allowFuzzy = true) {
     const decoded = decodeEntities(text);
     const key = normalize(decoded);
     if (!index || !key) return [];
@@ -465,12 +465,103 @@
         if (matches.length) return matches;
       }
     }
-    if (key.length < 24) return [];
+    if (key.length >= 24) {
+      // OCR 可能更换英美拼写。等长替换可以复用 PDF 字符偏移。
+      const spellingKey = value => value.replace(/([iy])s(?=e|ing|ation)/g, "$1z");
+      const variants = findPDFRanges(index, spellingKey(index.key), spellingKey(key), box, pageBox);
+      if (variants.length === 1) return variants;
+    }
+    if (allowFuzzy && box) return matchPDFSentenceInBox(index, decoded, box, pageBox, native);
+    return [];
+  }
 
-    // OCR 可能更换英美拼写。等长替换可以复用 PDF 字符偏移。
-    const spellingKey = value => value.replace(/([iy])s(?=e|ing|ation)/g, "$1z");
-    const variants = findPDFRanges(index, spellingKey(index.key), spellingKey(key), box, pageBox);
-    return variants.length === 1 ? variants : [];
+  function textNgrams(key) {
+    const size = key.length < 12 ? 2 : 3;
+    const counts = new Map();
+    if (key.length < size) {
+      if (key) counts.set(key, 1);
+      return { counts, total: key ? 1 : 0 };
+    }
+    const total = key.length - size + 1;
+    for (let i = 0; i < total; i++) {
+      const gram = key.slice(i, i + size);
+      counts.set(gram, (counts.get(gram) || 0) + 1);
+    }
+    return { counts, total };
+  }
+
+  function ngramDice(a, b) {
+    if (!a.total || !b.total) return 0;
+    let shared = 0;
+    for (const [gram, count] of a.counts) {
+      const other = b.counts.get(gram);
+      if (other) shared += Math.min(count, other);
+    }
+    return (2 * shared) / (a.total + b.total);
+  }
+
+  function pdfParagraphFragments(index, box, pageBox) {
+    if (!index || !box) return [];
+    const fragments = index.fragments ||= (index.nodes || []).flatMap(({ node, start }) => {
+      if (!node.data.trim() || typeof node.parentElement?.getBoundingClientRect !== "function") return [];
+      const bounds = node.parentElement.getBoundingClientRect();
+      return bounds.width && bounds.height
+        ? [{ start, end: start + node.length, rect: relativeRect(bounds, pageBox) }] : [];
+    });
+    return fragments.filter(({ rect }) => pdfRectInBox(rect, box));
+  }
+
+  function pdfParagraphData(index, box, pageBox) {
+    const inside = pdfParagraphFragments(index, box, pageBox);
+    if (!inside.length) return null;
+    // PDF换行保留为空格，段落外的文字不参与分句，字符位置仍可映射回原文。
+    const offset = inside[0].start;
+    let text = "", previous = offset;
+    for (const { start, end } of inside) {
+      if (start < previous) continue;
+      text += " ".repeat(start - previous) + index.text.slice(start, end);
+      previous = end;
+    }
+    return { offset, text, inside, sentences: sentences(text.replace(/[\r\n]/g, " ")) };
+  }
+
+  function pdfBoxRects(index, box, pageBox) {
+    return pdfParagraphFragments(index, box, pageBox).map(fragment => fragment.rect);
+  }
+
+  function matchPDFSentenceInBox(index, text, box, pageBox, native = false) {
+    const source = native ? text.replace(nativeSlot, " ") : text;
+    const queryKey = normalize(source);
+    if (!index || !box || slotWeight(queryKey) < 8) return [];
+    const para = pdfParagraphData(index, box, pageBox);
+    if (!para?.sentences.length) return [];
+    const queryGrams = textNgrams(queryKey);
+    const querySentCount = Math.max(1, sentences(source).length);
+    const maxSpan = Math.min(para.sentences.length, querySentCount + 2);
+    const scored = [];
+    for (let a = 0; a < para.sentences.length; a++) {
+      for (let b = a; b < Math.min(para.sentences.length, a + maxSpan); b++) {
+        const spanKey = normalize(para.text.slice(para.sentences[a].start, para.sentences[b].end));
+        if (!spanKey) continue;
+        const lenRatio = Math.min(queryKey.length, spanKey.length) / Math.max(queryKey.length, spanKey.length);
+        if (lenRatio < 0.45) continue;
+        scored.push({
+          a, b, score: ngramDice(queryGrams, textNgrams(spanKey)),
+          start: para.offset + para.sentences[a].start,
+          end: para.offset + para.sentences[b].end
+        });
+      }
+    }
+    if (!scored.length) return [];
+    let best = scored[0];
+    for (const item of scored) if (item.score > best.score) best = item;
+    let second = 0;
+    for (const item of scored) {
+      if ((item.a > best.b || item.b < best.a) && item.score > second) second = item.score;
+    }
+    if (best.score < 0.72 || (second > 0 && best.score - second < 0.06)) return [];
+    const rects = pdfRects(index, best.start, best.end, pageBox).filter(rect => pdfRectInBox(rect, box, .012));
+    return rects.length ? [{ start: best.start, end: best.end, rects }] : [];
   }
 
   function pdfParagraphMatches(index, candidates, pageBox, native = false) {
@@ -485,26 +576,13 @@
         if (mapped.every(hits => hits.length)) return mapped;
       }
     }
-    const ranges = candidates.map(({ text, box }) => pdfMatchRanges(index, text, box, pageBox, native));
+    const ranges = candidates.map(({ text, box, region }) => pdfMatchRanges(index, text, box, pageBox, native, !region));
     return pdfRemainingSentence(index, candidates, ranges, pageBox);
   }
 
   function pdfParagraphSentences(index, box, pageBox) {
-    const fragments = index.fragments ||= index.nodes.flatMap(({ node, start }) => {
-      const bounds = node.parentElement.getBoundingClientRect();
-      return bounds.width && bounds.height
-        ? [{ start, end: start + node.length, rect: relativeRect(bounds, pageBox) }] : [];
-    });
-    const inside = fragments.filter(({ rect }) => pdfRectInBox(rect, box));
-    if (!inside.length) return [];
-    // PDF换行保留为空格，段落外的文字不参与分句，字符位置仍可映射回原文。
-    const offset = inside[0].start;
-    let text = "", previous = offset;
-    for (const { start, end } of inside) {
-      text += " ".repeat(start - previous) + index.text.slice(start, end);
-      previous = end;
-    }
-    return sentences(text.replace(/[\r\n]/g, " ")).map(({ start, end }) => ({ start: offset + start, end: offset + end }));
+    const data = pdfParagraphData(index, box, pageBox);
+    return data ? data.sentences.map(({ start, end }) => ({ start: data.offset + start, end: data.offset + end })) : [];
   }
 
   function pdfRemainingSentence(index, candidates, ranges, pageBox) {
@@ -589,10 +667,6 @@
       return dark ? Math.max(value, target) : Math.min(value, target);
     });
     const toColor = channels => `rgb(${channels.map(Math.round).join(",")})`;
-    if (overlay.dataset.highlightScope === "region") {
-      overlay.style.setProperty("--sentence-mark-color", toColor(paper.map((value, i) => value + (accent[i] - value) * .8)));
-      return;
-    }
     if (overlay.dataset.highlightLayer === "paper") {
       overlay.style.setProperty("--sentence-mark-color", toColor(fill));
       return;
@@ -633,7 +707,7 @@
     return lines;
   }
 
-  function paint(page, rects, { theme, region = false, layer = "pdf" } = {}) {
+  function paint(page, rects, { theme, region = false, layer = "pdf", boxFallback = false } = {}) {
     clear(page.ownerDocument);
     if (!rects.length) return;
     const overlay = page.ownerDocument.createElement("div");
@@ -643,19 +717,11 @@
     overlay.dataset.highlightLayer = layer;
     overlay.style.cssText = `position:absolute;inset:0;z-index:${layer === "paper" ? 2 : 25};pointer-events:none`;
     applyTheme(overlay, theme);
-    if (region) {
-      const left = Math.min(...rects.map(rect => rect[0]));
-      const top = Math.min(...rects.map(rect => rect[1]));
-      const bottom = Math.max(...rects.map(rect => rect[3]));
-      const mark = page.ownerDocument.createElement("span");
-      mark.style.cssText = `position:absolute;left:max(1px,calc(${left * 100}% - 5px));top:${top * 100}%;width:${layer === "pdf" ? 3 : 2}px;height:${(bottom - top) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
-      overlay.appendChild(mark);
-    }
-    else for (const [left, top, right, bottom] of lineRects(rects, page)) {
+    for (const [left, top, right, bottom] of lineRects(rects, page)) {
       const height = bottom - top;
-      // PDF 保留少量透明文字层偏移补偿，译文亮块轻微上移以贴近字面。
-      const markTop = top + height * (layer === "pdf" ? .10 : .02);
-      const markBottom = bottom + height * (layer === "pdf" ? .12 : -.16);
+      // PDF 保留少量透明文字层偏移补偿，无文字层块框兜底不偏移，译文亮块轻微上移以贴近字面。
+      const markTop = boxFallback && layer === "pdf" ? top : top + height * (layer === "pdf" ? .10 : .02);
+      const markBottom = boxFallback && layer === "pdf" ? bottom : bottom + height * (layer === "pdf" ? .12 : -.16);
       const mark = page.ownerDocument.createElement("span");
       mark.style.cssText = `position:absolute;left:${left * 100}%;top:${markTop * 100}%;width:${(right - left) * 100}%;height:${(markBottom - markTop) * 100}%;background:var(--sentence-mark-color);border-radius:2px`;
       overlay.appendChild(mark);
@@ -663,5 +729,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, pdfBoxRects, contains, clear, paint, retheme };
 })(this);

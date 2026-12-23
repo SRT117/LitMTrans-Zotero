@@ -422,7 +422,7 @@
 
     runtimeForAttachment(attachmentID) {
       const rows = [...(this.controller.tabs?.values?.() || [])];
-      return rows.find(row => String(row?.attachmentID || "") === String(attachmentID || "")) || rows.at(-1) || null;
+      return rows.find(row => String(row?.attachmentID || "") === String(attachmentID || "")) || null;
     }
 
     async renderPage(ref, page, options = {}) {

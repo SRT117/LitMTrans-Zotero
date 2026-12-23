@@ -2440,6 +2440,12 @@ async function testManualBodyFontRemainsUnconstrained() {
   assert.equal(body.style.priority, 'important', 'fixed leading must override compact equation leading');
   await api.runLayoutFit([layoutPage]);
   assert.equal(body.style.fontSize, '10.00px', 'an already fitted page must not be reduced again');
+  const otherRoot = { ...rootNode, querySelectorAll: () => [otherPage] };
+  const otherPage = { ...layoutPage, dataset: {}, closest: selector => selector === '.layout-document' ? otherRoot : null };
+  delete layoutPage.dataset.layoutFitKey;
+  const beforeBoth = automaticFits;
+  await api.runLayoutFit([layoutPage, otherPage]);
+  assert.equal(automaticFits - beforeBoth, 2);
   const engine = source.slice(source.indexOf('  function runLayoutParityEngine('), source.indexOf('  // Route the inspection hook'));
   assert(!engine.includes('applyLayoutBodyFont('), 'the automatic collision engine must never consume manual overrides');
   const fit = source.slice(source.indexOf('  function fitLayoutPages('), source.indexOf('  // A layout solve'));
@@ -2874,6 +2880,45 @@ function testArticleTitlesFitWithinTheirOwnFrames() {
   fit([page(true, [multiline, wide, raised, fits]), page(false, [original])]);
   assert.deepEqual([multiline.fontSize, wide.fontSize, raised.fontSize, fits.fontSize, original.fontSize], [14, 15, 16, 16, 16]);
   assert(raised.rect(raised.fontSize, Number(raised.style.lineHeight)).top >= 10);
+}
+
+async function testLayoutFitReopen() {
+  const source = fs.readFileSync(path.join(root, 'src/workbench.js'), 'utf8');
+  const helper = source.slice(source.indexOf('  function layoutFitPageKey('), source.indexOf('  function layoutFitPaneForPages('));
+  const navigator = { userAgent: 'Zotero/7.0.32' };
+  const keyFor = vm.runInNewContext(`${helper}\nlayoutFitPageKey`, { U, navigator, layoutFitSnapshotKey: () => 'doc' });
+  const { document } = require('linkedom').parseHTML('<div class="layout-page"><div class="layout-block layout-formula">x</div></div>');
+  const page = document.querySelector('.layout-page');
+  const node = page.firstElementChild;
+  const key = keyFor(page);
+  node.classList.add('layout-fitted', 'body-iteration-collision', 'fit-limiter', 'fit-blocker', 'reader-image-host');
+  assert.equal(keyFor(page), key);
+  navigator.userAgent = 'Zotero/11.0';
+  assert.notEqual(keyFor(page), key);
+  navigator.userAgent = 'Zotero/7.0.32';
+  node.textContent = 'y';
+  assert.notEqual(keyFor(page), key);
+
+  const restoreCode = source.slice(source.indexOf('  function applyLayoutFitSnapshot('), source.indexOf('  function saveLayoutFitSnapshot('));
+  const snapshot = (key, fontSize) => ({ version: 1, pages: [{ key, styles: [{ fontSize }] }] });
+  const restore = vm.runInNewContext(restoreCode + '\nrestoreLayoutFitSnapshot', {
+    LAYOUT_FIT_SNAPSHOT_VERSION: 1, layoutFitSnapshots: new Map(),
+    layoutFitPaneForPages: () => 'translation', layoutFitSnapshotKey: () => '14pt', layoutFitPageKey: () => '14pt',
+    state: { data: { layout: { fitSnapshot: snapshot('auto', '12px') } } },
+    hostCall: async () => snapshot('14pt', '18.67px')
+  });
+  assert.equal((await restore([page])).size, 1);
+  assert.equal(node.style.fontSize, '18.67px');
+
+  const files = new Map();
+  const storage = { documentsRoot: '/docs', ensureDir() {}, exists: file => files.has(file),
+    writeJSON: (file, value) => files.set(file, value), readJSON: file => files.get(file) };
+  const runtime = { documentID: '1-ABC' };
+  const dispatch = context.LitMTrans.Controller.prototype.dispatch.bind({ storage }, runtime);
+  await dispatch('save-layout-cache', { key, data: { pages: [key] } });
+  assert.deepEqual(await dispatch('load-layout-cache', { key }), { pages: [key] });
+  runtime.documentID = '1-DEF';
+  assert.equal(await dispatch('load-layout-cache', { key }), null);
 }
 
 function testInheritedBodyAlignmentSnapshot() {
@@ -3926,6 +3971,7 @@ function testTypographyAuditPolishFixes() {
     testKeywordLineBreaks,
     testLayoutDOIWrapBoundaries,
     testLayoutPDFAttachmentReplacementKeepsLatest,
+    testLayoutFitReopen,
     testInheritedBodyAlignmentSnapshot,
     testTitleClusterShrinksUntilEveryTitleFits,
     testArticleTitlesFitWithinTheirOwnFrames,

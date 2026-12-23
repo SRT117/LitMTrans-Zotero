@@ -306,7 +306,7 @@
 
   class BabelDocService {
     static defaultModel = DEFAULT_MODEL;
-    static nativeRenderVersion = 8;
+    static nativeRenderVersion = 9;
     constructor(storage, deps = {}) {
       this.storage = storage;
       this.deps = deps;
@@ -542,7 +542,10 @@
         const workerPath = joinPath(staging, "babeldoc-worker.py");
         const worker = await Zotero.File.getContentsFromURLAsync("chrome://litmtrans/content/src/babeldoc-worker.py", { successCodes: [0, 200] });
         await this.storage.writeText(workerPath, worker);
-        await this.storage.writeJSON(inputPath, { pages, figures, targetLanguage });
+        const baseCache = raw.pages.some(page => page.blocks.some(block => block.role === "table_text" || block.role === "figure"))
+          ? this.storage.path(context.documentID, "layout-translation", "babeldoc-body.zip") : null;
+        const pageLayouts = this.storage.path(context.documentID, "parser-source", "babeldoc", "page-layouts.json");
+        await this.storage.writeJSON(inputPath, { pages, figures, targetLanguage, baseCache, pageLayouts, renderVersion: meta.nativeRenderVersion });
         const result = await this.spawnCommand(status.pythonPath, ["-I", "-B", workerPath, "--input", context.filePath,
           "--output-dir", staging, "--assets-dir", status.assetsDir, "--native-translation", inputPath], { cwd: status.dir, signal });
         U.throwIfAborted(signal);

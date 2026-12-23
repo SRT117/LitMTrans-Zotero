@@ -169,10 +169,15 @@
         this.chat.loadSession(context.documentID, sessionsBefore[0]?.id || "")
       ]);
       if (parsed.meta?.parseProvider === "babeldoc" && !layout.stale) {
+        if (layout.model?.pages?.length) {
+          layout.hasNativeTableText = layout.model.pages.some(page => page.blocks.some(block => block.semanticRole === "table_text"));
+        }
         layout.nativePDF = await this.loadNativeLayoutArtifact(context.documentID, layout.meta, layout.translations);
         if (layout.meta?.complete && Object.keys(layout.translations || {}).length) {
           const pending = await this.storage.readJSON(this.nativeRenderPath(context.documentID, layout.meta.targetLanguage), null);
-          layout.canRegenerateNativePDF = !layout.nativePDF || pending?.meta?.sourceFingerprint === layout.meta.sourceFingerprint;
+          layout.canRegenerateNativePDF = !layout.nativePDF || pending?.meta?.sourceFingerprint === layout.meta.sourceFingerprint
+            || ((layout.meta.nativeRenderVersion || 0) < 9 && layout.model?.pages?.some(page => page.blocks.some(block =>
+              block.lineCount >= 8 && /^(?:nomenclature|list of symbols|symbols\b)/i.test(block.text) && layout.translations[block.id])));
         }
       }
       this.attachImageWidths(parsed, layout.model);
@@ -419,8 +424,8 @@
       const native = this.parser.babeldoc;
       const revision = await this.layout.ensureRevision(context.documentID);
       if (!current.meta?.complete || current.meta.sourceFingerprint !== revision.sourceFingerprint) return null;
-      const translateTables = options.media === "tables" ? options.enabled : current.meta.nativeTables !== false;
-      const translateImages = options.media === "images" ? options.enabled : Boolean(current.meta.nativeImages);
+      const translateTables = options.media === "tables" ? options.enabled : current.meta.nativeTables ?? this.getSettings().translateTables;
+      const translateImages = options.media === "images" ? options.enabled : current.meta.nativeImages ?? this.getSettings().translateImages;
       if (options.enabled && options.media === "tables") {
         current.translations = await this.layout.supplementNativeTableText(context.documentID, current, options, emit, signal);
       }

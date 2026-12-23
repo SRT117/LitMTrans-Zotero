@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet("7", "8", "9", "10")]
+    [ValidateSet("7", "8", "9", "10", "11")]
     [string]$Major
 )
 
@@ -70,7 +70,23 @@ function Restore-ZoteroRuntime {
             $partialArchive = "$archivePath.partial"
             Assert-ChildPath -Path $partialArchive -Parent $versionsRoot
             Write-Host "下载 Zotero $Version 测试运行时..." -ForegroundColor Cyan
-            Invoke-WebRequest -Uri $DownloadUrl -OutFile $partialArchive
+            $curlExe = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+            if ($curlExe) {
+                & $curlExe.Source -fL --retry 2 -o $partialArchive $DownloadUrl
+                if ($LASTEXITCODE -ne 0) {
+                    throw "curl 下载 Zotero $Version 失败（退出码 $LASTEXITCODE）。"
+                }
+            }
+            else {
+                $previousProgressPreference = $ProgressPreference
+                $ProgressPreference = "SilentlyContinue"
+                try {
+                    Invoke-WebRequest -Uri $DownloadUrl -OutFile $partialArchive -UseBasicParsing
+                }
+                finally {
+                    $ProgressPreference = $previousProgressPreference
+                }
+            }
             Move-Item -LiteralPath $partialArchive -Destination $archivePath -Force
         }
 
@@ -141,6 +157,10 @@ $matrix = @{
     "10" = @{
         Version = "10.0"
         Url = "https://www.zotero.org/download/client/dl?channel=release&platform=win-x64-zip&version=10.0"
+    }
+    "11" = @{
+        Version = "11.0"
+        Url = "https://www.zotero.org/download/client/dl?channel=release&platform=win-x64-zip&version=11.0"
     }
 }
 

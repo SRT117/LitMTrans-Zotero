@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet("7", "8", "9", "10")]
-    [string]$ZoteroMajor = "10",
+    [ValidateSet("7", "8", "9", "10", "11")]
+    [string]$ZoteroMajor = "11",
     [switch]$KeepUpdated,
     [switch]$PrepareOnly,
     [switch]$Validate,

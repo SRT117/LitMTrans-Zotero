@@ -1261,7 +1261,7 @@ module.exports = function (env) {
     const state = { settings: { translateImages: true } };
     const fit = vm.runInNewContext(functions.join("\n") + "\nfitLayoutImageLabels", { document, getComputedStyle: node => ({ fontFamily: "serif", ...(node === host && fractional ? { width: "100.4px", height: "99.9px" } : {}) }),
       state,
-      window: { LitMTrans: { LayoutImages: { restoreImageLabel: () => mixed ? null : { pixels: [], width: 40, height: 20, box: [10, 20, 50, 40], color: [20, 20, 20] } } } } });
+      window: { LitMTrans: { LayoutImages: { imageLabelFallbackColor: I.imageLabelFallbackColor, restoreImageLabel: () => mixed ? null : { pixels: [], width: 40, height: 20, box: [10, 20, 50, 40], color: [20, 20, 20] } } } } });
     fit([page]);assert.equal(label.hidden, false);
     assert.equal(image.style.visibility, "hidden", "文字修复后应显示原图尺寸合成的底图");
     assert.equal(host._litmtransCleanedImage.hidden, false);
@@ -1271,7 +1271,7 @@ module.exports = function (env) {
     assert(Math.abs(parseFloat(label.style.left) - 10.24) < .001, "使用实际小数尺寸，避免擦除层偏移后露出英文细边");
     mixed = true;delete host._litmtransImageLabelFit;fit([page]);
     assert.equal(label.hidden, false, "背景无法修复时仍应显示译文");
-    assert.equal(label.style.backgroundColor, "white", "使用局部底色覆盖原文字");
+    assert.equal(label.style.backgroundColor, "rgb(219,234,255)", "擦除失败时应沿用图内浅蓝底色");
     assert.equal(image.style.visibility, "hidden");
     assert.equal(host._litmtransCleanedImage.hidden, false);
     mixed = false;loaded = false;fit([page]);

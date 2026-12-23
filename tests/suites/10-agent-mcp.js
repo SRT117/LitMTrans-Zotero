@@ -592,6 +592,25 @@ module.exports = function createSuite(env) {
     assert.equal(normalized.documentCount, 2);
   }
 
+  async function testActiveTabAndPageIsolation() {
+    const win = { Zotero_Tabs: { selectedID: "first" } };
+    const controller = {
+      activeMainWindow: () => win,
+      tabs: new Map([
+        ["first", { tabID: "first", attachmentID: 1 }],
+        ["second", { tabID: "second", attachmentID: 2 }]
+      ]),
+      deepSeekWebProvider: { pageRenderer: { renderPage: runtime => ({ rendered: runtime.attachmentID }) } }
+    };
+    const artifact = new Agent.ArtifactService(controller, {});
+    artifact.resolve = async id => ({ attachment: { id, libraryID: 1 }, context: { documentID: "1-" + id } });
+    const facade = Object.assign(Object.create(Agent.AgentFacade.prototype), { controller, artifact });
+    assert.equal((await facade.activeContext()).activeAttachment.id, 1);
+    win.Zotero_Tabs.selectedID = "library";
+    assert.equal((await facade.activeContext()).activeAttachment, null);
+    assert.equal((await artifact.renderPage(3, 1)).rendered, 3);
+  }
+
   async function testDiagramCacheBidirectionalContract() {
     const storage = new MemoryStorage();
     storage.root = "/mem/litmtrans-diagram";
@@ -2251,6 +2270,7 @@ module.exports = function createSuite(env) {
     testBackgroundChatUsesAPIWhileWorkbenchUsesWeb,
     testBoundedPoolAndParentCancellation,
     testApprovalScopeAndBatchCounts,
+    testActiveTabAndPageIsolation,
     testDiagramCacheBidirectionalContract,
     testExportPolicyAndCollectionPagination,
     testChatEditRouting,

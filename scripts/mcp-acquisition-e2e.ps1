@@ -348,7 +348,7 @@ try {
   }
   New-Item -ItemType Directory -Path $profilePath,$dataPath -Force | Out-Null
 
-  $testVersion = & (Join-Path $PSScriptRoot "prepare-zotero-test-version.ps1") -Major "10"
+  $testVersion = & (Join-Path $PSScriptRoot "prepare-zotero-test-version.ps1") -Major "11"
   $env:ZOTERO_PLUGIN_ZOTERO_BIN_PATH = $testVersion.BinaryPath
   & (Join-Path $PSScriptRoot "prepare-dev-addon.ps1") -ZoteroVersion $testVersion.Version
   $manifest = Get-Content -LiteralPath (Join-Path $projectRoot "manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json

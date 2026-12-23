@@ -615,8 +615,15 @@ module.exports = function(env) {
 
     paint(page, rects, { region: true, theme: themes[2] });
     assert.equal(page.firstElementChild.dataset.highlightScope, "region");
+    assert.equal(page.firstElementChild.childElementCount, 2);
+    assert.equal(page.firstElementChild.style.mixBlendMode, "screen");
+    assert.notEqual(page.firstElementChild.firstElementChild.style.width, "3px");
+    assert(page.firstElementChild.firstElementChild.style.width.endsWith("%"), "整段回退应与普通句子一样高亮文本行而非左侧竖线");
+
+    paint(page, [[.1, .2, .9, .3]], { region: true, boxFallback: true, theme: themes[0] });
     assert.equal(page.firstElementChild.childElementCount, 1);
-    assert.equal(page.firstElementChild.firstElementChild.style.width, "3px");
+    assert(Math.abs(Number.parseFloat(page.firstElementChild.firstElementChild.style.top) - 20) < 1e-6);
+    assert(Math.abs(Number.parseFloat(page.firstElementChild.firstElementChild.style.height) - 10) < 1e-6);
 
     paint(page, rects, { layer: "paper", theme: themes[0] });
     const translationLine = page.firstElementChild.firstElementChild;
@@ -702,7 +709,59 @@ module.exports = function(env) {
     const changed = pdfParagraphMatches(linesIndex, [candidates[0], missingSecond, candidates[2]], pageBox);
     assert.deepEqual(changed.map(matches => matches[0]), sentenceRects);
     const unequal = pdfParagraphMatches(linesIndex, [candidates[0], missingSecond, missingSecond, candidates[2]], pageBox);
-    assert.deepEqual(Array.from(unequal, matches => matches.length), [1, 0, 0, 0]);
+    assert.deepEqual(Array.from(unequal, matches => matches.length), [1, 0, 0, 1]);
+    const unrelated = pdfParagraphMatches(linesIndex, [candidates[0], missingSecond, missingSecond, missingSecond], pageBox);
+    assert.deepEqual(Array.from(unrelated, matches => matches.length), [1, 0, 0, 0]);
+
+    // 截图 1 场景：段落句数不等且含连字缺字母时，仍能通过框内模糊对齐命中对应原文句。
+    const cavitationLines = [
+      "The values of the corresponding coeﬃcients are listed in Table 2.",
+      "For the cavitation in water, the Mie-Gruneisen equation of state should be combined with a cavitation model.",
+      "Because the cavitation dynamics is not the focus in the present study, only a simple cut-oﬀmodel [57] is applied to describe the cavitation of water, i.e. Eq. (15)."
+    ];
+    const cavitationIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex(cavitationLines.map((str, i) => ({
+      str, hasEOL: true, transform: [1, 0, 0, 1, 10, 20 + i * 10], width: 70, height: 6
+    })), { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    const cavitationMatches = pdfParagraphMatches(cavitationIndex, [
+      { text: "The values of the corresponding coeficients are listed in Table 2.", box: paragraphBox },
+      { text: "Extra split sentence fragment from broken OCR.", box: paragraphBox },
+      { text: "Because the cavitation dynamics is not the focus in the present study, only a simple cut-of model [57] is applied to describe the cavitation of water, i.e. Eq. (15).", box: paragraphBox },
+      { text: "Another broken OCR fragment.", box: paragraphBox }
+    ], pageBox);
+    assert.deepEqual(Array.from(cavitationMatches, hits => hits.length), [1, 0, 1, 0]);
+
+    // 截图 2 场景：单句含行内公式符号 OCR 差异（ν vs v）仍可直接命中，且 pdfBoxRects 可提取框内文本行。
+    const vaporIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex([
+      { str: "where Pv is saturated vapor pressure which is 2300 Pa in this paper.", hasEOL: true, transform: [1, 0, 0, 1, 10, 30], width: 70, height: 6 }
+    ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    assert.equal(pdfMatches(vaporIndex, "where Pν is saturated vapor pressure which is 2300 Pa in this paper.", paragraphBox, pageBox).length, 1);
+    assert.equal(scope.LitMTrans.SentenceHighlight.pdfBoxRects(vaporIndex, paragraphBox, pageBox).length, 1);
+
+    // 消歧保护：同段存在两句高度相似句子时，不应猜测并误亮其中一句。
+    const ambiguousIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex([
+      { str: "The peak pressure measured at gauge A is close to the theoretical estimate in case X.", hasEOL: true, transform: [1, 0, 0, 1, 10, 20], width: 70, height: 6 },
+      { str: "The peak pressure measured at gauge B is close to the theoretical estimate in case X.", hasEOL: true, transform: [1, 0, 0, 1, 10, 32], width: 70, height: 6 }
+    ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    assert.equal(pdfMatches(ambiguousIndex, "The peak pressure measured at gauge C is close to the theoretical estimate in case X.", paragraphBox, pageBox).length, 0);
+
+    // 空白文本节点不应通过 parentElement.getBoundingClientRect() 污染 pdfBoxRects。
+    const wsLayer = document.createElement("div");
+    wsLayer.innerHTML = "\n  <span>Line inside box.</span>\n";
+    wsLayer.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 });
+    wsLayer.querySelector("span").getBoundingClientRect = () => ({ left: 20, top: 40, right: 120, bottom: 50, width: 100, height: 10 });
+    const wsRects = scope.LitMTrans.SentenceHighlight.pdfBoxRects(pdfTextIndex(wsLayer), [.05, .15, .9, .6], pageBox);
+    assert.equal(wsRects.length, 1);
+    assert.deepEqual(wsRects[0], [.1, .2, .6, .25]);
+
+    // 原生模式中文句同时含槽位符与轻微差异时，以及字符数 < 8 但权重足够的中文短句，均可通过框内模糊对齐命中。
+    const zhLongIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex([
+      { str: "根据公式计算，其中 P_v 为饱和蒸汽压，本文取2300 Pa。", hasEOL: true, transform: [1, 0, 0, 1, 10, 42], width: 70, height: 6 }
+    ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    assert.equal(pdfMatches(zhLongIndex, "根据公式计算，其中 [v1] 为饱合蒸汽压，本文取2300 Pa。", paragraphBox, pageBox, true).length, 1);
+    const zhShortIndex = scope.LitMTrans.SentenceHighlight.pdfContentIndex([
+      { str: "水下爆炸空化模拟。", hasEOL: true, transform: [1, 0, 0, 1, 10, 30], width: 70, height: 6 }
+    ], { width: 100, height: 100, scale: 1, convertToViewportPoint: (x, y) => [x, y] }, true);
+    assert.equal(pdfMatches(zhShortIndex, "水下爆炸空化模。", paragraphBox, pageBox, true).length, 1);
 
     const abstract = [
       "Early time measurements show that this reaction changes rapidly during the experiment.",

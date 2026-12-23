@@ -146,14 +146,11 @@
     }
 
     async activeContext() {
-      const win = global.Zotero?.getMainWindow?.() || global.Services?.wm?.getMostRecentWindow?.("navigator:browser");
+      const win = this.controller.activeMainWindow();
       const selected = win?.ZoteroPane?.getSelectedItems?.() || [];
-      const tabs = [...(this.controller.tabs?.values?.() || [])];
-      const runtime = tabs.at(-1) || null;
-      const nativeReaders = Array.isArray(global.Zotero?.Reader?._readers) ? global.Zotero.Reader._readers : [];
       const selectedTabID = String(win?.Zotero_Tabs?.selectedID || win?.Zotero_Tabs?.selectedTabID || "");
-      let nativeReader = nativeReaders.find(reader => selectedTabID && String(reader?.tabID || reader?._tabID || "") === selectedTabID) || null;
-      if (!nativeReader) nativeReader = nativeReaders.find(reader => reader?._internalReader?._primaryView) || nativeReaders.at(-1) || null;
+      const runtime = this.controller.tabs.get(selectedTabID);
+      const nativeReader = global.Zotero?.Reader?.getByTabID?.(selectedTabID);
       const nativeAttachmentID = Number(
         nativeReader?.itemID
         || nativeReader?._itemID
@@ -183,7 +180,11 @@
           output.activeAttachment = { id: resolved.attachment.id, key: resolved.attachment.key, fileName: resolved.attachment.attachmentFilename || "" };
           output.activeReader = { attachmentID: resolved.attachment.id, tabID: runtime.tabID || "" };
           output.documentID = resolved.context.documentID;
-          output.activePage = Number(runtime.currentPage || runtime.page || runtime.readerPage || 0) || null;
+          output.libraryID = resolved.attachment.libraryID;
+          output.activePage =
+            runtime.pdfPreview?._internalReader?._primaryView?._iframeWindow?.PDFViewerApplication?.pdfViewer?.currentPageNumber
+            || runtime.translationReader?.pdfPreview?._internalReader?._primaryView?._iframeWindow?.PDFViewerApplication?.pdfViewer?.currentPageNumber
+            || null;
         }
         catch (_) {}
       }
@@ -196,13 +197,7 @@
             tabID: String(nativeReader?.tabID || nativeReader?._tabID || selectedTabID || "")
           };
           output.documentID = resolved.context.documentID;
-          output.activePage = Number(
-            nativeReader?.currentPage
-            || nativeReader?._currentPage
-            || nativeReader?._state?.pageIndex
-            || nativeReader?._state?.page
-            || 0
-          ) || null;
+          output.activePage = nativeReader._internalReader?._primaryView?._iframeWindow?.PDFViewerApplication?.pdfViewer?.currentPageNumber || nativeReader.currentPage || null;
           output.libraryID = output.libraryID || Number(resolved.attachment.libraryID || 0) || null;
         }
         catch (_) {}
