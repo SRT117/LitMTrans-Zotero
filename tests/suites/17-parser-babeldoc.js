@@ -406,6 +406,20 @@ module.exports = function createSuite(env) {
       await service.installPackage();
       assert.equal(await storage.exists(oldFile), false);
       assert.equal((await service.getStatus()).ready, true);
+
+      await storage.remove(autoInstalled.dir, true);
+      const blocked = new DOMException("目录不可用", "NoModificationAllowedError");
+      service.deps.moveDir = async (src, dst) => {
+        if (dst === autoInstalled.dir) throw blocked;
+        await storage.moveDir(src, dst);
+      };
+      const recovered = await service.ensureInstalled();
+      assert.notEqual(recovered.dir, autoInstalled.dir);
+      assert.equal(recovered.ready, true);
+      assert.equal((await service.ensureInstalled()).dir, recovered.dir);
+      const parser = new DocumentParserService(storage, {}, {}, null, service);
+      await assert.rejects(parser.withServiceHint("babeldoc", null, null, async () => { throw blocked; }),
+        error => error === blocked);
     } finally {
       delete context.Cc[fileContract];
       U.setPref("babelDocParserDir", oldDirPref);
@@ -550,7 +564,8 @@ module.exports = function createSuite(env) {
     const archive = Buffer.from("first-part-and-rest-of-zip");
     const offset = 10;
     const calls = [];
-    const saved = { fetch: context.fetch, Cc: context.Cc, Ci: context.Ci };
+    const saved = { fetch: context.fetch, Cc: context.Cc, Ci: context.Ci,
+      setInterval: context.setInterval, clearInterval: context.clearInterval };
     let responseMode = "interrupted";
     context.Ci = {};
     context.Cc = {
@@ -610,7 +625,70 @@ module.exports = function createSuite(env) {
       await service.downloadToFile(["https://example.test/archive.zip"], "/archive", options);
       assert.equal(calls.at(-1), `bytes=${offset}-`);
       assert.deepEqual(Buffer.from(await storage.readBytes("/archive")), archive);
+
+      const fetchPart = context.fetch;
+      const sources = [];
+      context.fetch = (url, options) => {
+        sources.push(new URL(url).hostname);
+        responseMode = sources.length === 1 ? "interrupted" : "resume";
+        return fetchPart(url, options);
+      };
+      const asset = { url: storage.getBabelDocConfig().urls[0], size: archive.length,
+        sha256: nodeCrypto.createHash("sha256").update(archive).digest("hex") };
+      service.deps.sha256File = async path => nodeCrypto.createHash("sha256").update(await storage.readBytes(path)).digest("hex");
+      await service.downloadOfflineArchive(asset, "/cache");
+      assert.deepEqual(sources, ["gitcode.com", "github.com"]);
+      assert.deepEqual(calls.slice(-2), [null, `bytes=${offset}-`]);
+
+      // 用虚拟时间模拟低速，测速期间原下载又写入了一段。
+      let now = 0, tick;
+      context.Date = { now: () => now };
+      context.setInterval = fn => { tick = fn; return 1; };
+      context.clearInterval = () => { tick = null; };
+      const data = Buffer.alloc(2 * 1048576, 7);
+      const github = "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/test.zip";
+      const requests = [];
+      let read = 0, cancelled = false, probing;
+      context.fetch = async (url, { headers }) => {
+        requests.push([new URL(url).hostname, headers?.Range]);
+        if (!headers) return { ok: true, status: 200, body: { getReader: () => ({
+          async cancel() { cancelled = true; },
+          async read() {
+            if (read++ === 0) return { value: data.subarray(0, 100) };
+            if (read === 2) {
+              for (let i = 0; i < 2; i++) { now += 5000; await tick(); }
+              assert.equal(requests.length, 1);
+              now += 5000;
+              probing = tick();
+              return { value: data.subarray(100, 200) };
+            }
+            await probing;
+            return { done: true };
+          }
+        }) } };
+        if (headers.Range === "bytes=100-1048675") return { status: 206,
+          headers: { get: () => "bytes 100-1048675/2097152" },
+          async arrayBuffer() { now += 1000; return data.subarray(100, 1048676); } };
+        let sent = false;
+        return { ok: true, status: 206, headers: { get: () => "bytes 200-2097151/2097152" },
+          body: { getReader: () => ({ async read() {
+            if (sent) return { done: true };
+            sent = true;
+            return { value: data.subarray(200) };
+          } }) } };
+      };
+      const sha256 = nodeCrypto.createHash("sha256").update(data).digest("hex");
+      await service.downloadOfflineArchive({ url: github, size: data.length, sha256 }, "/cache");
+      assert.equal(cancelled, true);
+      assert.deepEqual(requests, [["gitcode.com", undefined], ["github.com", "bytes=100-1048675"], ["github.com", "bytes=200-"]]);
+      let switched = false;
+      context.fetch = async () => { throw new Error("GitHub unavailable"); };
+      const stop = service.watchGitCodeSpeed(github, data.length, () => 100, () => { switched = true; });
+      for (let i = 0; i < 3; i++) { now += 5000; await tick(); }
+      assert.equal(switched, false);
+      stop();
     } finally {
+      delete context.Date;
       Object.assign(context, saved);
     }
   }

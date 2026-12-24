@@ -148,7 +148,7 @@ https://github.com/syt2/zotero-addons-scraper
 
 ### BabelDoc跨平台解析资源
 
-GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包。Gitee通道继续同步XPI和更新清单，所有通道首次安装只下载项目通用资源包和当前平台的完整运行时包，禁止客户端在线安装依赖。两个通道的运行时均使用GitCode发布附件，更新时同步内置清单及两个parser-models清单。插件支持Windows x64、macOS Intel与Apple Silicon、Linux glibc x64与ARM64。
+GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包和五个平台运行包。Gitee通道继续同步XPI和更新清单，所有通道首次安装只下载项目通用资源包和当前平台的完整运行时包，禁止客户端在线安装依赖。官方解析包均优先从GitCode下载。连续15秒低于500KB/s时，每个包最多探测一次GitHub，速度至少快50%才切换。下载中断后可从另一来源续传，同名附件必须逐字节一致。更新时同步内置清单及两个parser-models清单。插件支持Windows x64、macOS Intel与Apple Silicon、Linux glibc x64与ARM64。
 
 1. 本地运行 `python scripts/build-babeldoc-parser-package.py --source-root <离线资源目录>`。使用输出的 `manifest.json` 核对 `docs/parser-models.json` 和插件内置清单中的文件名、字节数和SHA-256。更新解析包时使用新资产版本和URL，保留旧资产供旧版插件使用。
 2. 将 `litmtrans-babeldoc-parser-assets-v1.zip` 作为独立Release附件。资源包内提供许可声明，配套工作脚本及打包脚本可在同一Release的源码归档中获取。详细来源见[解析包第三方许可](licensing/babeldoc-parser.md)。
@@ -162,7 +162,7 @@ Gitee继续提供插件XPI和更新清单；BabelDoc离线资源使用GitCode Re
 1. 为每个平台准备装好依赖的独立Python目录，记录所用wheel版本并保留许可文件。转分发BabelDOC、PyMuPDF与MuPDF时随发行资产提供与实际版本对应的源码，并在附件说明中标明源码和许可证的获取位置。工作脚本直接导入这些库，发布前确认组合许可边界；插件主体的MIT声明不替代这些组件的许可。先在目标平台验证工作脚本可以导入依赖并处理样例PDF。
    当前2.1.9离线运行时的源码材料位于`litmtrans-babeldoc-sources-2.1.9.zip`，包含BabelDOC 0.6.4、PyMuPDF/MuPDF 1.28.2、Levenshtein 0.27.6、全平台统一的`opencv-python-headless` 5.1.0.95、Windows/Linux随包LGPL FFmpeg源码、五个平台的Python依赖版本清单，以及macOS无FFmpeg OpenCV的构建参数与链接核验记录。发布前须确认最新源码附件已上传至GitCode公开地址，并最终确认工作脚本引用AGPL/GPL组件的组合许可边界。
 2. 在已生成通用资源ZIP的输出目录调用 `python scripts/build-babeldoc-parser-package.py --offline-base-url <GitCode Release附件下载路径> --runtime windows-x64=<Python目录>`，重复传入`--runtime`覆盖其余平台。脚本生成完整运行时ZIP和`parser-models-offline.json`，清单记录每个ZIP的GitCode下载地址、大小和SHA-256。
-3. 将通用资源ZIP和全部平台运行时ZIP上传至对应GitCode Release，保证清单中的地址与实际附件一致。将生成的清单保存为`docs/parser-models-gitee.json`供Gitee更新工作流使用。
+3. 将通用资源ZIP和全部平台运行时ZIP上传至对应的GitCode和GitHub Release，保证清单中的地址与实际附件一致。将生成的清单保存为`docs/parser-models-gitee.json`供Gitee更新工作流使用。
 4. 在未登录状态检查所有附件可下载，并核对大小和SHA-256。验证普通网络下首次安装，以及中断下载后恢复、无海外网络时的解析和PDF输出。
 
 ## 7. 本地图片识别模型包（`local-ocr-v1`）

@@ -43,27 +43,27 @@
       "offline": {
         "runtimes": {
           "windows-x64": {
-            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-windows-x64.zip",
+            "url": "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-windows-x64.zip",
             "size": 243248546,
             "sha256": "205b65a745c7270c851d43c56597e9ee48e4beace0ed9ab8cec498b6d8b2ca8f"
           },
           "macos-x64": {
-            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-x64.zip",
+            "url": "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-x64.zip",
             "size": 248830343,
             "sha256": "61e1d6b789fc24dda786e5101cce7ccd9e8bba270588fcacab632cab6035187b"
           },
           "macos-arm64": {
-            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-arm64.zip",
+            "url": "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-macos-arm64.zip",
             "size": 233825240,
             "sha256": "2c651c86633afa8503a311943eef9d736ba0f8b421db3c94b13b086e05d6a99e"
           },
           "linux-x64-gnu": {
-            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-x64-gnu.zip",
+            "url": "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-x64-gnu.zip",
             "size": 342424863,
             "sha256": "e08db28c3139b16ac69b62bb16919572b23a74edd6c35164a60f31eb68e56fed"
           },
           "linux-arm64-gnu": {
-            "url": "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-arm64-gnu.zip",
+            "url": "https://github.com/SRT117/LitMTrans-Zotero/releases/download/babeldoc-parser-v1/litmtrans-babeldoc-python-linux-arm64-gnu.zip",
             "size": 292200893,
             "sha256": "a52f4031709f35e05d25c4ca115c05ad682f45b8372a5c85b5c42117469a4804"
           }

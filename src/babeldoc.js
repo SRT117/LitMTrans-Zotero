@@ -8,6 +8,10 @@
   const SCHEMA = P?.SCHEMA || "litmtrans-document-v1";
   const DEFAULT_MODEL = "babeldoc-0.6.4-doclayout-yolo";
   const RUNTIME_VERSION = "0.6.4";
+  const PACKAGE_SOURCES = [
+    "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/",
+    "https://github.com/SRT117/LitMTrans-Zotero/releases/download/"
+  ];
   const BABELDOC_CAPABILITIES = Object.freeze({
     supportsStreamReader: false,
     supportsTableHTML: false,
@@ -619,6 +623,46 @@
       throw new Error("无法校验安装包 SHA-256");
     }
 
+    watchGitCodeSpeed(githubURL, total, loaded, switchSource) {
+      const threshold = 500 * 1024;
+      const sample = 1024 * 1024;
+      let lastTime = Date.now(), lastBytes = loaded(), slowSeconds = 0;
+      let probe;
+      const timer = setInterval(async () => {
+        const now = Date.now(), bytes = loaded();
+        const seconds = (now - lastTime) / 1000;
+        const speed = (bytes - lastBytes) / seconds;
+        lastTime = now;
+        lastBytes = bytes;
+        slowSeconds = speed < threshold ? slowSeconds + seconds : 0;
+        if (slowSeconds < 15 || total - bytes <= sample) return;
+
+        // 每个包只测速一次，测速期间GitCode继续写入。
+        clearInterval(timer);
+        probe = U.newAbortController();
+        const timeout = setTimeout(() => probe.abort(), 6000);
+        try {
+          const response = await fetch(githubURL, {
+            signal: probe.signal, headers: { Range: `bytes=${bytes}-${bytes + sample - 1}` }
+          });
+          if (response.status !== 206 || response.headers.get("content-range") !== `bytes ${bytes}-${bytes + sample - 1}/${total}`) return;
+          if ((await response.arrayBuffer()).byteLength !== sample || probe.signal.aborted) return;
+          const elapsed = Math.max(1, Date.now() - now) / 1000;
+          const currentSpeed = (loaded() - bytes) / elapsed;
+          if (currentSpeed < threshold && sample / elapsed >= 1.5 * Math.max(speed, currentSpeed)) switchSource();
+        } catch (_) {
+          // 探测失败不影响原下载。
+        } finally {
+          clearTimeout(timeout);
+          probe.abort();
+        }
+      }, 5000);
+      return () => {
+        clearInterval(timer);
+        probe?.abort();
+      };
+    }
+
     async downloadToFile(urls, destPath, { expectedSize = 0, emit = null, signal = null, resume = false } = {}) {
       if (typeof this.deps.downloadToFile === "function") {
         return this.deps.downloadToFile(urls, destPath, { expectedSize, emit, signal, resume });
@@ -627,13 +671,18 @@
       if (!candidates.length) throw new Error("未配置有效的解析包下载地址");
 
       let lastError = null;
-      for (const url of candidates) {
+      let switching = false;
+      for (const [index, url] of candidates.entries()) {
         U.throwIfAborted(signal);
         try {
           emit?.({ type: "status", phase: "babeldoc-install", progress: 2, message: "正在连接下载通道..." });
           const offset = resume ? (await this.storage.stat(destPath))?.size || 0 : 0;
           const response = await fetch(url, offset ? { signal, headers: { Range: `bytes=${offset}-` } } : { signal });
           if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+          if (switching && index === 1 && offset && response.status !== 206) {
+            await response.body?.cancel();
+            throw new Error("镜像未支持断点续传");
+          }
           const append = offset > 0 && response.status === 206;
           if (resume && response.status === 206 && (!append
             || response.headers.get("content-range") !== `bytes ${offset}-${expectedSize - 1}/${expectedSize}`)) {
@@ -661,6 +710,12 @@
             const bos = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
             bos.setOutputStream(fos);
             let lastReportAt = 0;
+            const stopWatching = resume && index === 0 && url.startsWith(PACKAGE_SOURCES[0]) && candidates[1]?.startsWith(PACKAGE_SOURCES[1])
+              ? this.watchGitCodeSpeed(candidates[1], totalBytes, () => loadedBytes, () => {
+                switching = true;
+                candidates.push(url); // 镜像续传失败时回到GitCode。
+                void reader.cancel().catch(() => {});
+              }) : null;
             try {
               while (true) {
                 U.throwIfAborted(signal);
@@ -688,9 +743,11 @@
                 }
               }
             } finally {
+              stopWatching?.();
               try { bos.close(); } catch (_) {}
               try { fos.close(); } catch (_) {}
             }
+            if (switching && index === 0 && loadedBytes < expectedSize) continue;
           } else {
             const buf = new Uint8Array(await response.arrayBuffer());
             loadedBytes = buf.byteLength;
@@ -722,7 +779,7 @@
           lastError = error;
         }
       }
-      throw new Error(`解析包下载失败（${lastError?.message || "下载源不可用"}），可在设置中导入本地解析包`);
+      throw new Error(`解析包下载失败（${lastError?.message || "下载源不可用"}），请检查网络后重试`);
     }
 
     async downloadOfflineArchive(asset, cache, emit, signal) {
@@ -731,7 +788,9 @@
       const size = (await this.storage.stat(cached))?.size || 0;
       if (size > asset.size) await this.storage.remove(cached, false);
       if (size !== asset.size) {
-        await this.downloadToFile([asset.url], cached, { expectedSize: asset.size, emit, signal, resume: true });
+        const primary = PACKAGE_SOURCES.find(base => asset.url.startsWith(base));
+        const urls = primary ? PACKAGE_SOURCES.map(base => base + asset.url.slice(primary.length)) : [asset.url];
+        await this.downloadToFile(urls, cached, { expectedSize: asset.size, emit, signal, resume: true });
       }
       if (await this.sha256File(cached) !== asset.sha256) {
         await this.storage.remove(cached, false);
@@ -851,7 +910,7 @@
       });
       const assetsProgress = report("资源包（1/2）", 0, 50);
       const runtimeProgress = report("运行包（2/2）", 50, 100);
-      const targetDir = await this.resolveInstallDir(options.targetDir || this.storage.babelDocParserDir());
+      let targetDir = await this.resolveInstallDir(options.targetDir || this.storage.babelDocParserDir());
 
       const parentDir = parentDirOf(targetDir);
       if (!parentDir) throw new Error("无法解析目标安装目录的父路径");
@@ -924,10 +983,17 @@
         try {
           await this.moveDirectory(stagingDir, targetDir);
         } catch (swapError) {
-          if (movedBackup && !await this.storage.exists(targetDir)) {
-            await this.moveDirectory(backupDir, targetDir).catch(() => {});
+          // 首装时失效的目录链接也会占用默认路径，保留原路径并复用已自检的文件。
+          if (!movedBackup && !options.targetDir && targetDir === this.storage.defaultBabelDocParserDir()
+            && swapError.name === "NoModificationAllowedError") {
+            targetDir = joinPath(parentDir, `babeldoc-parser-${suffix}`);
+            await this.moveDirectory(stagingDir, targetDir);
+          } else {
+            if (movedBackup && !await this.storage.exists(targetDir)) {
+              await this.moveDirectory(backupDir, targetDir).catch(() => {});
+            }
+            throw swapError;
           }
-          throw swapError;
         }
 
         if (movedBackup) {

@@ -110,11 +110,10 @@
             : (provider === "paddle"
               ? U.isPaddleTokenCredentialError(error)
               : U.isMinerUTokenCredentialError(error));
-          if (!isTokenError && error.code !== "BABELDOC_UNSUPPORTED_DOCUMENT") {
-            error.message = `${error.message || error}；可稍后尝试或更换服务商，在设置中将解析服务切换为${alternative}`;
-          }
+          const hint = isTokenError || error.code === "BABELDOC_UNSUPPORTED_DOCUMENT"
+            ? "" : `；可稍后尝试或更换服务商，在设置中将解析服务切换为${alternative}`;
           emit?.({ type: "progress", phase: "parser-service-error", progress: null,
-            message: `解析失败：${error.message}` });
+            message: `解析失败：${error.message || error}${hint}` });
         }
         throw error;
       }
