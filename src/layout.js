@@ -2212,11 +2212,6 @@
       catch (_) {}
       let pages = payload?.pdf_info;
       if (!Array.isArray(pages)) throw new Error("当前文献解析结果缺少页面布局，请重新解析");
-      for (const page of pages) {
-        for (const block of page.preproc_blocks || []) {
-          if (block.parser?.source?.provider === "pdf2zh") block.parser.source.provider = "babeldoc";
-        }
-      }
       if (pages.some(page => (page.preproc_blocks || []).some(block => block.type === "table"
         && (block.blocks || []).some(body => body.type === "table_body"
           && !(body.lines || []).some(line => (line.spans || []).some(span => span.html)))))) {

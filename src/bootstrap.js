@@ -214,7 +214,6 @@ async function startup({ id, version, rootURI }) {
   LitMTrans.DeepSeekWeb.actorRegistrationError = LitMTransDeepSeekActorError;
 
   LitMTrans.Utils.migrateLegacyPreferences();
-  LitMTrans.Utils.migrateBabelDocPreferences();
   LitMTrans.Utils.migrateChatEngineWebDefault();
   LitMTrans.Utils.repairSharedChatModelPreference();
   LitMTransController = LitMTrans.createController({ id, version, rootURI });

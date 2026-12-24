@@ -124,8 +124,7 @@
 
   class BabelDocAdapter {
     static async readRawResult(storage, documentID) {
-      const current = await storage.readJSON(storage.path(documentID, "parser-source", "babeldoc", "babeldoc-result.json"), null);
-      return current || storage.readJSON(storage.path(documentID, "parser-source", "pdf2zh", "pdf2zh-result.json"), null);
+      return storage.readJSON(storage.path(documentID, "parser-source", "babeldoc", "babeldoc-result.json"), null);
     }
 
     static hasTranslationText(text) {

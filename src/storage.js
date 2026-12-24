@@ -148,10 +148,6 @@
       await this.ensureDir(this.root);
       await this.ensureDir(this.documentsRoot);
       await this.ensureDir(this.tempRoot);
-      if (!U.getPref("babelDocParserDir", "") && !await this.exists(this.defaultBabelDocParserDir())) {
-        const installed = await this.findBabelDocParserDir(this.root);
-        if (installed !== this.defaultBabelDocParserDir()) U.setPref("babelDocParserDir", installed);
-      }
       await Storage.babelDocDownloads(this, Date.now() - 7 * 86400000).catch(() => {});
       const handler = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
       handler.setSubstitution(
@@ -532,8 +528,7 @@
     }
 
     async getDocumentMeta(itemOrID) {
-      const meta = await this.readJSON(this.path(itemOrID, "document.json"), null);
-      return meta?.parseProvider === "pdf2zh" ? { ...meta, parseProvider: "babeldoc" } : meta;
+      return this.readJSON(this.path(itemOrID, "document.json"), null);
     }
 
     async setDocumentMeta(itemOrID, patch) {
@@ -1320,15 +1315,7 @@
     }
 
     static isBabelDocPackageManifest(manifest) {
-      return ["litmtrans-babeldoc-parser-v1", "litmtrans-pdf2zh-parser-v1"].includes(manifest?.schema);
-    }
-
-    async findBabelDocParserDir(root) {
-      const current = PathUtils.join(root, "babeldoc-parser");
-      if (await this.exists(current)) return current;
-      const legacy = PathUtils.join(root, "pdf2zh-parser");
-      const manifest = await this.readJSON(PathUtils.join(legacy, "package-manifest.json"), null);
-      return Storage.isBabelDocPackageManifest(manifest) ? legacy : current;
+      return manifest?.schema === "litmtrans-babeldoc-parser-v1";
     }
 
     babelDocParserDir() {
@@ -1585,7 +1572,7 @@
         targets = [PathUtils.join(docDir, "caj-source")];
       } else if (subcategory === "mineruResult") {
         targets = [PathUtils.join(docDir, "mineru-result"), PathUtils.join(docDir, "mineru-task.json"), PathUtils.join(docDir, "paddle-task.json"), PathUtils.join(docDir, "paddle-line-task.json"), PathUtils.join(docDir, "babeldoc-task.json"), PathUtils.join(docDir, "babeldoc-result.json")];
-        // BabelDoc回填译文仍需原始版面，包括旧版pdf2zh目录。
+        // BabelDoc回填译文仍需原始版面。
         const meta = await this.readJSON(PathUtils.join(docDir, "document.json"), null);
         if (meta?.parseProvider !== "babeldoc") targets.push(PathUtils.join(docDir, "parser-source"));
       } else if (subcategory === "parserHistory") {

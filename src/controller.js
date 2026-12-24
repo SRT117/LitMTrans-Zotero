@@ -2506,7 +2506,7 @@
       const originalDir = U.getPref("babelDocParserDir", "");
       const results = [];
       try {
-        U.setPref("babelDocParserDir", await this.storage.findBabelDocParserDir(PathUtils.join(compat, "10.0", "profile", "litmtrans")));
+        U.setPref("babelDocParserDir", PathUtils.join(compat, "10.0", "profile", "litmtrans", "babeldoc-parser"));
         for (const key of keys) {
           const root = PathUtils.join(directory, key);
           await this.storage.ensureDir(root);

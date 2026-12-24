@@ -281,7 +281,7 @@
     }
     const localOCR = normalizeLocalOCREntry(value.localOCR);
     if (localOCR) output.localOCR = localOCR;
-    const babelDocParser = normalizeBabelDocParserEntry(value.babelDocParser ?? value.pdf2zhParser);
+    const babelDocParser = normalizeBabelDocParserEntry(value.babelDocParser);
     if (babelDocParser) output.babelDocParser = babelDocParser;
     return output.paddle || output.paddleOCR || output.localOCR || output.babelDocParser ? output : null;
   }

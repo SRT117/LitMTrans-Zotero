@@ -848,20 +848,6 @@ module.exports = function createSuite(env) {
     assert.deepEqual(Object.values(result.translations), ["首段[v1]", "第二段", "第三段", "末段"]);
   }
 
-  async function testBabelDocReadsLegacyDevelopmentData() {
-    const storage = new BabelDocTestStorage();
-    const id = "1-LEGACY";
-    await storage.writeJSON(storage.path(id, "document.json"), { parseProvider: "pdf2zh" });
-    assert.equal((await Storage.prototype.getDocumentMeta.call(storage, id)).parseProvider, "babeldoc");
-    assert.equal((await storage.readJSON(storage.path(id, "document.json"))).parseProvider, "pdf2zh");
-
-    await storage.writeJSON(storage.path(id, "parser-source", "pdf2zh", "pdf2zh-result.json"), { pages: [] });
-    assert(Array.isArray((await BabelDocAdapter.readRawResult(storage, id)).pages));
-    const legacyDir = "/profile/pdf2zh-parser";
-    await storage.writeJSON(legacyDir + "/package-manifest.json", { schema: "litmtrans-pdf2zh-parser-v1" });
-    assert.equal(await Storage.prototype.findBabelDocParserDir.call(storage, "/profile"), legacyDir);
-  }
-
   async function testBabelDocRegeneratesCachedTranslationAfterFailure() {
     const storage = new MemoryStorage();
     storage.writeTextAtomically = (path, value) => storage.writeJSON(path, JSON.parse(value));
@@ -960,7 +946,6 @@ module.exports = function createSuite(env) {
     testBabelDocRegeneratesCachedTranslationAfterFailure,
     testBabelDocCompactAIResponseRestoresOriginalIDs,
     testBabelDocRecoversValidTextFromMalformedGeminiRows,
-    testBabelDocReadsLegacyDevelopmentData,
     testNativePDFAndMediaUseExistingReaderData,
     testBabelDocUsesExistingMachineFormulaProtection,
     testBabelDocTranslationUsesLocalImageOCR,

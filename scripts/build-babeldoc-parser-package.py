@@ -113,7 +113,7 @@ def build_offline_catalog(output: Path, base_url: str, runtimes: dict[str, Path]
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, default=Path(
-        os.environ.get("BABELDOC_LOCAL_ROOT") or os.environ.get("PDF2ZH_LOCAL_ROOT") or ROOT.parent / "pdf2zh-local"
+        os.environ.get("BABELDOC_LOCAL_ROOT") or ROOT.parent / "babeldoc-local"
     ))
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/babeldoc-parser")
     parser.add_argument("--offline-base-url", help="完整ZIP附件所在的HTTPS地址，不含文件名")
