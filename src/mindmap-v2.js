@@ -9,6 +9,35 @@
 
   const clean = value => String(value || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
   const displayText = value => clean(LitMTrans.Utils?.diagramDisplayText?.(value) ?? value);
+  const INLINE_MATH_PATTERN = /\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\s|\$)(?:\\.|[^$\n\\])+?(?<!\s|\\)\$(?!\$)/g;
+  const escapeHTML = value => LitMTrans.Utils?.escapeHTML
+    ? LitMTrans.Utils.escapeHTML(value)
+    : String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  // 仅渲染数学定界符片段，避免误伤普通文本中的下划线或星号。
+  function setRichText(element, text) {
+    const value = String(text ?? "");
+    const renderTeX = LitMTrans.Markdown?.renderTeX;
+    if (!renderTeX || (!value.includes("$") && !value.includes("\\(") && !value.includes("\\["))) {
+      element.textContent = value;
+      return;
+    }
+    let html = "";
+    let lastIndex = 0;
+    let matched = false;
+    INLINE_MATH_PATTERN.lastIndex = 0;
+    for (const match of value.matchAll(INLINE_MATH_PATTERN)) {
+      matched = true;
+      html += escapeHTML(value.slice(lastIndex, match.index));
+      html += renderTeX(match[0], false);
+      lastIndex = match.index + match[0].length;
+    }
+    if (!matched) {
+      element.textContent = value;
+      return;
+    }
+    html += escapeHTML(value.slice(lastIndex));
+    element.innerHTML = html;
+  }
   const cleanEvidenceQuote = value => String(value ?? "").replace(/\u0000/g, "").trim();
   function markdownEvidenceQuote(line) {
     const marked = String(line || "").match(/^>\s*\[\^(?:quote|evidence):\s*([\s\S]*?)\]\s*$/i);
@@ -315,7 +344,7 @@
     for (const entry of scene.entries) {
       if (!isVisible(entry)) continue;
       const button = document.createElement("button"); button.type = "button"; button.className = `mindmap-v2-node depth-${entry.depth} kind-${entry.node.kind}${selectedID === entry.node.id ? " selected" : ""}`; button.style.left = `${entry.x}px`; button.style.top = `${entry.y - entry.height / 2}px`; button.style.width = `${entry.width}px`; button.style.minHeight = `${entry.height}px`;
-      const label = document.createElement("span"); label.className = "mindmap-v2-node-label"; label.textContent = entry.node.label; button.appendChild(label);
+      const label = document.createElement("span"); label.className = "mindmap-v2-node-label"; setRichText(label, entry.node.label); button.appendChild(label);
       if (entry.node.detail) {
         const detail = document.createElement("div"); 
         detail.className = "mindmap-v2-node-detail"; 
@@ -323,7 +352,7 @@
         detail.style.opacity = "0.85";
         detail.style.marginTop = "4px";
         detail.style.whiteSpace = "normal";
-        detail.textContent = entry.node.detail; 
+        setRichText(detail, entry.node.detail); 
         button.appendChild(detail);
       }
       if (entry.node.children.length) button.dataset.collapsible = "true";
@@ -339,9 +368,9 @@
       const detail = document.createElement("section"); detail.className = "mindmap-v2-inline-detail";
       detail.style.left = `${Math.max(18, Math.min(scene.width - 286, selected.x + selected.width / 2 - 130))}px`;
       detail.style.top = `${selected.y + selected.height / 2 + 12}px`;
-      const heading = document.createElement("strong"); heading.textContent = selected.node.label; detail.appendChild(heading);
+      const heading = document.createElement("strong"); setRichText(heading, selected.node.label); detail.appendChild(heading);
       const evidence = selected.node.evidence.map(item => String(item?.quote || item?.label || item?.ref || item?.tex || "")).filter(Boolean);
-      if (evidence.length) { const note = document.createElement("small"); note.textContent = `证据：${evidence.join("；")}`; detail.appendChild(note); }
+      if (evidence.length) { const note = document.createElement("small"); setRichText(note, `证据：${evidence.join("；")}`); detail.appendChild(note); }
       if (typeof options.resolveEvidence === "function" && selected.node.evidence.length) {
         const locations = document.createElement("div"); locations.className = "mindmap-v2-evidence-actions";
         selected.node.evidence.forEach((item, index) => {

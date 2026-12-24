@@ -20,6 +20,34 @@
   }
 
   const displayText = value => cleanLabel(LitMTrans.Utils?.diagramDisplayText?.(value) ?? value);
+  const INLINE_MATH_PATTERN = /\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\s|\$)(?:\\.|[^$\n\\])+?(?<!\s|\\)\$(?!\$)/g;
+  const escapeHTML = value => LitMTrans.Utils?.escapeHTML
+    ? LitMTrans.Utils.escapeHTML(value)
+    : String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  function setRichText(element, text) {
+    const value = String(text ?? "");
+    const renderTeX = LitMTrans.Markdown?.renderTeX;
+    if (!renderTeX || (!value.includes("$") && !value.includes("\\(") && !value.includes("\\["))) {
+      element.textContent = value;
+      return;
+    }
+    let html = "";
+    let lastIndex = 0;
+    let matched = false;
+    INLINE_MATH_PATTERN.lastIndex = 0;
+    for (const match of value.matchAll(INLINE_MATH_PATTERN)) {
+      matched = true;
+      html += escapeHTML(value.slice(lastIndex, match.index));
+      html += renderTeX(match[0], false);
+      lastIndex = match.index + match[0].length;
+    }
+    if (!matched) {
+      element.textContent = value;
+      return;
+    }
+    html += escapeHTML(value.slice(lastIndex));
+    element.innerHTML = html;
+  }
 
   function cleanEvidenceQuote(value) {
     return String(value ?? "").replace(/\u0000/g, "").trim();
@@ -437,13 +465,13 @@
     const detail = document.createElement("section");
     detail.className = "flowchart-inline-detail";
     const eyebrow = document.createElement("span"); eyebrow.className = "flowchart-inline-detail-label"; eyebrow.textContent = "原文证据"; detail.appendChild(eyebrow);
-    const heading = document.createElement("strong"); heading.textContent = displayText(node.label); detail.appendChild(heading);
+    const heading = document.createElement("strong"); setRichText(heading, displayText(node.label)); detail.appendChild(heading);
     const list = document.createElement("div"); list.className = "flowchart-evidence-list"; detail.appendChild(list);
     node.evidence.forEach((item, index) => {
       const quote = evidenceText(item);
       if (!quote) return;
       const evidence = document.createElement("article"); evidence.className = "flowchart-evidence-item";
-      const text = document.createElement("blockquote"); text.textContent = quote; evidence.appendChild(text);
+      const text = document.createElement("blockquote"); setRichText(text, quote); evidence.appendChild(text);
       list.appendChild(evidence);
       if (typeof options.resolveEvidence === "function") {
         const locations = document.createElement("div"); locations.className = "flowchart-evidence-actions"; evidence.appendChild(locations);
@@ -489,6 +517,11 @@
       for (const [index, node] of chart.nodes.entries()) {
         const element = renderedNodes[index];
         if (!element) continue;
+        // 仅对 Mermaid htmlLabels 生成的 XHTML 节点文本渲染公式，不改动导出的 SVG。
+        for (const textEl of element.querySelectorAll?.(".flowchart-node-title, .flowchart-node-detail") || []) {
+          if (String(textEl.namespaceURI || "").includes("svg")) continue;
+          setRichText(textEl, textEl.textContent);
+        }
         element.classList.add("flowchart-node-interactive"); element.setAttribute("role", "button"); element.setAttribute("tabindex", "0"); element.setAttribute("aria-label", `查看原文证据：${node.label}`);
         const openDetail = event => { event.stopPropagation(); showNodeEvidence(wrapper, element, node, options); };
         element.addEventListener("pointerdown", event => event.stopPropagation());

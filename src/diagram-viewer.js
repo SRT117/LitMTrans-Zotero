@@ -2,61 +2,70 @@
   "use strict";
 
   const LitMTrans = globalThis.LitMTrans = globalThis.LitMTrans || {};
-  let zoom = 1, active = null, drag = null, windowDrag = null;
+  let zoom = 1, panX = 0, panY = 0, active = null, drag = null, windowDrag = null;
   const $ = id => document.getElementById(id);
 
   function stage() { return $("diagram-viewer-stage"); }
   function world() { return stage()?.firstElementChild || null; }
-  function applyZoom() {
+  function clearPanTransition() {
+    world()?.classList?.remove("is-animating");
+  }
+  function applyTransform() {
     const content = world();
-    if (content) content.style.transform = `scale(${zoom})`;
+    if (content) content.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
     const output = $("diagram-viewer-scale");
     if (output) output.value = `${Number((zoom * 100).toFixed(2))}%`;
+  }
+  function setPan(x, y, smooth = false) {
+    panX = x;
+    panY = y;
+    world()?.classList?.toggle("is-animating", Boolean(smooth));
+    applyTransform();
   }
   function setZoom(value, anchor = null) {
     const viewport = stage(); const content = world(); const previous = zoom;
     const next = Math.max(.0001, Math.min(3, value));
-    let anchorX = 0; let anchorY = 0;
-    if (viewport && content && anchor && next !== previous) {
-      const rect = content.getBoundingClientRect();
-      anchorX = anchor.clientX - rect.left;
-      anchorY = anchor.clientY - rect.top;
+    clearPanTransition();
+    if (viewport && content && next !== previous) {
+      const view = viewport.getBoundingClientRect();
+      const px = anchor ? anchor.clientX - view.left : viewport.clientWidth / 2;
+      const py = anchor ? anchor.clientY - view.top : viewport.clientHeight / 2;
+      const ratio = next / previous;
+      // 按鼠标落点（或按钮缩放时的视口中心）修正平移量，保持锚点不动。
+      panX = px - (px - panX) * ratio;
+      panY = py - (py - panY) * ratio;
     }
     zoom = next;
-    applyZoom();
-    if (viewport && content && anchor && next !== previous) {
-      const ratio = next / previous;
-      // 按缩放前的鼠标落点修正滚动位置，让该点保持在鼠标下方。
-      viewport.scrollLeft += anchorX * (ratio - 1);
-      viewport.scrollTop += anchorY * (ratio - 1);
-    }
+    applyTransform();
   }
   function askAboutNode(node) {
     active?.onAsk?.(node);
   }
   function fit() {
     const viewport = stage(); const content = world(); if (!viewport || !content) return;
-    zoom = 1; applyZoom();
     const diagram = content.querySelector(".mindmap-v2-canvas, .flowchart-interactive-canvas") || content;
     const width = Math.max(1, diagram.scrollWidth || diagram.offsetWidth); const height = Math.max(1, diagram.scrollHeight || diagram.offsetHeight);
-    setZoom(Math.min(1, (viewport.clientWidth - 48) / width, (viewport.clientHeight - 48) / height));
+    clearPanTransition();
+    zoom = Math.max(.0001, Math.min(1, (viewport.clientWidth - 48) / width, (viewport.clientHeight - 48) / height));
+    panX = 0; panY = 0;
+    applyTransform();
+    centerOnElements(diagram, { behavior: "auto" });
     requestAnimationFrame(() => centerOnElements(diagram, { behavior: "auto" }));
   }
   function centerOnElements(...elements) {
-    const viewport = stage();
+    const viewport = stage(); const content = world();
     const config = elements.at(-1)?.behavior ? elements.pop() : {};
-    const boxes = elements.filter(Boolean).map(element => element.getBoundingClientRect?.()).filter(Boolean);
-    if (!viewport || !boxes.length) return;
+    const boxes = elements.filter(Boolean).map(element => element.getBoundingClientRect?.()).filter(box => box && (box.width || box.height));
+    if (!viewport || !content || !boxes.length) return;
     const view = viewport.getBoundingClientRect();
     const left = Math.min(...boxes.map(box => box.left)); const right = Math.max(...boxes.map(box => box.right));
     const top = Math.min(...boxes.map(box => box.top)); const bottom = Math.max(...boxes.map(box => box.bottom));
-    const nextLeft = viewport.scrollLeft + (left + right) / 2 - (view.left + view.right) / 2;
-    const nextTop = viewport.scrollTop + (top + bottom) / 2 - (view.top + view.bottom) / 2;
-    if (typeof viewport.scrollTo === "function") viewport.scrollTo({ left: Math.max(0, nextLeft), top: Math.max(0, nextTop), behavior: config.behavior || "smooth" });
-    else { viewport.scrollLeft = Math.max(0, nextLeft); viewport.scrollTop = Math.max(0, nextTop); }
+    const nextPanX = panX + (view.left + view.right) / 2 - (left + right) / 2;
+    const nextPanY = panY + (view.top + view.bottom) / 2 - (top + bottom) / 2;
+    setPan(nextPanX, nextPanY, config.behavior !== "auto");
   }
   function open(payload) {
-    active = payload; zoom = 1;
+    active = payload; zoom = 1; panX = 0; panY = 0; drag = null;
     const dialog = $("diagram-viewer-dialog"), heading = $("diagram-viewer-title"), viewport = stage();
     if (!dialog || !viewport) return;
     heading.textContent = payload.title || "图形阅读";
@@ -95,7 +104,7 @@
     if (!dialog.open) dialog.show();
     requestAnimationFrame(fit);
   }
-  function close() { $("diagram-viewer-dialog")?.close(); active = null; }
+  function close() { drag = null; clearPanTransition(); $("diagram-viewer-dialog")?.close(); active = null; }
   async function exportDiagram() {
     if (!active?.onExport) return;
     const payload = active;
@@ -121,12 +130,15 @@
     const viewport = stage(); if (!viewport) return;
     viewport.addEventListener("pointerdown", event => {
       if (event.button !== 0 || event.target.closest("button, a, input, textarea")) return;
-      drag = { pointerID: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+      clearPanTransition();
+      drag = { pointerID: event.pointerId, x: event.clientX, y: event.clientY, panX, panY };
       viewport.setPointerCapture?.(event.pointerId); viewport.classList.add("dragging");
     });
     viewport.addEventListener("pointermove", event => {
       if (!drag || drag.pointerID !== event.pointerId) return;
-      viewport.scrollLeft = drag.left - (event.clientX - drag.x); viewport.scrollTop = drag.top - (event.clientY - drag.y);
+      panX = drag.panX + (event.clientX - drag.x);
+      panY = drag.panY + (event.clientY - drag.y);
+      applyTransform();
     });
     const finish = event => { if (!drag || drag.pointerID !== event.pointerId) return; viewport.releasePointerCapture?.(event.pointerId); drag = null; viewport.classList.remove("dragging"); };
     viewport.addEventListener("pointerup", finish); viewport.addEventListener("pointercancel", finish);
