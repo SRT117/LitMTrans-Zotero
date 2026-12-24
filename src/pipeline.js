@@ -314,8 +314,9 @@
       try { Zotero.debug?.(`[LitMTrans-Probe] ${probeMsg}`); } catch (_) {}
       return this.runTranslationWithPersistentLog(context.documentID, "layout", emit, async () => {
         const native = parsed.meta?.parseProvider === "babeldoc" && this.parser.babeldoc;
-        const isWeb = payload.engine === "deepseek_web" || payload.aiMode === "web" || settings.provider === "deepseek_web";
-        const webMachine = !isWeb && U.isWebMachineProvider(settings.provider);
+        const effectiveProvider = String(payload.provider || settings.provider || "").trim().toLowerCase();
+        const isWeb = payload.engine === "deepseek_web" || payload.aiMode === "web" || effectiveProvider === "deepseek_web";
+        const webMachine = !isWeb && U.isWebMachineProvider(effectiveProvider);
         const translateImages = payload.translateImages ?? settings.translateImages;
         const translateTables = payload.translateTables ?? settings.translateTables;
         let previousPDF = "";
@@ -329,11 +330,11 @@
           ? { corpus: "", identity: "" }
           : await this.translation.buildReferenceCorpus(context.documentID, settings, loggedEmit, signal);
         if (webMachine && Array.isArray(settings.translationReferencePaths) && settings.translationReferencePaths.length) {
-          const label = settings.provider === "edge_local" ? "Edge本地翻译" : "联网翻译";
+          const label = effectiveProvider === "edge_local" ? "Edge本地翻译" : "联网翻译";
           loggedEmit?.({ type: "log", message: `${label}不使用参考文件，已忽略本次添加的参考文件。` });
         }
         if (webMachine && String(settings.customTranslationInstruction || "").trim()) {
-          const label = settings.provider === "edge_local" ? "Edge本地翻译" : "联网翻译";
+          const label = effectiveProvider === "edge_local" ? "Edge本地翻译" : "联网翻译";
           loggedEmit?.({ type: "log", message: `${label}不使用自定义翻译要求，已忽略本次设置。` });
         }
         const result = await this.layout.translate(context.documentID, {

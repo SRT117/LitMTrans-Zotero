@@ -8,6 +8,10 @@
   const Layout = window.LitMTrans?.LayoutHelpers;
   const SentenceHighlight = window.LitMTrans.SentenceHighlight;
   const P = window.LitMTrans?.PortedCore || {};
+  const pageParams = new URLSearchParams(typeof location !== "undefined" ? location.search || "" : "");
+  const HEADLESS_EXPORT = pageParams.get("headlessExport") === "1";
+  const HEADLESS_REPLACE_EXISTING = pageParams.get("replaceExisting") === "1";
+  const HEADLESS_TARGET_LANGUAGE = pageParams.get("targetLanguage") || "";
   const pending = new Map();
   let agentStatusTimer = null;
   let agentStatusRefreshing = false;
@@ -1294,10 +1298,15 @@
     if (!preserveLayout || previousDocumentID !== documentID || state.detectedLayoutFontPt < 4) {
       state.detectedLayoutFontPt = 0;
     }
+    if (HEADLESS_EXPORT) {
+      state.mode = "layout";
+      state.modeInitialized = true;
+      state.readerView = "translation";
+    }
     if (state.mode === "layout") {
       if (state.layoutFontPt > 0) document.body.dataset.userBodyFontPt = String(state.layoutFontPt);
       else delete document.body.dataset.userBodyFontPt;
-      ensureSourcePDF();
+      if (!HEADLESS_EXPORT) ensureSourcePDF();
     }
     // In layout mode an empty control explicitly means "automatic fitting is
     // still in progress". Showing the stream reader's unrelated 12pt default
@@ -1316,8 +1325,10 @@
       if (pages.length) void ensureLayoutFit(pages);
     }
     updateOperationUI();
-    queueTableOpenCheck();
-    queueImageOpenCheck();
+    if (!HEADLESS_EXPORT) {
+      queueTableOpenCheck();
+      queueImageOpenCheck();
+    }
   }
 
   function applyReaderTheme(theme) {
@@ -12482,6 +12493,14 @@
     initializePromise = (async () => {
       try {
         setStatus("正在读取文献状态…", 0, "running");
+        if (HEADLESS_EXPORT) {
+          startupNoticeGateClosed = true;
+          const data = await hostCall("initialize");
+          setData(data);
+          initializeCompleted = true;
+          await runHeadlessLayoutPDFExport();
+          return;
+        }
         const startupNotice = await hostCall("get-startup-notice").catch(() => null);
         const data = await hostCall("initialize");
         setData(data);
@@ -12507,6 +12526,42 @@
       }
     })();
     return initializePromise;
+  }
+
+  async function runHeadlessLayoutPDFExport() {
+    try {
+      const layout = state.data?.layout;
+      if (!layout?.meta?.complete) throw new Error("当前文献尚无已完成的排版译文");
+      const targetLanguage = HEADLESS_TARGET_LANGUAGE || layout.meta.targetLanguage || state.settings?.targetLanguage;
+      const parseRevisionID = state.data?.parsed?.meta?.parseRevisionID || "";
+      const layoutIdentity = layoutPDFExportIdentity();
+      if (!layoutIdentity) throw new Error("缺少已完成排版译文的版本标识");
+      if (layout.nativePDF) {
+        const result = await hostCall("create-layout-pdf-attachments", {
+          layoutIdentity, parseRevisionID, targetLanguage, replaceExisting: HEADLESS_REPLACE_EXISTING
+        });
+        await hostCall("headless-export-done", { ok: true, result });
+        return;
+      }
+      state.mode = "layout";
+      state.readerView = "translation";
+      renderMode();
+      await syncWorkbenchViewport();
+      await ensureTranslationLayoutExportPane();
+      if (!await waitForLayoutPDFReady()) throw new Error("排版译文尚未完成渲染");
+      const result = await withLayoutPaintPrintRoot(
+        (expectedPages, layoutPaper, pdfLinks, pdfPositions) => hostCall("create-layout-pdf-attachments", {
+          layoutIdentity, parseRevisionID, targetLanguage, expectedPages, layoutPaper, pdfLinks, pdfPositions,
+          replaceExisting: HEADLESS_REPLACE_EXISTING
+        }),
+        "translation",
+        true
+      );
+      await hostCall("headless-export-done", { ok: true, result });
+    }
+    catch (error) {
+      await hostCall("headless-export-done", { ok: false, error: error?.message || String(error) });
+    }
   }
 
   async function refreshState(options = {}) {

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet href="chrome://global/skin/global.css" type="text/css"?>
+<?xml-stylesheet href="batch-translate.css" type="text/css"?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        id="litmtrans-batch-translate-window"
+        title="批量翻译"
+        width="440"
+        height="310"
+        persist="screenX screenY">
+  <html:div id="batch-root" class="batch-shell">
+    <html:header class="batch-header">
+      <html:h1>批量翻译</html:h1>
+      <html:p id="batch-summary" class="batch-summary">正在读取文献列表…</html:p>
+    </html:header>
+
+    <html:main id="batch-config-view" class="batch-main">
+      <html:section class="batch-card">
+        <html:div id="batch-collection-options" class="batch-row-inline" hidden="hidden">
+          <html:label class="batch-check">
+            <html:input id="batch-include-subcollections" type="checkbox"/>
+            <html:span>包含子分类中的文献</html:span>
+          </html:label>
+        </html:div>
+
+        <html:div class="batch-field">
+          <html:label for="batch-parse-provider">解析服务</html:label>
+          <html:div class="batch-control-line">
+            <html:select id="batch-parse-provider"/>
+            <html:button id="batch-open-settings-parser" type="button" class="batch-link-btn" hidden="hidden">打开设置</html:button>
+          </html:div>
+          <html:p id="batch-parser-hint" class="batch-hint" hidden="hidden"/>
+        </html:div>
+
+        <html:div class="batch-field">
+          <html:label for="batch-provider">翻译服务</html:label>
+          <html:div class="batch-control-line">
+            <html:select id="batch-provider"/>
+            <html:button id="batch-open-settings-provider" type="button" class="batch-link-btn" hidden="hidden">打开设置</html:button>
+          </html:div>
+          <html:p id="batch-provider-hint" class="batch-hint" hidden="hidden"/>
+        </html:div>
+
+        <html:div id="batch-model-field" class="batch-field">
+          <html:label for="batch-model">翻译模型</html:label>
+          <html:div class="batch-control-line">
+            <html:input id="batch-model" type="text" list="batch-model-list" placeholder="输入或选择模型名称"/>
+            <html:datalist id="batch-model-list"/>
+            <html:button id="batch-refresh-models" type="button">刷新列表</html:button>
+          </html:div>
+        </html:div>
+
+        <html:div class="batch-field">
+          <html:label>翻译模式</html:label>
+          <html:div class="batch-radio-group">
+            <html:label class="batch-check">
+              <html:input id="batch-mode-layout" name="batch-mode" type="radio" value="layout" checked="checked"/>
+              <html:span>排版翻译</html:span>
+            </html:label>
+            <html:label class="batch-check">
+              <html:input id="batch-mode-stream" name="batch-mode" type="radio" value="stream"/>
+              <html:span>流式翻译</html:span>
+            </html:label>
+          </html:div>
+          <html:p id="batch-mode-hint" class="batch-hint" hidden="hidden"/>
+        </html:div>
+      </html:section>
+
+      <html:section id="batch-skipped-section" class="batch-card batch-skipped" hidden="hidden">
+        <html:details>
+          <html:summary id="batch-skipped-summary">已忽略条目</html:summary>
+          <html:ul id="batch-skipped-list" class="batch-skipped-list"/>
+        </html:details>
+      </html:section>
+
+      <html:p id="batch-error" class="batch-error" hidden="hidden"/>
+    </html:main>
+
+    <html:main id="batch-progress-view" class="batch-main" hidden="hidden">
+      <html:section class="batch-card batch-progress-card">
+        <html:div class="batch-progress-stats">
+          <html:strong id="batch-progress-label">准备中…</html:strong>
+          <html:span id="batch-progress-counts"/>
+        </html:div>
+        <html:div class="batch-progress-track">
+          <html:div id="batch-progress-bar" class="batch-progress-bar"/>
+        </html:div>
+      </html:section>
+      <html:ul id="batch-item-list" class="batch-item-list"/>
+    </html:main>
+
+    <html:footer class="batch-footer">
+      <html:button id="batch-btn-cancel" type="button">取消</html:button>
+      <html:button id="batch-btn-retry" type="button" hidden="hidden">重试失败项</html:button>
+      <html:button id="batch-btn-stop" type="button" class="batch-danger" hidden="hidden">停止全部</html:button>
+      <html:button id="batch-btn-start" type="button" class="batch-primary" disabled="disabled">开始翻译</html:button>
+      <html:button id="batch-btn-close" type="button" class="batch-primary" hidden="hidden">关闭</html:button>
+    </html:footer>
+  </html:div>
+  <html:script src="batch-translate.js"/>
+</window>

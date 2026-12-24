@@ -1,0 +1,293 @@
+html, body, #litmtrans-batch-translate-window {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--material-background, #f6f7f9);
+  color: var(--fill-primary, #1f2328);
+  font: message-box;
+  font-size: 13px;
+}
+
+.batch-shell [hidden] {
+  display: none !important;
+}
+
+.batch-shell {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  min-height: 100%;
+  padding: 14px 16px;
+}
+
+.batch-header h1 {
+  margin: 0 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.batch-summary {
+  margin: 0;
+  color: var(--fill-secondary, #59636e);
+  font-size: 12px;
+}
+
+.batch-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.batch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--material-pane, #ffffff);
+  border: 1px solid var(--fill-quinary, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+}
+
+.batch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.batch-field > label {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.batch-control-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-control-line select,
+.batch-control-line input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
+  border-radius: 5px;
+  background: var(--material-background, #ffffff);
+  color: inherit;
+  font: inherit;
+}
+
+.batch-radio-group,
+.batch-checks,
+.batch-row-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+
+.batch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.batch-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #b45309;
+}
+
+.batch-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+  font-size: 12.5px;
+}
+
+.batch-link-btn {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
+  border-radius: 5px;
+  background: transparent;
+  color: #0969da;
+  cursor: pointer;
+  font: inherit;
+}
+
+.batch-skipped summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--fill-secondary, #59636e);
+}
+
+.batch-skipped-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-height: 110px;
+  overflow-y: auto;
+  font-size: 12px;
+  color: var(--fill-secondary, #59636e);
+}
+
+.batch-skipped-list li {
+  margin-bottom: 4px;
+}
+
+.batch-progress-card {
+  gap: 8px;
+}
+
+.batch-progress-stats {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.batch-progress-stats span {
+  color: var(--fill-secondary, #59636e);
+}
+
+.batch-progress-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--fill-quinary, rgba(0, 0, 0, 0.1));
+  overflow: hidden;
+}
+
+.batch-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 4px;
+  background: #2563eb;
+  transition: width 160ms ease;
+}
+
+.batch-item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.batch-item-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 9px 12px;
+  background: var(--material-pane, #ffffff);
+  border: 1px solid var(--fill-quinary, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+}
+
+.batch-item-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-item-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  align-self: start;
+}
+
+.batch-item-message {
+  grid-column: 1 / -1;
+  font-size: 11.5px;
+  color: var(--fill-secondary, #59636e);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-queued { background: rgba(100, 116, 139, 0.14); color: #475569; }
+.status-converting, .status-parsing, .status-translating, .status-exporting { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
+.status-completed { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.status-skipped { background: rgba(202, 138, 4, 0.16); color: #a16207; }
+.status-failed { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
+.status-cancelled { background: rgba(100, 116, 139, 0.18); color: #475569; }
+
+.batch-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.batch-footer button {
+  min-width: 82px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
+  border-radius: 6px;
+  background: var(--material-pane, #ffffff);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+}
+
+.batch-footer button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batch-footer .batch-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.batch-footer .batch-danger {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  html, body, #litmtrans-batch-translate-window {
+    background: #1c1c1e;
+    color: #f2f2f7;
+  }
+  .batch-card,
+  .batch-item-row,
+  .batch-footer button {
+    background: #2c2c2e;
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  .batch-control-line select,
+  .batch-control-line input[type="text"] {
+    background: #1c1c1e;
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+  .batch-hint { color: #fbbf24; }
+  .batch-error { color: #fca5a5; background: rgba(220, 38, 38, 0.2); }
+  .batch-link-btn { color: #60a5fa; border-color: rgba(255, 255, 255, 0.18); }
+  .status-queued, .status-cancelled { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+  .status-converting, .status-parsing, .status-translating, .status-exporting { background: rgba(96, 165, 250, 0.2); color: #93c5fd; }
+  .status-completed { background: rgba(74, 222, 128, 0.2); color: #86efac; }
+  .status-skipped { background: rgba(250, 204, 21, 0.2); color: #fde047; }
+  .status-failed { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
+}

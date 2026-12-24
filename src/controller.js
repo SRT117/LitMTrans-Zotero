@@ -9,6 +9,9 @@
   const COMPARISON_GUTTER = 10;
   const DEFAULT_CHAT_ENGINE = LitMTrans.Constants?.DEFAULT_CHAT_ENGINE || "deepseek_web";
   const CAJ_CACHE_VERSION = 5;
+  // 与 src/workbench.js 中的导出版本常量保持一致，避免 BabelDoc 后台挂载重复生成。
+  const LAYOUT_PDF_EXPORT_REVISION = 36;
+  const NATIVE_PDF_EXPORT_REVISION = 2;
   const DIAGRAM_CACHE_TASK_TYPES = LitMTrans.DiagramCache.TASK_TYPES;
   const DIAGRAM_CACHE_MAX_CHARS = LitMTrans.DiagramCache.MAX_CHARS;
   LitMTrans.FEEDBACK_FORM_URL = "https://acnndsd03tis.feishu.cn/share/base/form/shrcn3I4qD4YIyhM6H1KAEQ59zb";
@@ -267,6 +270,11 @@
       this.updateNoticeWindow = null;
       this.notifiedUpdateVersions = new Set();
       this.announcements = [];
+      this.batchState = null;
+      this.batchController = null;
+      this.batchListeners = new Set();
+      this.batchDialog = null;
+      this.batchIndicatorWindow = null;
       const AgentBackend = LitMTrans.Agent?.AgentBackend || LitMTrans.AgentBackend;
       this.agent = AgentBackend ? new AgentBackend(this) : null;
     }
@@ -842,6 +850,9 @@
 
     async shutdown() {
       this._cajShuttingDown = true;
+      this.stopBatchTranslation();
+      try { this.batchDialog?.close?.(); } catch (_) {}
+      this.batchDialog = null;
       this.closeUpdateNotice();
       try { await this.agent?.shutdown?.(); }
       catch (error) { this.log(`Agent backend 关闭失败: ${error?.message || error}`); }
@@ -3297,6 +3308,14 @@
       }
       catch (_) {}
       try { state.menuItem?.remove?.(); } catch (_) {}
+      try { state.batchMenuItem?.remove?.(); } catch (_) {}
+      try {
+        if (state.collectionMenu && state.collectionMenuRefresh) {
+          state.collectionMenu.removeEventListener("popupshowing", state.collectionMenuRefresh);
+        }
+      }
+      catch (_) {}
+      try { state.collectionBatchMenuItem?.remove?.(); } catch (_) {}
       try {
         if (state.onDblClick) {
           win.document.removeEventListener("dblclick", state.onDblClick, true);
@@ -3306,6 +3325,10 @@
       state.itemMenu = null;
       state.itemMenuRefresh = null;
       state.menuItem = null;
+      state.batchMenuItem = null;
+      state.collectionMenu = null;
+      state.collectionMenuRefresh = null;
+      state.collectionBatchMenuItem = null;
       state.onDblClick = null;
       state.ensureScheduled = false;
       if (this.windowBindings.get(win) === state) this.windowBindings.delete(win);
@@ -3318,7 +3341,19 @@
         state.ensure?.();
         return;
       }
-      state = { itemMenu: null, itemMenuRefresh: null, menuItem: null, onDblClick: null, observer: null, ensureScheduled: false, ensure: null };
+      state = {
+        itemMenu: null,
+        itemMenuRefresh: null,
+        menuItem: null,
+        batchMenuItem: null,
+        collectionMenu: null,
+        collectionMenuRefresh: null,
+        collectionBatchMenuItem: null,
+        onDblClick: null,
+        observer: null,
+        ensureScheduled: false,
+        ensure: null
+      };
       this.windowBindings.set(win, state);
 
       const schedule = () => {
@@ -3335,29 +3370,34 @@
         if (this.windowBindings.get(win) !== state || !this.windows.has(win)) return;
         const doc = win.document;
         const itemMenu = doc.getElementById("zotero-itemmenu");
-        if (state.itemMenu !== itemMenu) {
+        if (itemMenu !== state.itemMenu) {
           if (state.itemMenu && state.itemMenuRefresh) {
             try { state.itemMenu.removeEventListener("popupshowing", state.itemMenuRefresh); } catch (_) {}
           }
           try { state.menuItem?.remove?.(); } catch (_) {}
+          try { state.batchMenuItem?.remove?.(); } catch (_) {}
           state.itemMenu = itemMenu || null;
           state.itemMenuRefresh = null;
           state.menuItem = null;
+          state.batchMenuItem = null;
         }
 
         // 兼容旧版本已注入的 CAJ 菜单项，确保更新后不再残留。
         try { itemMenu?.querySelector('[id="litmtrans-convert-caj-menuitem"]')?.remove?.(); } catch (_) {}
 
         const menuBindingsStale = itemMenu && state.itemMenu === itemMenu
-          && (!state.menuItem || state.menuItem.parentNode !== itemMenu);
+          && (!state.menuItem || state.menuItem.parentNode !== itemMenu
+            || !state.batchMenuItem || state.batchMenuItem.parentNode !== itemMenu);
         if (menuBindingsStale) {
           try {
             if (state.itemMenuRefresh) itemMenu.removeEventListener("popupshowing", state.itemMenuRefresh);
           }
           catch (_) {}
           try { state.menuItem?.remove?.(); } catch (_) {}
+          try { state.batchMenuItem?.remove?.(); } catch (_) {}
           state.itemMenuRefresh = null;
           state.menuItem = null;
+          state.batchMenuItem = null;
         }
 
         if (itemMenu && !state.menuItem) {
@@ -3372,20 +3412,107 @@
           }
           if (!menuItem.parentNode) itemMenu.appendChild(menuItem);
 
+          const batchMenuItem = itemMenu.querySelector('[id="litmtrans-batch-translate-menuitem"]') || doc.createXULElement("menuitem");
+          batchMenuItem.id = "litmtrans-batch-translate-menuitem";
+          batchMenuItem.setAttribute("label", localize("批量翻译…", "Batch Translate…"));
+          batchMenuItem.setAttribute("class", "menuitem-iconic");
+          batchMenuItem.setAttribute("image", this.rootURI + "assets/icon.ico");
+          if (!batchMenuItem._litmtransCommandAttached) {
+            batchMenuItem.addEventListener("command", () => this.openBatchFromSelection(win));
+            batchMenuItem._litmtransCommandAttached = true;
+          }
+          if (!batchMenuItem.parentNode) itemMenu.appendChild(batchMenuItem);
+
           const refresh = () => {
             try {
               const selected = win.ZoteroPane?.getSelectedItems?.() || [];
-              menuItem.hidden = !selected.some(item => this.itemCouldHaveAttachment(item));
+              const candidates = selected.filter(item => this.itemCouldHaveAttachment(item));
+              menuItem.hidden = candidates.length === 0;
+              if (this.batchState?.running) {
+                const done = this.batchState.completed + this.batchState.skipped + this.batchState.failed;
+                batchMenuItem.hidden = false;
+                batchMenuItem.setAttribute("label", localize(
+                  `查看批量翻译进度（${done}/${this.batchState.total}）…`,
+                  `Batch Translation Progress (${done}/${this.batchState.total})…`
+                ));
+              }
+              else {
+                batchMenuItem.hidden = candidates.length === 0;
+                batchMenuItem.setAttribute("label", candidates.length > 1
+                  ? localize(`批量翻译（${candidates.length}篇）…`, `Batch Translate (${candidates.length})…`)
+                  : localize("批量翻译…", "Batch Translate…"));
+              }
             }
             catch (error) {
               // 菜单刷新失败不能中断 Zotero 原生菜单。
               menuItem.hidden = true;
+              batchMenuItem.hidden = true;
               this.log(`Item menu refresh error: ${error}`);
             }
           };
           state.menuItem = menuItem;
+          state.batchMenuItem = batchMenuItem;
           state.itemMenuRefresh = refresh;
           itemMenu.addEventListener("popupshowing", refresh);
+        }
+
+        const collectionMenu = doc.getElementById("zotero-collectionmenu");
+        if (state.collectionMenu !== collectionMenu) {
+          if (state.collectionMenu && state.collectionMenuRefresh) {
+            try { state.collectionMenu.removeEventListener("popupshowing", state.collectionMenuRefresh); } catch (_) {}
+          }
+          try { state.collectionBatchMenuItem?.remove?.(); } catch (_) {}
+          state.collectionMenu = collectionMenu || null;
+          state.collectionMenuRefresh = null;
+          state.collectionBatchMenuItem = null;
+        }
+        const collectionStale = collectionMenu && state.collectionMenu === collectionMenu
+          && (!state.collectionBatchMenuItem || state.collectionBatchMenuItem.parentNode !== collectionMenu);
+        if (collectionStale) {
+          try {
+            if (state.collectionMenuRefresh) collectionMenu.removeEventListener("popupshowing", state.collectionMenuRefresh);
+          }
+          catch (_) {}
+          try { state.collectionBatchMenuItem?.remove?.(); } catch (_) {}
+          state.collectionMenuRefresh = null;
+          state.collectionBatchMenuItem = null;
+        }
+        if (collectionMenu && !state.collectionBatchMenuItem) {
+          const collectionItem = collectionMenu.querySelector('[id="litmtrans-collection-batch-translate-menuitem"]') || doc.createXULElement("menuitem");
+          collectionItem.id = "litmtrans-collection-batch-translate-menuitem";
+          collectionItem.setAttribute("label", localize("批量翻译此分类…", "Batch Translate Collection…"));
+          collectionItem.setAttribute("class", "menuitem-iconic");
+          collectionItem.setAttribute("image", this.rootURI + "assets/icon.ico");
+          if (!collectionItem._litmtransCommandAttached) {
+            collectionItem.addEventListener("command", () => this.openBatchFromCollection(win));
+            collectionItem._litmtransCommandAttached = true;
+          }
+          if (!collectionItem.parentNode) collectionMenu.appendChild(collectionItem);
+
+          const refreshCollection = () => {
+            try {
+              const collection = win.ZoteroPane?.getSelectedCollection?.() || null;
+              if (this.batchState?.running) {
+                const done = this.batchState.completed + this.batchState.skipped + this.batchState.failed;
+                collectionItem.hidden = false;
+                collectionItem.setAttribute("label", localize(
+                  `查看批量翻译进度（${done}/${this.batchState.total}）…`,
+                  `Batch Translation Progress (${done}/${this.batchState.total})…`
+                ));
+              }
+              else {
+                collectionItem.hidden = !collection;
+                collectionItem.setAttribute("label", localize("批量翻译此分类…", "Batch Translate Collection…"));
+              }
+            }
+            catch (error) {
+              collectionItem.hidden = true;
+              this.log(`Collection menu refresh error: ${error}`);
+            }
+          };
+          state.collectionBatchMenuItem = collectionItem;
+          state.collectionMenuRefresh = refreshCollection;
+          collectionMenu.addEventListener("popupshowing", refreshCollection);
         }
       };
       // Zotero 11会为每个文库标签创建带独立ID的条目树。
@@ -3475,7 +3602,13 @@
           item.setAttribute("image", this.rootURI + "assets/icon.ico");
           item.addEventListener("command", () => this.openFromCurrentSelection(win));
           toolsPopup.appendChild(item);
+          const recent = doc.createXULElement("menuitem");
+          recent.id = "litmtrans-batch-recent";
+          recent.hidden = true;
+          recent.addEventListener("command", () => this.openBatchTranslateDialog(win));
+          toolsPopup.appendChild(recent);
         }
+        if (this.batchState) this.updateBatchIndicator(win);
       }
       catch (error) { Zotero.logError(error); }
 
@@ -3489,9 +3622,15 @@
       try { if (win.LitMTransController === this) delete win.LitMTransController; }
       catch (_) {}
       this.windows.delete(win);
+      if (this.batchIndicatorWindow === win) {
+        this.batchIndicatorWindow = this.batchState?.running ? this.windows.values().next().value : null;
+        if (this.batchIndicatorWindow) this.updateBatchIndicator(this.batchIndicatorWindow);
+      }
       if (this.updateNoticeWindow === win) this.closeUpdateNotice();
       const doc = win.document;
       try { doc.getElementById("litmtrans-tools-menuitem")?.remove(); } catch (_) {}
+      doc.getElementById("litmtrans-batch-recent")?.remove();
+      doc.getElementById("litmtrans-batch-indicator")?.remove();
       try { doc.querySelector('link[href="litmtrans.ftl"]')?.remove(); } catch (_) {}
       try {
         const state = this.windowBindings.get(win);
@@ -3504,6 +3643,8 @@
         item?.remove();
       }
       catch (_) {}
+      try { doc.getElementById("litmtrans-batch-translate-menuitem")?.remove(); } catch (_) {}
+      try { doc.getElementById("litmtrans-collection-batch-translate-menuitem")?.remove(); } catch (_) {}
       try {
         const convertItem = doc.getElementById("litmtrans-convert-caj-menuitem");
         convertItem?.remove();
@@ -5277,12 +5418,18 @@
           && item.isAttachment?.() && String(item.attachmentContentType || "").toLowerCase() === "application/pdf"
           && titles.has(item.getField("title")))
         .map(item => item.id);
-      const registeredIDs = registry.filter(entry => entry.targetLanguage === targetLanguage).flatMap(entry =>
-        [entry.translationKey, entry.comparisonKey].filter(Boolean).map(key =>
-          Zotero.Items.getByLibraryAndKey(context.attachment.libraryID, key)
-        ).filter(item => item && !item.deleted && item.id !== context.attachment.id).map(item => item.id));
-      const priorIDs = [...new Set([...sameTitleIDs, ...registeredIDs])];
-      return { registryPath, registry, targetLanguage, translationTitle, comparisonTitle, sameTitleIDs, priorIDs };
+      const pdfTitles = new Map(sameTitleIDs.map(id => [id, Zotero.Items.get(id).getField("title")]));
+      for (const entry of registry) {
+        if (entry.targetLanguage !== targetLanguage) continue;
+        for (const [key, title] of [["translationKey", translationTitle], ["comparisonKey", comparisonTitle]]) {
+          if (!entry[key]) continue;
+          const item = Zotero.Items.getByLibraryAndKey(context.attachment.libraryID, entry[key]);
+          if (item && !item.deleted && item.id !== context.attachment.id) pdfTitles.set(item.id, title);
+        }
+      }
+      const priorIDs = [...pdfTitles.keys()];
+      const hasPair = new Set(pdfTitles.values()).size === 2;
+      return { registryPath, registry, targetLanguage, translationTitle, comparisonTitle, sameTitleIDs, priorIDs, hasPair };
     }
 
     async generateLayoutPDFAttachments(runtime, payload = {}) {
@@ -8297,6 +8444,10 @@
         case "create-layout-pdf-attachments":
           return this.createLayoutPDFAttachments(runtime, payload);
 
+        case "headless-export-done":
+          if (typeof runtime.onHeadlessExportDone === "function") runtime.onHeadlessExportDone(payload);
+          return { ok: true };
+
         case "translation-logs": {
           const context = await this.attachmentContext(attachmentID);
           return this.storage.readProcessLog(context.documentID, payload.limit);
@@ -9427,6 +9578,688 @@
         };
       }
       throw new Error(`未知的清理目标: ${target}`);
+    }
+
+    openBatchFromSelection(win) {
+      const selected = win?.ZoteroPane?.getSelectedItems?.() || [];
+      const itemIDs = selected.filter(item => this.itemCouldHaveAttachment(item)).map(item => Number(item.id)).filter(Boolean);
+      if (!itemIDs.length && !this.batchState?.running) {
+        this.alert(localize("请先选择至少一个包含附件的条目", "Select at least one item with an attachment first"), win);
+        return;
+      }
+      this.openBatchTranslateDialog(win, { source: "items", itemIDs });
+    }
+
+    openBatchFromCollection(win) {
+      const collection = win?.ZoteroPane?.getSelectedCollection?.() || null;
+      if (!collection && !this.batchState?.running) {
+        this.alert(localize("请先选择一个分类", "Select a collection first"), win);
+        return;
+      }
+      this.openBatchTranslateDialog(win, {
+        source: "collection",
+        collectionID: Number(collection?.id || 0),
+        collectionName: String(collection?.name || "")
+      });
+    }
+
+    openBatchTranslateDialog(win, target = null) {
+      const hostWin = win || this.activeMainWindow() || Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
+      try {
+        if (this.batchDialog && !this.batchDialog.closed) {
+          if (!target) this.batchDialog.dispatchEvent(new this.batchDialog.Event("litmtrans-show-batch"));
+          this.batchDialog.focus();
+          return this.batchDialog;
+        }
+      }
+      catch (_) { this.batchDialog = null; }
+      const dialog = hostWin.openDialog(
+        "chrome://litmtrans/content/src/batch-translate.xhtml",
+        "litmtrans-batch-translate",
+        "chrome,titlebar,centerscreen,resizable,dialog=no",
+        { controller: this, target, initialState: !target || this.batchState?.running ? this.getBatchSnapshot() : null }
+      );
+      this.batchDialog = dialog;
+      return dialog;
+    }
+
+    saveBatchTranslationOptions(options) {
+      U.setPref("batchTranslationOptions", JSON.stringify(options));
+    }
+
+    getBatchTranslationOptions() {
+      let saved = {};
+      try { saved = JSON.parse(U.getPref("batchTranslationOptions", "{}")); } catch (_) {}
+      const translation = this.llm.getStoredSettings("translation");
+      const currentSettings = this.getSettings();
+      const profiles = translation.providerProfiles || {};
+      const mineruConfigured = Boolean(this.secrets.getMinerUToken());
+      const paddleConfigured = Boolean(this.secrets.getPaddleToken?.());
+      const babeldocSupported = this.babeldoc ? this.babeldoc.platformSupported() !== false : false;
+      const babeldocReady = Boolean(this._babelDocStatus?.ready);
+
+      const parsers = [
+        {
+          id: "mineru",
+          name: "MinerU",
+          ready: mineruConfigured,
+          disabled: false,
+          hint: mineruConfigured ? "" : "尚未配置MinerU访问令牌，请先在设置中填写"
+        },
+        {
+          id: "paddle",
+          name: "PaddleOCR",
+          ready: paddleConfigured,
+          disabled: false,
+          hint: paddleConfigured ? "" : "尚未配置Paddle访问令牌，请先在设置中填写"
+        },
+        {
+          id: "babeldoc",
+          name: "BabelDoc（本地解析，仅支持排版翻译）",
+          ready: babeldocSupported && babeldocReady,
+          disabled: !babeldocSupported,
+          hint: !babeldocSupported
+            ? "当前系统不支持BabelDoc本地运行时"
+            : (babeldocReady ? "" : "BabelDoc本地运行时未就绪，请先在设置中安装")
+        }
+      ];
+
+      const providers = Object.values(LitMTrans.Constants.PROVIDERS || {}).map(spec => {
+        const id = spec.id;
+        const isWebDriver = spec.webDriver === true;
+        const isMachine = spec.webMachine === true;
+        const profile = profiles[id] || {};
+        const baseURL = isMachine || isWebDriver
+          ? ""
+          : U.normalizeBaseURL(profile.baseURL || (translation.provider === id ? translation.baseURL : "") || spec.defaultBaseURL || "", id);
+        const model = isMachine || isWebDriver
+          ? ""
+          : String(profile.model || (translation.provider === id ? translation.model : "") || spec.defaultModel || "").trim();
+        const hasAPIKey = isMachine || isWebDriver ? false : Boolean(this.secrets.getLLMKey(id));
+        const ready = isWebDriver ? false : (isMachine ? true : Boolean(hasAPIKey && baseURL));
+        return {
+          id,
+          name: isWebDriver ? `${spec.name}（批量不可用，防风控）` : spec.name,
+          rawName: spec.name,
+          isWebDriver,
+          isMachine,
+          disabled: isWebDriver,
+          ready,
+          hasAPIKey,
+          baseURL,
+          model,
+          defaultBaseURL: spec.defaultBaseURL || "",
+          defaultModel: spec.defaultModel || "",
+          hint: isWebDriver
+            ? "为防止账号被风控，批量翻译不支持网页模式"
+            : (isMachine || ready ? "" : (!hasAPIKey ? `尚未配置${spec.name}API密钥` : "尚未配置API地址"))
+        };
+      });
+
+      let defaultParseProvider = this.parser.preferredProvider();
+      if (!parsers.some(p => p.id === defaultParseProvider && !p.disabled)) defaultParseProvider = "mineru";
+
+      const globalProvider = String(translation.provider || "").trim().toLowerCase();
+      let defaultProvider = "";
+      if (globalProvider && globalProvider !== "deepseek_web" && providers.some(p => p.id === globalProvider && !p.disabled && p.ready)) {
+        defaultProvider = globalProvider;
+      }
+      else {
+        const firstReady = providers.find(p => !p.disabled && p.ready && !p.isMachine)
+          || providers.find(p => !p.disabled && p.ready);
+        defaultProvider = firstReady ? firstReady.id : "free_machine";
+      }
+
+      return {
+        parsers,
+        providers,
+        saved,
+        defaultParseProvider,
+        defaultProvider,
+        defaultMode: currentSettings.layoutReadingMode ? "layout" : "stream",
+        targetLanguage: currentSettings.targetLanguage || "简体中文"
+      };
+    }
+
+    async listBatchModels(provider, baseURL = "") {
+      const spec = U.providerSpec(provider);
+      if (spec.webDriver || spec.webMachine) return [];
+      const resolvedBaseURL = U.normalizeBaseURL(baseURL || spec.defaultBaseURL || "", spec.id);
+      return this.llm.listModels({ purpose: "translation", provider: spec.id, baseURL: resolvedBaseURL });
+    }
+
+    async exportLayoutPDFAttachmentsHeadless(attachmentID, options = {}, signal = null) {
+      const targetLanguage = options.targetLanguage || this.getSettings().targetLanguage;
+      const context = await this.attachmentContext(attachmentID);
+      if (U.extension(context.filePath) !== ".pdf") {
+        throw new Error("排版译文PDF附件仅支持PDF原文");
+      }
+      const { priorIDs, hasPair } = await this.layoutPDFAttachmentState(context, targetLanguage);
+      if (hasPair && !options.replaceExisting) return { skipped: true, reason: "已有译文与对照PDF附件" };
+      const replaceExisting = Boolean(options.replaceExisting || priorIDs.length);
+
+      const documentMeta = await this.storage.getDocumentMeta(context.documentID);
+      if (documentMeta?.parseProvider === "babeldoc" && this.babeldoc) {
+        const native = await this.getNativeLayoutPDF(context, targetLanguage);
+        if (native) {
+          const { meta } = await this.layout.loadTranslations(context.documentID, targetLanguage);
+          const parseRevisionID = LitMTrans.ParserLineage.parseRevisionID(context.documentID, documentMeta);
+          const baseIdentity = String(meta?.identity || meta?.sourceFingerprint || "");
+          const layoutIdentity = `${parseRevisionID}:${baseIdentity}:pdf-${LAYOUT_PDF_EXPORT_REVISION}:native-${NATIVE_PDF_EXPORT_REVISION}:babeldoc-${U.hashString(native.root)}`;
+          return this.createLayoutPDFAttachments({ attachmentID: context.attachment.id }, {
+            layoutIdentity,
+            parseRevisionID,
+            targetLanguage,
+            replaceExisting
+          });
+        }
+      }
+
+      const win = this.activeMainWindow() || Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
+      const doc = win?.document;
+      if (!doc?.documentElement || typeof doc.createXULElement !== "function") {
+        throw new Error("当前Zotero窗口不支持后台生成排版PDF");
+      }
+
+      const tabID = `litmtrans-export-${Number(attachmentID)}-${U.randomID("pdf").slice(0, 8)}`;
+      const host = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+      host.style.cssText = "position:fixed;left:-10000px;top:0;width:1200px;height:900px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;";
+      const browser = doc.createXULElement("browser");
+      browser.setAttribute("type", "content");
+      browser.setAttribute("transparent", "true");
+      browser.setAttribute("maychangeremoteness", "true");
+      browser.setAttribute("width", "1200");
+      browser.setAttribute("height", "900");
+      // 保持离屏但具备真实视口尺寸，避免 Gecko 跳过 layout/paint。
+      browser.style.cssText = "width:1200px;height:900px;border:none;visibility:visible;display:block;";
+      host.appendChild(browser);
+
+      let settled = false;
+      let finish = null;
+      let timeoutID = null;
+      const runtime = {
+        tabID,
+        attachmentID: Number(attachmentID),
+        documentID: context.documentID,
+        window: win,
+        browser,
+        bridgeInstalled: false,
+        bridgeInstalling: false,
+        headlessExport: true,
+        closed: false,
+        onHeadlessExportDone: payload => finish?.(payload)
+      };
+
+      const done = new Promise((resolve, reject) => {
+        finish = payload => {
+          if (settled) return;
+          settled = true;
+          if (payload?.ok) resolve(payload.result || { ok: true });
+          else reject(new Error(payload?.error || "后台生成排版PDF失败"));
+        };
+        const onAbort = () => finish({ ok: false, error: "用户已停止批量翻译" });
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          runtime._cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+        }
+        timeoutID = (win.setTimeout || global.setTimeout)(() => {
+          finish({ ok: false, error: "后台生成排版PDF超时" });
+        }, 180000);
+      });
+
+      try {
+        browser.addEventListener("load", event => {
+          if (event.target === browser.contentDocument && !runtime.closed) this.installBridge(runtime);
+        }, true);
+        doc.documentElement.appendChild(host);
+        const query = [
+          `itemID=${encodeURIComponent(String(attachmentID))}`,
+          `tabID=${encodeURIComponent(tabID)}`,
+          "headlessExport=1",
+          `replaceExisting=${replaceExisting ? "1" : "0"}`,
+          `targetLanguage=${encodeURIComponent(String(targetLanguage || ""))}`,
+          `v=${encodeURIComponent(String(this.version || ""))}`
+        ].join("&");
+        browser.setAttribute("src", `chrome://litmtrans/content/src/workbench.xhtml?${query}`);
+        return await done;
+      }
+      finally {
+        runtime.closed = true;
+        if (timeoutID !== null) {
+          try { (win.clearTimeout || global.clearTimeout)(timeoutID); } catch (_) {}
+        }
+        try { runtime._cleanupAbort?.(); } catch (_) {}
+        try { runtime.readerThemeCleanup?.(); } catch (_) {}
+        try { host.remove(); } catch (_) {}
+      }
+    }
+
+    async collectBatchCandidates(target = {}, options = {}) {
+      const rawItems = [];
+      if (target?.source === "collection" && target.collectionID) {
+        const rootCollection = Zotero.Collections.get(Number(target.collectionID));
+        if (!rootCollection) throw new Error("未找到所选分类");
+        const includeSubcollections = Boolean(options.includeSubcollections);
+        const visited = new Set();
+        const collectCollection = async collection => {
+          if (!collection || visited.has(collection.id)) return;
+          visited.add(collection.id);
+          const childIDs = await collection.getChildItems?.(false) || [];
+          for (const id of Array.isArray(childIDs) ? childIDs : []) {
+            const item = typeof id === "number" ? Zotero.Items.get(id) : id;
+            if (item && !item.deleted && this.itemCouldHaveAttachment(item)) rawItems.push(item);
+          }
+          if (includeSubcollections) {
+            const subIDs = collection.getChildCollections?.(true) || [];
+            for (const subID of Array.isArray(subIDs) ? subIDs : []) {
+              const sub = typeof subID === "number" ? Zotero.Collections.get(subID) : subID;
+              if (sub) await collectCollection(sub);
+            }
+          }
+        };
+        await collectCollection(rootCollection);
+      }
+      else {
+        for (const itemID of Array.isArray(target?.itemIDs) ? target.itemIDs : []) {
+          const item = Zotero.Items.get(Number(itemID));
+          if (item && !item.deleted && this.itemCouldHaveAttachment(item)) rawItems.push(item);
+        }
+      }
+
+      const seenDocIDs = new Set();
+      const entries = [];
+      const skipped = [];
+
+      for (const item of rawItems) {
+        const label = displayTitle(item);
+        let attachment = null;
+        try {
+          attachment = this.getCAJAttachment(item) || await this.resolveAttachment(item);
+        }
+        catch (error) {
+          skipped.push({ itemID: item.id, title: label, reason: error?.message || "无可用附件" });
+          continue;
+        }
+        if (!attachment || attachment.deleted) {
+          skipped.push({ itemID: item.id, title: label, reason: "无可用附件" });
+          continue;
+        }
+        const documentID = this.storage.documentID(attachment);
+        if (seenDocIDs.has(documentID)) continue;
+        seenDocIDs.add(documentID);
+
+        let filePath = "";
+        let missingFileReason = "";
+        try {
+          filePath = await this.attachmentPath(attachment);
+        }
+        catch (error) {
+          missingFileReason = error?.message || "附件尚未下载";
+        }
+        if (missingFileReason) {
+          skipped.push({ itemID: item.id, attachmentID: attachment.id, documentID, title: label, reason: missingFileReason });
+          continue;
+        }
+        const ext = U.extension(filePath);
+        const isCAJ = Boolean(LitMTrans.CAJConverter?.isCAJExtension?.(ext));
+        entries.push({ itemID: item.id, attachmentID: attachment.id, documentID, title: label, filePath, ext, isCAJ });
+      }
+
+      return {
+        rawCount: rawItems.length,
+        entries,
+        skipped
+      };
+    }
+
+    getBatchSnapshot() {
+      if (!this.batchState) return null;
+      return {
+        ...this.batchState,
+        items: (this.batchState.items || []).map(row => ({ ...row }))
+      };
+    }
+
+    subscribeBatchState(listener) {
+      if (typeof listener !== "function") return () => {};
+      this.batchListeners.add(listener);
+      return () => this.batchListeners.delete(listener);
+    }
+
+    updateBatchIndicator(win) {
+      const doc = win.document;
+      const batch = this.batchState;
+      const recent = doc.getElementById("litmtrans-batch-recent");
+      if (recent) {
+        recent.hidden = false;
+        recent.setAttribute("label", batch.running
+          ? localize("查看批量翻译进度…", "Batch Translation Progress…")
+          : localize("最近一次批量翻译结果…", "Last Batch Translation Results…"));
+      }
+      // 多窗口共享任务入口，只在发起窗口占用标签栏空间。
+      if (win !== this.batchIndicatorWindow) {
+        doc.getElementById("litmtrans-batch-indicator")?.remove();
+        return;
+      }
+      const toolbar = doc.getElementById("zotero-tabs-toolbar");
+      if (!toolbar) return;
+      let button = doc.getElementById("litmtrans-batch-indicator");
+      if (!button) {
+        button = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
+        button.id = "litmtrans-batch-indicator";
+        button.style.cssText = "appearance:none;border:0;border-radius:5px;padding:3px 7px;margin-inline:3px;font:inherit;font-variant-numeric:tabular-nums;color:inherit;background:var(--fill-quinary,rgba(128,128,128,.12));white-space:nowrap;cursor:pointer;-moz-window-dragging:no-drag;";
+        button.style.minWidth = localize("7em", "12em");
+        button.addEventListener("click", () => this.openBatchTranslateDialog(win));
+        toolbar.prepend(button);
+      }
+      const done = batch.completed + batch.skipped + batch.failed;
+      const counts = localize(`成功${batch.completed} · 跳过${batch.skipped} · 失败${batch.failed}`,
+        `${batch.completed} succeeded · ${batch.skipped} skipped · ${batch.failed} failed`);
+      button.title = counts;
+      if (batch.running) {
+        button.textContent = localize(`翻译 ${done}/${batch.total}`, `Translating ${done}/${batch.total}`);
+        return;
+      }
+      button.textContent = batch.cancelled ? localize("翻译已停止", "Translation stopped")
+        : batch.failed ? localize(`翻译失败 ${batch.failed}篇`, `Translation failed: ${batch.failed}`)
+        : localize("批量翻译完成", "Translation complete");
+      win.setTimeout(() => {
+        if (this.batchState === batch) button.remove();
+      }, 8000);
+    }
+
+    emitBatchState(updateIndicator = true) {
+      if (updateIndicator) {
+        for (const win of this.windows) {
+          try { this.updateBatchIndicator(win); } catch (error) { this.log(String(error)); }
+        }
+      }
+      if (!this.batchListeners.size) return;
+      const snapshot = this.getBatchSnapshot();
+      for (const listener of [...this.batchListeners]) {
+        try { listener(snapshot); } catch (_) {}
+      }
+    }
+
+    stopBatchTranslation() {
+      if (this.batchController) {
+        try { this.batchController.abort("用户已停止批量翻译"); } catch (_) {}
+      }
+    }
+
+    async batchTranslationComplete(documentID, parsed, mode, targetLanguage) {
+      if (mode === "stream") {
+        const { markdown, meta } = await this.translation.load(documentID, targetLanguage);
+        return Boolean(markdown?.trim() && meta?.complete !== false
+          && (!meta?.sourceFingerprint || meta.sourceFingerprint === U.hashString(parsed.markdown)));
+      }
+      const { translations, meta } = await this.layout.loadTranslations(documentID, targetLanguage);
+      if (!meta?.complete || !(Object.keys(translations).length || meta.translatedTables)) return false;
+      if (!meta.sourceFingerprint) return true;
+      const revision = parsed.layoutRevision || await this.layout.ensureRevision(documentID);
+      return meta.sourceFingerprint === revision.sourceFingerprint;
+    }
+
+    async startBatchTranslation(config = {}) {
+      if (this.batchState?.running) throw new Error("已有批量翻译任务正在运行，请先等待结束或停止当前任务");
+      const parseProvider = String(config.parseProvider || "mineru").trim().toLowerCase();
+      if (!["mineru", "paddle", "babeldoc"].includes(parseProvider)) throw new Error("不支持所选解析服务");
+      const providerSpec = U.providerSpec(config.provider);
+      if (providerSpec.webDriver) throw new Error("为防止账号被风控，批量翻译不支持网页模式");
+      const provider = providerSpec.id;
+      const isMachine = Boolean(providerSpec.webMachine);
+      const mode = config.mode === "stream" ? "stream" : "layout";
+      if (parseProvider === "babeldoc" && mode === "stream") {
+        throw new Error("BabelDoc本地解析仅支持排版翻译");
+      }
+
+      if (parseProvider === "mineru" && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
+      if (parseProvider === "paddle" && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
+      if (parseProvider === "babeldoc" && (!this.babeldoc || this.babeldoc.platformSupported() === false || !this._babelDocStatus?.ready)) {
+        throw new Error("BabelDoc本地运行时未就绪");
+      }
+
+      let baseURL = "";
+      let model = "";
+      let apiKey = "";
+      if (!isMachine) {
+        const stored = this.llm.getStoredSettings("translation");
+        const profile = stored.providerProfiles?.[provider] || {};
+        baseURL = U.normalizeBaseURL(config.baseURL || profile.baseURL || providerSpec.defaultBaseURL || "", provider);
+        model = String(config.model || profile.model || providerSpec.defaultModel || "").trim();
+        apiKey = String(this.secrets.getLLMKey(provider) || "").trim();
+        if (!apiKey) throw new Error(`尚未配置${providerSpec.name}API密钥`);
+        if (!baseURL) throw new Error("尚未配置API地址");
+        if (!model) throw new Error("请先填写或选择翻译模型");
+      }
+
+      const entries = Array.isArray(config.entries) ? config.entries : [];
+      if (!entries.length) throw new Error("没有可处理的文献");
+
+      const skipParsed = config.skipParsed !== false;
+      const skipTranslated = config.skipTranslated !== false;
+      const generatePDF = mode === "layout" && config.generatePDF !== false;
+      const targetLanguage = config.targetLanguage || this.getSettings().targetLanguage;
+      const items = entries.map(entry => ({
+        itemID: entry.itemID,
+        attachmentID: entry.attachmentID,
+        documentID: entry.documentID,
+        title: entry.title,
+        isCAJ: Boolean(entry.isCAJ),
+        status: "queued",
+        message: "等待处理"
+      }));
+
+      const abort = U.newAbortController();
+      this.batchController = abort;
+      const opener = this.batchDialog?.opener;
+      this.batchIndicatorWindow = this.windows.has(opener) ? opener : this.activeMainWindow();
+      this.batchState = {
+        id: U.randomID("batch"),
+        running: true,
+        cancelled: false,
+        config: { parseProvider, provider, baseURL, model, mode, skipParsed, skipTranslated, generatePDF, targetLanguage },
+        total: items.length,
+        completed: 0,
+        skipped: 0,
+        failed: 0,
+        startedAt: new Date().toISOString(),
+        finishedAt: "",
+        items
+      };
+      this.emitBatchState();
+
+      const createSemaphore = limit => {
+        let active = 0;
+        const waiters = [];
+        return async fn => {
+          if (active >= limit) await new Promise(resolve => waiters.push(resolve));
+          active += 1;
+          try { return await fn(); }
+          finally {
+            active -= 1;
+            const next = waiters.shift();
+            if (next) next();
+          }
+        };
+      };
+
+      const withCAJSlot = createSemaphore(1);
+      const withParseSlot = createSemaphore(parseProvider === "babeldoc" ? 1 : 2);
+      const withTranslateSlot = createSemaphore(isMachine ? 1 : 2);
+      const withPDFSlot = createSemaphore(1);
+      const releaseActivity = this.storage?.beginActivity?.();
+      const signal = abort.signal;
+
+      const updateRow = (row, patch) => {
+        Object.assign(row, patch);
+        this.batchState.completed = items.filter(it => it.status === "completed").length;
+        this.batchState.skipped = items.filter(it => it.status === "skipped").length;
+        this.batchState.failed = items.filter(it => it.status === "failed").length;
+        this.emitBatchState(["completed", "failed", "skipped"].includes(patch.status));
+      };
+
+      const processOne = async row => {
+        if (signal.aborted) {
+          updateRow(row, { status: "cancelled", message: "已停止" });
+          return;
+        }
+        try {
+          let workingAttachmentID = row.attachmentID;
+          if (row.isCAJ) {
+            await withCAJSlot(async () => {
+              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+              updateRow(row, { status: "converting", message: "正在转换CAJ为PDF…" });
+              const cajAttachment = Zotero.Items.get(Number(row.attachmentID));
+              if (!cajAttachment || cajAttachment.deleted) throw new Error("未找到原CAJ附件");
+              const pdfAttachment = await this.ensureCAJReaderAttachment(cajAttachment);
+              if (!pdfAttachment) throw new Error("CAJ转换为PDF失败");
+              workingAttachmentID = pdfAttachment.id;
+            });
+          }
+
+          if (signal.aborted) {
+            updateRow(row, { status: "cancelled", message: "已停止" });
+            return;
+          }
+
+          const context = await this.attachmentContext(workingAttachmentID);
+          let parsed = await this.parser.loadParsed(context.documentID);
+          const alreadyParsed = !!parsed.markdown?.trim() && (mode === "stream" || parsed.hasLayout);
+          if (skipParsed && alreadyParsed) {
+            if (mode === "stream" && parsed.meta?.parseProvider === "babeldoc") {
+              updateRow(row, { status: "skipped", message: "已跳过：BabelDoc解析文献不支持流式翻译" });
+              return;
+            }
+          }
+          else {
+            if (signal.aborted) {
+              updateRow(row, { status: "cancelled", message: "已停止" });
+              return;
+            }
+            await withParseSlot(async () => {
+              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+              updateRow(row, { status: "parsing", message: "正在解析…" });
+              const parseRes = await this.pipeline.parse(context, {
+                force: !skipParsed,
+                parseProvider
+              }, event => {
+                if (event?.message && row.status === "parsing") updateRow(row, { message: String(event.message).slice(0, 80) });
+              }, signal);
+              parsed = parseRes.result;
+              this.agent?.facade?.corpus?.markStale?.();
+              try {
+                await this.agent?.facade?.literature?.updateDocumentStatus?.(context.documentID, {
+                  hasAttachment: true, parsed: true, parseStale: false
+                }, { item: context.parent, attachmentKey: context.attachment?.key });
+              } catch (_) {}
+            });
+          }
+
+          if (signal.aborted) {
+            updateRow(row, { status: "cancelled", message: "已停止" });
+            return;
+          }
+
+          const alreadyTranslated = skipTranslated && await this.batchTranslationComplete(
+            context.documentID, parsed, mode, targetLanguage
+          );
+          if (!alreadyTranslated) {
+            await withTranslateSlot(async () => {
+              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+              updateRow(row, { status: "translating", message: mode === "layout" ? "正在排版翻译…" : "正在流式翻译…" });
+              const translatePayload = {
+                force: !skipTranslated,
+                targetLanguage,
+                engine: "api",
+                aiMode: "api",
+                provider,
+                baseURL: isMachine ? undefined : baseURL,
+                model: isMachine ? undefined : model,
+                apiKey: isMachine ? undefined : apiKey
+              };
+              const emitProgress = event => {
+                if (event?.type === "progress" && event.message && row.status === "translating") {
+                  updateRow(row, { message: String(event.message).slice(0, 80) });
+                }
+              };
+              if (mode === "layout") {
+                await this.pipeline.translateLayout(context, translatePayload, emitProgress, signal);
+              }
+              else {
+                await this.pipeline.translateStream(context, translatePayload, emitProgress, signal);
+              }
+              this.agent?.facade?.corpus?.markStale?.();
+              try {
+                await this.agent?.facade?.literature?.updateDocumentStatus?.(context.documentID, mode === "layout"
+                  ? { hasAttachment: true, layoutTranslation: true, layoutTranslationStale: false }
+                  : { hasAttachment: true, streamTranslation: true, streamTranslationStale: false },
+                { item: context.parent, attachmentKey: context.attachment?.key });
+              } catch (_) {}
+            });
+          }
+
+          if (signal.aborted) {
+            updateRow(row, { status: "cancelled", message: "已停止" });
+            return;
+          }
+
+          if (generatePDF && mode === "layout") {
+            const pdfRes = await withPDFSlot(async () => {
+              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+              updateRow(row, { status: "exporting", message: "正在生成并挂载译文与对照PDF…" });
+              return this.exportLayoutPDFAttachmentsHeadless(workingAttachmentID, {
+                targetLanguage, replaceExisting: !alreadyTranslated
+              }, signal);
+            });
+            if (pdfRes.skipped) {
+              updateRow(row, { status: "skipped", message: "已跳过：" + pdfRes.reason });
+              return;
+            }
+            updateRow(row, { status: "completed", message: "完成（已挂载译文PDF与对照PDF）" });
+            return;
+          }
+
+          if (alreadyTranslated) {
+            updateRow(row, { status: "skipped", message: "已跳过：已有译文" });
+            return;
+          }
+          updateRow(row, { status: "completed", message: "完成" });
+        }
+        catch (error) {
+          if (signal.aborted || error?.cancelled || error?.name === "CancelledError") {
+            updateRow(row, { status: "cancelled", message: "已停止" });
+          }
+          else {
+            updateRow(row, { status: "failed", message: String(error?.message || error).slice(0, 140) });
+          }
+        }
+      };
+
+      void Promise.all(items.map(row => processOne(row))).finally(() => {
+        releaseActivity?.();
+        if (this.batchController === abort) this.batchController = null;
+        if (this.batchState) {
+          this.batchState.running = false;
+          this.batchState.cancelled = Boolean(signal.aborted);
+          this.batchState.finishedAt = new Date().toISOString();
+          this.emitBatchState();
+        }
+      });
+
+      return this.getBatchSnapshot();
+    }
+
+    async retryFailedBatchItems() {
+      if (!this.batchState || this.batchState.running) return null;
+      const failedIDs = new Set((this.batchState.items || []).filter(it => it.status === "failed" || it.status === "cancelled").map(it => it.documentID));
+      const failedEntries = (this.batchState.items || []).filter(it => failedIDs.has(it.documentID));
+      if (!failedEntries.length) return null;
+      return this.startBatchTranslation({ ...this.batchState.config, entries: failedEntries });
     }
   }
 

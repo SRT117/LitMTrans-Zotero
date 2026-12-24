@@ -67,6 +67,7 @@ pref("extensions.litmtrans.keyPointsPrompt", "");
 pref("extensions.litmtrans.autoUpdate", true);
 pref("extensions.litmtrans.lastUpdateCheckTime", "0");
 pref("extensions.litmtrans.startupNoticeVersion", "");
+pref("extensions.litmtrans.batchTranslationOptions", "{}");
 pref("extensions.litmtrans.agentEnabled", true);
 pref("extensions.litmtrans.agentAccessMode", "full");
 pref("extensions.litmtrans.agentAllowConfiguredServices", true);

@@ -10,6 +10,7 @@ const runtimeFiles = [
   "manifest.json", "src/bootstrap.js", "src/prefs.js", "src/controller.js", "src/pipeline.js",
   "src/workbench.xhtml", "src/workbench.js", "src/workbench.css", "src/sentence-highlight.js", "src/pdf-links.js",
   "src/preferences.xhtml", "src/preferences.js", "src/preferences.css",
+  "src/batch-translate.xhtml", "src/batch-translate.js", "src/batch-translate.css",
   "src/settings-view-model.js", "src/reader-images.js", "src/reader-image-theme.js",
   "src/ported-core.js", "src/utils.js", "src/storage.js", "src/secrets.js", "src/http.js",
   "src/markdown.js", "src/mindmap.js", "src/flowchart.js", "src/mineru.js", "src/layout-images.js",
@@ -170,7 +171,7 @@ if (!packageJSON.devDependencies?.typescript) fail("TypeScript must be a declare
 const python = process.platform === "win32" ? "python" : "python3";
 run(python, ["-c", [
   "import xml.etree.ElementTree as ET",
-  "for p in ('src/workbench.xhtml','src/preferences.xhtml'): ET.parse(p)"
+  "for p in ('src/workbench.xhtml','src/preferences.xhtml','src/batch-translate.xhtml'): ET.parse(p)"
 ].join("\n")]);
 const preferencesXHTML = fs.readFileSync(path.join(root, "src/preferences.xhtml"), "utf8");
 const preferencesScript = fs.readFileSync(path.join(root, "src/preferences.js"), "utf8");
