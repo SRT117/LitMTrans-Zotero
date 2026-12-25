@@ -552,7 +552,7 @@ module.exports = function(env) {
         </div></div>
       </div>`);
     const ast = ts.createSourceFile("workbench.js", fs.readFileSync(path.join(root, "src/workbench.js"), "utf8"), ts.ScriptTarget.Latest, true);
-    const wanted = new Set(["bindLayoutInteractions", "layoutFormulaTarget", "highlightSentenceFromPDF", "sentenceSourceBox"]);
+    const wanted = new Set(["bindLayoutInteractions", "layoutFormulaTarget", "highlightSentenceFromPDF", "layoutSourceCandidates", "sentenceSourceBox"]);
     const functions = [];
     ts.forEachChild(ast.statements[0], function visit(node) {
       if (ts.isFunctionDeclaration(node) && wanted.has(node.name?.text)) functions.push(node.getText(ast));

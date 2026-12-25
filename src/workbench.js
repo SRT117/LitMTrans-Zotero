@@ -199,7 +199,7 @@
   function cacheElements() {
     for (const id of [
       "app", "document-title", "document-subtitle", "document-state", "reconnect-host-button", "progress-bar", "progress-label",
-      "manual-translate-button", "translate-button", "stop-button", "export-pdf-button", "clean-reader-button", "clean-reader-ai-button", "settings-button",
+      "manual-translate-button", "translate-button", "stop-button", "export-pdf-button", "clean-reader-button", "clean-exit-button", "clean-switch-normal-button", "clean-switch-book-button", "clean-reader-ai-button", "book-reader-overlay", "settings-button",
       "log-toggle", "log-drawer", "log-content", "log-clear", "log-close", "stream-mode-button", "layout-mode-button",
       "both-panes-button", "source-only-button", "translation-only-button",
       "sync-scroll-check", "sentence-highlight-check", "sentence-highlight-control", "translate-tables-check", "translate-tables-control",
@@ -1340,7 +1340,10 @@
     root.style.setProperty("--reader-ink", theme.foreground);
     root.dataset.readerTheme = "true";
     SentenceHighlight.retheme(document, theme);
-    if (typeof window !== "undefined") window.LitMTrans?.ReaderImages?.setTheme(theme);
+    if (typeof window !== "undefined") {
+      window.LitMTrans?.ReaderImages?.setTheme(theme);
+      window.LitMTransBookReader?.applyTheme?.(theme);
+    }
   }
 
   async function syncReaderTheme() {
@@ -9843,11 +9846,242 @@
     return P.captureCleanReadingSnapshot ? P.captureCleanReadingSnapshot(input) : input;
   }
 
+  const FOCUS_READER_MODE_KEY = "litmtrans.focusReaderMode";
+
+  function preferredFocusReaderMode() {
+    try {
+      const saved = window.localStorage?.getItem(FOCUS_READER_MODE_KEY);
+      return saved === "normal" ? "normal" : "book";
+    } catch (_) {
+      return "book";
+    }
+  }
+
+  function saveFocusReaderMode(mode) {
+    try {
+      window.localStorage?.setItem(FOCUS_READER_MODE_KEY, mode === "normal" ? "normal" : "book");
+    } catch (_) {}
+  }
+
   function updateCleanReaderButton(active) {
+    const bookOpen = Boolean(window.LitMTransBookReader?.isOpen?.());
     els["clean-reader-button"].textContent = "专注阅读";
-    els["clean-reader-button"].title = active ? "对话侧栏已隐藏；按Esc退出专注阅读" : "隐藏对话侧栏";
+    els["clean-reader-button"].title = bookOpen ? "退出书页模式" : active ? "对话侧栏已隐藏；按Esc退出专注阅读" : "进入专注阅读";
     els["clean-reader-button"].setAttribute("aria-label", els["clean-reader-button"].title);
-    els["clean-reader-button"].setAttribute("aria-pressed", active ? "true" : "false");
+    els["clean-reader-button"].setAttribute("aria-pressed", active || bookOpen ? "true" : "false");
+  }
+
+  function currentBookReaderPage() {
+    if (Number(state.readerSyncPage) > 0) return Number(state.readerSyncPage);
+    for (const key of ["source-pdf", "translation-pdf"]) {
+      const text = String(els[key]?.dataset?.pageNumber || "");
+      const m = text.match(/^\s*(\d+)/);
+      if (m) return Math.max(1, Number(m[1]));
+    }
+    return 1;
+  }
+
+  function currentBookReaderTotalHint() {
+    const text = String(els["source-pdf"]?.dataset?.pageNumber || "");
+    const m = text.match(/\/\s*(\d+)/);
+    return m ? Number(m[1]) : Number(state.data?.layout?.model?.pages?.length || 0);
+  }
+
+  let activeBookReaderIsStream = false;
+
+  function bookPageBlocks(page) {
+    const model = state.data?.layout?.model?.pages?.find(item => item.index === page);
+    if (!model) return [];
+    return model.blocks.filter(block => block.bbox?.length === 4).map(block => ({
+      block, box: block.bbox.map((v, i) => v / (i % 2 ? model.height : model.width))
+    }));
+  }
+
+  function bookReadingBox(page, point) {
+    const blocks = bookPageBlocks(page).filter(({ block, box }) =>
+      block.type === "text" && box[2] - box[0] > .24 && box[3] - box[1] > .025);
+    if (point) return blocks.find(({ box }) => SentenceHighlight.contains(box, point, .008))?.box;
+    return blocks.sort((a, b) => a.box[1] - b.box[1])[0]?.box;
+  }
+
+  function previewBookMedia(event, image) {
+    const item = bookPageBlocks(event.page).find(({ block, box }) =>
+      (block.kind === "formula" || block.type === "interline_equation" || block.type === "image" || block.imageURL)
+      && SentenceHighlight.contains(box, event.point));
+    if (!item) return false;
+    const { block } = item;
+    if (block.kind === "formula" || block.type === "interline_equation") {
+      const tex = block.formulas?.[0] || block.text;
+      if (tex) {
+        const target = document.createElement("span");
+        target.dataset.formulaTex = tex;
+        openLayoutFormulaViewer(target);
+        return true;
+      }
+    }
+    if (block.imageURL) return openBabelDocMedia(event);
+    if (block.type === "image") {
+      if (!image?.naturalWidth) return false;
+      const [x, y, right, bottom] = item.box;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round((right - x) * image.naturalWidth);
+      canvas.height = Math.round((bottom - y) * image.naturalHeight);
+      canvas.getContext("2d").drawImage(image, -Math.round(x * image.naturalWidth), -Math.round(y * image.naturalHeight));
+      openImagePreview({ name: block.id + ".png", dataURL: canvas.toDataURL("image/png") });
+      return true;
+    }
+    return false;
+  }
+
+  function ensureBookReaderMounted() {
+    const reader = window.LitMTransBookReader;
+    const overlay = els["book-reader-overlay"];
+    if (!reader || !overlay || reader._litmtransMounted) return reader;
+    reader._litmtransMounted = true;
+    reader.mount(overlay, {
+      getInfo: () => hostCall("book-reader-info", { isStream: activeBookReaderIsStream, layoutIdentity: layoutPDFExportIdentity() }),
+      renderPage: payload => hostCall("render-book-page", payload),
+      readingBox: bookReadingBox,
+      previewMedia: previewBookMedia,
+      highlight: async event => {
+        if (!els["sentence-highlight-check"].checked) return;
+        if (!state.data?.layout?.nativePDF) {
+          const marks = await bookLayoutSentence(event);
+          if (marks !== undefined) return marks;
+        }
+        return highlightNativePDFPair(event, true);
+      },
+      onExit: () => exitBookReader(),
+      onSwitchToNormal: () => switchBookToNormalFocus()
+    });
+    return reader;
+  }
+
+  function switchBookToNormalFocus() {
+    saveFocusReaderMode("normal");
+    const reader = window.LitMTransBookReader;
+    if (!reader?.isOpen?.()) return;
+    const { currentPage } = reader.close();
+    if (Number(currentPage) > 0) {
+      state.readerSyncPage = Number(currentPage);
+      state.readerSyncPageRatio = 0;
+      void hostCall("reader-preview-jump", { pane: "source", page: Number(currentPage), pageRatio: 0 }).catch(() => {});
+      if (state.data?.layout?.nativePDF) {
+        void hostCall("reader-preview-jump", { pane: "translation", page: Number(currentPage), pageRatio: 0 }).catch(() => {});
+      }
+    }
+    if (!document.body.classList.contains("clean-reader-mode")) {
+      document.body.classList.add("clean-reader-mode");
+    }
+    updateCleanReaderButton(true);
+    requestAnimationFrame(() => {
+      restoreModeScrollPosition(state.mode);
+      queueLayoutPageScaleRefresh(els["translation-layout"]);
+    });
+    els["source-scroll"]?.focus();
+  }
+
+  async function enterBookReader() {
+    saveFocusReaderMode("book");
+    const reader = ensureBookReaderMounted();
+    if (!reader) {
+      toast("书页模式模块未加载", "error");
+      return;
+    }
+    const initialPage = currentBookReaderPage();
+    const streamMarkdown = String(state.data?.translation?.markdown || "").trim();
+    const hasStreamTranslation = Boolean(streamMarkdown);
+    const hasLayoutTranslation = Boolean(state.data?.layout?.model?.pages?.length);
+    const preferStream = state.mode === "stream" && hasStreamTranslation;
+
+    let info = null;
+    try { info = await hostCall("book-reader-info", { isStream: preferStream, layoutIdentity: layoutPDFExportIdentity() }); } catch (_) {}
+    let hasTranslation = !preferStream && Boolean(info?.translationAvailable && Number(info?.translationPageCount || 0) > 0);
+    let allowPaired = !preferStream && hasTranslation;
+    let translationPageCountHint = hasTranslation ? Number(info?.translationPageCount || 0) : 0;
+
+    if (preferStream && typeof withStreamPrintRoot === "function") {
+      // 流式译文无逐页对应关系：临时分页打印到 litmtrans-tmp/，仅开放 原文 / 译文 双页视图
+      const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
+      toast("正在准备流式译文书页…");
+      try {
+        const result = await withStreamPrintRoot("translation", () =>
+          hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
+        );
+        if (result?.available && Number(result.pageCount || 0) > 0) {
+          hasTranslation = true;
+          allowPaired = false;
+          translationPageCountHint = Number(result.pageCount);
+        }
+      } catch (error) {
+        toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
+      }
+    } else if (!hasTranslation && hasLayoutTranslation && typeof withLayoutPaintPrintRoot === "function") {
+      // 若当前文献为排版阅读DOM译文且尚无对应译文PDF，则在打开书页覆盖层前静默生成临时PDF（不污染Zotero附件）
+      const layoutIdentity = typeof layoutPDFExportIdentity === "function" ? layoutPDFExportIdentity() : "";
+      toast("正在准备译文书页…");
+      try {
+        const result = await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
+          hostCall("prepare-book-translation-pdf", { layoutIdentity, expectedPages, layoutPaper }),
+          "translation", false
+        );
+        if (result?.available && Number(result.pageCount || 0) > 0) {
+          hasTranslation = true;
+          allowPaired = true;
+          translationPageCountHint = Number(result.pageCount);
+        }
+      } catch (error) {
+        toast(`未能生成译文书页，已先打开原文：${error?.message || error}`, "error");
+      }
+    } else if (!hasTranslation && hasStreamTranslation && typeof withStreamPrintRoot === "function") {
+      const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
+      toast("正在准备流式译文书页…");
+      try {
+        const result = await withStreamPrintRoot("translation", () =>
+          hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
+        );
+        if (result?.available && Number(result.pageCount || 0) > 0) {
+          hasTranslation = true;
+          allowPaired = false;
+          translationPageCountHint = Number(result.pageCount);
+        }
+      } catch (error) {
+        toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
+      }
+    }
+
+    if (!document.body.classList.contains("clean-reader-mode")) {
+      captureModeScrollPosition();
+      state.cleanReadingSnapshot = cleanReadingSnapshot();
+      document.body.classList.add("clean-reader-mode");
+    }
+    void hostCall("set-deepseek-web-bounds", { visible: false });
+    void hostCall("set-focus-fullscreen", { active: true }).catch(() => {});
+    activeBookReaderIsStream = !allowPaired && hasTranslation;
+    void reader.open({
+      initialPage,
+      hasTranslation,
+      allowPaired,
+      contentMode: allowPaired ? "paired" : hasTranslation ? "translation" : "source",
+      pageCountHint: Number(info?.sourcePageCount || currentBookReaderTotalHint()),
+      translationPageCountHint
+    });
+    updateCleanReaderButton(true);
+  }
+
+  function exitBookReader() {
+    const reader = window.LitMTransBookReader;
+    if (!reader?.isOpen?.()) return;
+    const { currentPage } = reader.close();
+    if (Number(currentPage) > 0) {
+      state.readerSyncPage = Number(currentPage);
+      state.readerSyncPageRatio = 0;
+      void hostCall("reader-preview-jump", { pane: "source", page: Number(currentPage), pageRatio: 0 }).catch(() => {});
+      if (state.data?.layout?.nativePDF) {
+        void hostCall("reader-preview-jump", { pane: "translation", page: Number(currentPage), pageRatio: 0 }).catch(() => {});
+      }
+    }
+    exitCleanReader();
   }
 
   function enterCleanReader() {
@@ -9857,6 +10091,7 @@
     document.body.classList.add("clean-reader-mode");
     updateCleanReaderButton(true);
     syncDeepSeekWebBounds();
+    void hostCall("set-focus-fullscreen", { active: true }).catch(() => {});
     requestAnimationFrame(() => {
       restoreModeScrollPosition(state.mode);
       queueLayoutPageScaleRefresh(els["translation-layout"]);
@@ -9869,6 +10104,7 @@
     const snapshot = state.cleanReadingSnapshot;
     document.body.classList.remove("clean-reader-mode");
     updateCleanReaderButton(false);
+    void hostCall("set-focus-fullscreen", { active: false }).catch(() => {});
     if (snapshot) {
       state.mode = snapshot.mode === "layout" ? "layout" : "stream";
       state.readerView = ["source", "translation"].includes(snapshot.readerView) ? snapshot.readerView : "both";
@@ -10878,7 +11114,7 @@
     return true;
   }
 
-  async function highlightNativePDFPair({ pane, page, point }) {
+  async function highlightNativePDFPair({ pane, page, point }, book = false) {
     const modelPage = state.data?.layout?.model?.pages?.find(item => item.index === page);
     if (!modelPage) return;
     const opposite = pane === "translation" ? "source" : "translation";
@@ -10918,17 +11154,22 @@
     }
     const request = ++sentenceHighlightRequest;
     try {
-      const found = await hostCall("reader-sentence-highlight", { pane, page, point, native: true, candidates: pairs.map(pair => pair[pane]) });
+      if (book && !pairs.length) return;
+      const found = await hostCall("reader-sentence-highlight", { pane, page, point, native: true, book, candidates: pairs.map(pair => pair[pane]) });
       if (request !== sentenceHighlightRequest) return;
       const match = found && pairs[found.index];
+      if (book && !match) return;
       const oppositePayload = match
         ? {
-          pane: opposite, page, native: true,
+          pane: opposite, page, native: true, book,
           targetIndex: match.localIndex,
           candidates: match.group.map(item => ({ ...item[opposite], allowFallback: true }))
         }
         : { pane: opposite };
-      await hostCall("reader-sentence-highlight", oppositePayload);
+      const other = await hostCall("reader-sentence-highlight", oppositePayload);
+      if (book && request === sentenceHighlightRequest && other?.rects) {
+        return { [pane]: found.rects, [opposite]: other.rects };
+      }
     } catch (_) {}
   }
 
@@ -10990,18 +11231,23 @@
     });
   }
 
+  function layoutTranslationCandidates(node, page, point) {
+    const box = node && sentenceSourceBox(node, page);
+    const candidates = box ? sentenceCandidates(node, page, box) : [];
+    const targetIndex = candidates.findIndex(candidate => !candidate.whole
+      && candidate.rects.some(rect => SentenceHighlight.contains(rect, point)));
+    return { candidates, targetIndex };
+  }
+
   function highlightSentenceFromTranslation(event) {
     if (!sentenceHighlightEnabled || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
         || !event.detail || event.detail > 1 || window.getSelection()?.isCollapsed === false) return false;
     const page = event.target.closest?.("#translation-layout .layout-page");
     if (!page) return false;
     const node = event.target.closest("[data-sentence-source]");
-    const box = node && sentenceSourceBox(node, page);
     const pageBox = page.getBoundingClientRect();
     const point = { x: (event.clientX - pageBox.left) / pageBox.width, y: (event.clientY - pageBox.top) / pageBox.height };
-    const candidates = box ? sentenceCandidates(node, page, box) : [];
-    const targetIndex = candidates.findIndex(candidate => !candidate.whole
-      && candidate.rects.some(rect => SentenceHighlight.contains(rect, point)));
+    const { candidates, targetIndex } = layoutTranslationCandidates(node, page, point);
     if (targetIndex < 0) {
       clearSentenceHighlight();
       return false;
@@ -11015,24 +11261,59 @@
     return true;
   }
 
+  function layoutSourceCandidates(page, point) {
+    if ([...page.querySelectorAll("[data-sentence-highlight-excluded]")].some(node => {
+      const box = sentenceSourceBox(node, page, node.litmtransSentenceExcludedBox);
+      return box && SentenceHighlight.contains(box, point);
+    })) {
+      return null;
+    }
+    return [...page.querySelectorAll("[data-sentence-source]")].map(node => ({
+      node, box: sentenceSourceBox(node, page)
+    })).filter(({ box }) => box && SentenceHighlight.contains(box, point, .012))
+      .sort((a, b) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]))
+      .flatMap(({ node, box }, index) => sentenceCandidates(node, page, box, index));
+  }
+
+  async function bookLayoutSentence({ pane, page, point }) {
+    const paper = els["translation-layout"].querySelector(`.layout-page-wrap[data-page="${page}"] .layout-page`);
+    if (!paper?.clientWidth) return;
+    let candidates, targetIndex;
+    if (pane === "source") {
+      candidates = layoutSourceCandidates(paper, point);
+      if (!candidates) return null;
+    } else {
+      // 书页上没有DOM事件目标，用纸面坐标定位普通模式的译文节点。
+      const bounds = paper.getBoundingClientRect();
+      const x = bounds.left + point.x * bounds.width;
+      const y = bounds.top + point.y * bounds.height;
+      for (const node of paper.querySelectorAll("[data-sentence-source]")) {
+        const rect = node.getBoundingClientRect();
+        if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+        ({ candidates, targetIndex } = layoutTranslationCandidates(node, paper, point));
+        if (targetIndex >= 0) break;
+      }
+      if (targetIndex === undefined || targetIndex < 0) return;
+    }
+    if (!candidates.length) return;
+    const hit = await hostCall("reader-sentence-highlight", {
+      book: true, page, point: pane === "source" ? point : undefined,
+      targetIndex, candidates: candidates.map(item => item.source)
+    });
+    if (hit) return { source: hit.rects, translation: candidates[hit.index].rects };
+  }
+
   function highlightSentenceFromPDF(pageNumber, point) {
     const page = els["translation-layout"].querySelector(`.layout-page-wrap[data-page="${Number(pageNumber)}"] .layout-page`);
     if (!page) {
       clearSentenceHighlight();
       return;
     }
-    if ([...page.querySelectorAll("[data-sentence-highlight-excluded]")].some(node => {
-      const box = sentenceSourceBox(node, page, node.litmtransSentenceExcludedBox);
-      return box && SentenceHighlight.contains(box, point);
-    })) {
+    const candidates = layoutSourceCandidates(page, point);
+    if (!candidates) {
       clearSentenceHighlight();
       return;
     }
-    const candidates = [...page.querySelectorAll("[data-sentence-source]")].map(node => ({
-      node, box: sentenceSourceBox(node, page)
-    })).filter(({ box }) => box && SentenceHighlight.contains(box, point, .012))
-      .sort((a, b) => (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]) - (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]))
-      .flatMap(({ node, box }, index) => sentenceCandidates(node, page, box, index));
     const request = ++sentenceHighlightRequest;
     SentenceHighlight.clear(document);
     void hostCall("reader-sentence-highlight", {
@@ -13852,8 +14133,25 @@
       else setStatus("已停止", 0, "neutral");
     });
     els["clean-reader-button"].addEventListener("click", () => {
-      if (document.body.classList.contains("clean-reader-mode")) exitCleanReader();
-      else enterCleanReader();
+      if (window.LitMTransBookReader?.isOpen?.()) {
+        exitBookReader();
+        return;
+      }
+      if (document.body.classList.contains("clean-reader-mode")) {
+        exitCleanReader();
+        return;
+      }
+      if (preferredFocusReaderMode() === "normal") enterCleanReader();
+      else void enterBookReader();
+    });
+    els["clean-exit-button"]?.addEventListener("click", () => {
+      exitCleanReader();
+    });
+    els["clean-switch-normal-button"]?.addEventListener("click", () => {
+      saveFocusReaderMode("normal");
+    });
+    els["clean-switch-book-button"]?.addEventListener("click", () => {
+      void enterBookReader();
     });
     const toggleLayoutDebugMode = enabled => {
       const active = typeof enabled === "boolean" ? enabled : !document.body.classList.contains("layout-debug");
@@ -13865,6 +14163,9 @@
     };
     els["clean-reader-ai-button"].addEventListener("click", () => exitCleanReader({ focusChat: true }));
     document.addEventListener("keydown", event => {
+      if (window.LitMTransBookReader?.isOpen?.() && !document.querySelector("dialog[open]") && window.LitMTransBookReader.handleKeydown(event)) {
+        return;
+      }
       if (event.key === "Escape" && document.body.classList.contains("clean-reader-mode") && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         exitCleanReader();
@@ -15432,6 +15733,8 @@
       ? `【${storageCategoryLabels[category] || category}】数据`
       : kind === "temp"
       ? "临时缓存"
+      : kind === "book-cache"
+      ? "书页模式缓存"
       : kind === "edge"
       ? "Edge 本地离线翻译引擎数据"
       : kind === "local-ocr"
@@ -15711,7 +16014,7 @@
     tempGroup.className = "tree-root-group";
     const tempHeader = document.createElement("div");
     tempHeader.className = "tree-root-header";
-    tempHeader.title = "临时PDF、解压文件、页面切图及解析包下载缓存";
+    tempHeader.title = "临时PDF、书页模式缓存、解压文件、页面切图及解析包下载缓存";
     tempHeader.innerHTML = `
       <div class="tree-root-left">
         <span class="tree-node-icon">${getStorageIcon("temp")}</span>
@@ -15738,6 +16041,27 @@
     });
 
     tempGroup.appendChild(tempHeader);
+    if (Number(currentStorageSummary.bookCacheBytes || 0) > 0) {
+      const tempSubList = document.createElement("div");
+      tempSubList.className = "tree-sub-list";
+      const bookRow = document.createElement("div");
+      bookRow.className = "tree-sub-row";
+      const count = Number(currentStorageSummary.bookCacheFiles || 0);
+      bookRow.title = `书页模式临时分页PDF（${count} 个文件，可随时重新生成）`;
+      bookRow.innerHTML = `
+        <div class="tree-sub-left">
+          <span class="tree-node-icon">${getStorageIcon("temp")}</span>
+          <span class="tree-sub-label">书页模式缓存</span>
+          <span class="tree-sub-files">(${count} 个文件)</span>
+        </div>
+        <div class="tree-sub-right">
+          <span class="tree-sub-size">${escapeHTML(currentStorageSummary.bookCacheBytesFormatted || "0 B")}</span>
+          <button class="tree-action-link danger" type="button" data-action="clean-book-cache" title="清空书页模式临时PDF缓存">清空</button>
+        </div>
+      `;
+      tempSubList.appendChild(bookRow);
+      tempGroup.appendChild(tempSubList);
+    }
     container.appendChild(tempGroup);
 
     const packages = currentStorageSummary.babelDocPackages || [];
@@ -16034,6 +16358,8 @@
           } catch (err) { toast(err.message, "error"); }
         } else if (action === "clean-temp") {
           try { await clearStorageEntry({ kind: "temp" }); } catch (err) { toast(err.message, "error"); }
+        } else if (action === "clean-book-cache") {
+          try { await clearStorageEntry({ kind: "book-cache" }); } catch (err) { toast(err.message, "error"); }
         } else if (action === "clear-doc") {
           const confirmMsg = isCAJ
             ? `确定清除文献《${docTitle || docID}》的全部插件缓存和字号设置吗？\n\n自动生成的 LitMTrans 阅读附件、译文 PDF 和对照 PDF 将移入 Zotero 回收站。原 CAJ 附件和导出到其他文件夹的文件不受影响。`

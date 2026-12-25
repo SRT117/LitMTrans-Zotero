@@ -729,5 +729,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, pdfBoxRects, contains, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, pdfBoxRects, contains, lineRects, clear, paint, retheme };
 })(this);

@@ -15,6 +15,8 @@ boundaries are in `docs/licensing/third-party-inventory.md`.
   rendering, decompression, and PDF page handling. Pako's MIT and Zlib notices
   are both retained. Direct and transitive npm package notices are preserved
   under `assets/vendor/licenses/npm/`, keyed by package and locked version.
+- Three.js 0.159.0 (`assets/vendor/three/three.min.js`) is bundled under MIT
+  (`assets/vendor/three/LICENSE`) for the optional 3D book-page reading mode.
 - Selected portable modules from `cookjohn/zotero-mcp` are adapted under MIT.
   Original attribution and the complete MIT text are in
   `assets/vendor/licenses/zotero-mcp-MIT.txt`; adapted files and the available

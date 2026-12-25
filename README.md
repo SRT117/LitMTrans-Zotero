@@ -273,6 +273,8 @@ LitMTrans-Zotero 的实现离不开以下开源项目与工具的启发和支持
 - [MinerU](https://github.com/opendatalab/MinerU)：高质量的文档视觉解析与结构化提取支持；
 - [PDFMathTranslate / pdf2zh](https://github.com/PDFMathTranslate/PDFMathTranslate) 与 [BabelDOC](https://github.com/funstory-ai/BabelDOC)：学术文献双语排版翻译的先驱工作与思路启发；
 - [RetainPDF](https://github.com/wxyhgk/retain-pdf)：从原文 PDF 中提取非文字元素并原样嵌入排版译文的思路，受到该项目的启发；
+- [folio](https://github.com/proclus381/folio)：3D 书页专注阅读模式的视觉与交互设计灵感来源（[在线演示](https://proclus381.github.io/folio/)；插件内独立实现，未复制其代码或材质资源）；
+- [Three.js](https://github.com/mrdoob/three.js)：3D 书页专注阅读模式的 WebGL 渲染引擎（MIT）；
 - [caj2pdf-rs](https://github.com/duststarr/caj2pdf-rs)：优秀的 Rust/WASM CAJ 解析与转换实现，为本插件提供了本地离线 CAJ 文献支持；
 - [ScanSci](https://github.com/Rimagination/scansci-pdf)：多源学术文献下载与检索工具，为本插件的文献获取运行时提供了核心能力；
 - [zotero-mcp](https://github.com/cookjohn/zotero-mcp)：成熟的 Zotero MCP 服务实现，为本插件的智能体连接与写入协调提供了基础模块参考；

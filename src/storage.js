@@ -1098,8 +1098,21 @@
       // 按体积降序排序
       documents.sort((a, b) => b.totalBytes - a.totalBytes);
 
-      // 临时缓存统计：包含全局导出临时目录 + 所有文献的页面切片缓存（可随时现场重新生成）
+      // 临时缓存统计：包含全局导出临时目录（含书页模式临时PDF）+ 所有文献的页面切片缓存（可随时现场重新生成）
       const tempStats = await this.dirStats(this.tempRoot);
+      let bookCacheBytes = 0;
+      let bookCacheFiles = 0;
+      if (await this.exists(this.tempRoot)) {
+        for (const entry of await this.list(this.tempRoot)) {
+          const name = PathUtils.filename(entry);
+          if (!/^book-(?:trans|stream)-.*\.pdf$/i.test(name)) continue;
+          const st = await this.stat(entry);
+          if (st && st.type !== "directory") {
+            bookCacheBytes += Number(st.size || 0);
+            bookCacheFiles += 1;
+          }
+        }
+      }
       const downloads = await Storage.babelDocDownloads(this);
       const tempTotalBytes = tempStats.bytes + deepseekWebTotalBytes + downloads.bytes;
       const tempFilesCount = tempStats.files + deepseekWebTotalFiles + downloads.files;
@@ -1159,6 +1172,9 @@
         tempFilesCount,
         tempGlobalBytes: tempStats.bytes,
         tempGlobalBytesFormatted: tempStats.formatted,
+        bookCacheBytes,
+        bookCacheBytesFormatted: this.formatBytes(bookCacheBytes),
+        bookCacheFiles,
         tempPagesBytes: deepseekWebTotalBytes,
         tempPagesBytesFormatted: this.formatBytes(deepseekWebTotalBytes),
         orphanedCount,
@@ -1178,6 +1194,27 @@
         runtimeTotalBytesFormatted: runtimeStats.formatted,
         runtimeTotalFiles: runtimeStats.files,
         documents
+      };
+    }
+
+    async clearBookCacheFiles() {
+      let clearedBytes = 0;
+      let clearedFiles = 0;
+      if (await this.exists(this.tempRoot)) {
+        for (const entry of await this.list(this.tempRoot)) {
+          const name = PathUtils.filename(entry);
+          if (!/^book-(?:trans|stream)-.*\.pdf$/i.test(name)) continue;
+          const st = await this.stat(entry);
+          if (!st || st.type === "directory") continue;
+          clearedBytes += Number(st.size || 0);
+          clearedFiles += 1;
+          await this.removeFile(entry);
+        }
+      }
+      return {
+        clearedBytes,
+        clearedFiles,
+        formatted: this.formatBytes(clearedBytes)
       };
     }
 
@@ -1753,7 +1790,7 @@
   }
 
   // 同步占用清理锁，避免检查后到删除前有新任务进入；所有入口共用此边界。
-  for (const name of ["clearDocument", "clearTranslation", "clearDocumentSubcategory", "clearTempFiles", "uninstallBabelDoc",
+  for (const name of ["clearDocument", "clearTranslation", "clearDocumentSubcategory", "clearTempFiles", "clearBookCacheFiles", "uninstallBabelDoc",
     "clearDocumentsForDeletedItemIDs", "clearOrphanedDocuments", "clearEdgeLocalFiles", "clearRuntimeCache", "clearRuntime"]) {
     const clear = Storage.prototype[name];
     Storage.prototype[name] = async function (...args) {

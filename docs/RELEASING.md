@@ -150,7 +150,7 @@ https://github.com/syt2/zotero-addons-scraper
 
 GitHub通道通过独立Release `babeldoc-parser-v1` 分发通用资源包和五个平台运行包。Gitee通道继续同步XPI和更新清单，所有通道首次安装只下载项目通用资源包和当前平台的完整运行时包，禁止客户端在线安装依赖。官方解析包均优先从GitCode下载。连续15秒低于500KB/s时，每个包最多探测一次GitHub，速度至少快50%才切换。下载中断后可从另一来源续传，同名附件必须逐字节一致。更新时同步内置清单及两个parser-models清单。插件支持Windows x64、macOS Intel与Apple Silicon、Linux glibc x64与ARM64。
 
-1. 本地运行 `python scripts/build-babeldoc-parser-package.py --source-root <离线资源目录>`。使用输出的 `manifest.json` 核对 `docs/parser-models.json` 和插件内置清单中的文件名、字节数和SHA-256。更新解析包时使用新资产版本和URL，保留旧资产供旧版插件使用。
+1. 本地运行 `python scripts/build-babeldoc-parser-package.py --source-root <离线资源目录>`。默认资源目录为项目内的`.zotero-dev/babeldoc-local`，也可通过环境变量`BABELDOC_LOCAL_ROOT`指定。使用输出的 `manifest.json` 核对 `docs/parser-models.json` 和插件内置清单中的文件名、字节数和SHA-256。更新解析包时使用新资产版本和URL，保留旧资产供旧版插件使用。
 2. 将 `litmtrans-babeldoc-parser-assets-v1.zip` 作为独立Release附件。资源包内提供许可声明，配套工作脚本及打包脚本可在同一Release的源码归档中获取。详细来源见[解析包第三方许可](licensing/babeldoc-parser.md)。
 3. 获准公开发布后，先将独立解析包Release公开标为预发行，并在未登录状态核对下载和SHA-256。再推送插件版本Tag。插件发版工作流会核对解析包公开状态、大小和SHA-256。解析包Release不会触发Gitee镜像。
 4. 用正式XPI在隔离Zotero中验证首次下载、解析和输出PDF，并验证旧版升级后缓存仍可读。插件发布成功后再切换正式自动更新入口。

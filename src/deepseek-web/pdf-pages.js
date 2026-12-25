@@ -164,9 +164,33 @@
     return doc.createElement("canvas");
   }
 
+  function bookPageScale(page, width) {
+    const base = page.getViewport({ scale: 1 });
+    return Math.min(width / base.width, Math.sqrt(14e6 / (base.width * base.height)));
+  }
+
+  async function bookPagePNG(canvas) {
+    // 1024px 预览页用 WebP 极速传输；定格高清页（>1024px）用无损 PNG 杜绝 4:2:0 色度与细字模糊
+    let blob = null;
+    if (canvas.width <= 1040) {
+      blob = await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.92));
+      if (blob && blob.type !== "image/webp") blob = null;
+    }
+    if (!blob) {
+      blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    }
+    const reader = new canvas.ownerDocument.defaultView.FileReader();
+    return new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
   // 特权域自加载渲染：文档实例与画布同域（备选路径，见 renderAndCachePages）
   async function renderSinglePageToCanvas(pdfDoc, pageNum, doc, scale, options = {}) {
     const page = await pdfDoc.getPage(pageNum);
+    if (options.bookWidth) scale = bookPageScale(page, options.bookWidth);
     const viewport = page.getViewport({ scale });
     const canvas = createCanvas(doc);
     canvas.width = Math.round(viewport.width);
@@ -710,7 +734,7 @@
             const pdfDocument = window.PDFViewerApplication && window.PDFViewerApplication.pdfDocument;
             if (!pdfDocument) return JSON.stringify({ ok: false, error: "PDFViewerApplication.pdfDocument 不可用" });
             const page = await pdfDocument.getPage(${page});
-            const viewport = page.getViewport({ scale: ${scale} });
+            const viewport = page.getViewport({ scale: ${options.bookWidth ? `(${bookPageScale})(page, ${Number(options.bookWidth)})` : scale} });
             const source = document.createElement("canvas");
             source.width = Math.round(viewport.width);
             source.height = Math.round(viewport.height);
@@ -720,6 +744,7 @@
             sourceContext.fillStyle = "#ffffff";
             sourceContext.fillRect(0, 0, source.width, source.height);
             await page.render({ canvasContext: sourceContext, viewport }).promise;
+            ${options.bookWidth ? `return JSON.stringify({ ok: true, dataURL: await (${bookPagePNG})(source), width: source.width, height: source.height });` : ""}
             const raw = ${JSON.stringify(payloadRect)};
             const format = ${JSON.stringify(rectFormat)};
             let sx = 0, sy = 0, sw = source.width, sh = source.height;
@@ -777,7 +802,7 @@
         }
         width = Number(output.width || 0);
         height = Number(output.height || 0);
-        dataURL = output.toDataURL("image/png");
+        dataURL = options.bookWidth ? await bookPagePNG(output) : output.toDataURL("image/png");
         source.width = 1; source.height = 1;
       }
       if (options.returnDataURL) {
@@ -887,6 +912,8 @@
     }
   }
 
+  LitMTrans.DeepSeekWeb.bookPageScale = bookPageScale;
+  LitMTrans.DeepSeekWeb.bookPagePNG = bookPagePNG;
   LitMTrans.DeepSeekWeb.PDFPageRenderer = PDFPageRenderer;
   LitMTrans.DeepSeekWeb.getPartitionStrategy = getPartitionStrategy;
 })(this);
