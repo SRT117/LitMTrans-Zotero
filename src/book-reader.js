@@ -508,7 +508,7 @@
       });
       this.canvasHost.addEventListener("dblclick", e => this.onDoubleClick(e));
       overlay.addEventListener("contextmenu", e => {
-        if (e.button !== 2 || !e.target.closest(".book-reader-stage, .book-reader-zone")) return;
+        if ((e.button !== 2 && !(e.button === 0 && e.ctrlKey)) || !e.target.closest(".book-reader-stage, .book-reader-zone")) return;
         e.preventDefault();
         e.stopPropagation();
         if (this.dragging) return;

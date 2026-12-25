@@ -6676,10 +6676,17 @@
       }
     }
 
+    detachFocusFullscreenListener(runtime) {
+      if (!runtime?._focusFullscreenListener) return;
+      try { runtime.window?.removeEventListener?.("fullscreen", runtime._focusFullscreenListener); } catch (_) {}
+      runtime._focusFullscreenListener = null;
+    }
+
     cleanupTab(tabID) {
       const runtime = this.tabs.get(tabID);
       if (!runtime) return;
       runtime._focusChromeActive = false;
+      this.detachFocusFullscreenListener(runtime);
       if (runtime._preFocusFullScreen === false && runtime.window?.fullScreen) {
         try { runtime.window.fullScreen = false; } catch (_) {}
       }
@@ -9112,9 +9119,20 @@
             if (typeof runtime._preFocusFullScreen !== "boolean") {
               runtime._preFocusFullScreen = Boolean(win.fullScreen);
             }
+            // 用户通过系统原生按钮（如 macOS 全屏绿灯）退出全屏时，同步恢复顶栏避免残留隐藏
+            if (!runtime._focusFullscreenListener && typeof win.addEventListener === "function") {
+              runtime._focusFullscreenListener = () => {
+                if (!win.fullScreen && runtime._focusChromeActive) {
+                  runtime._focusChromeActive = false;
+                  this.syncFocusChrome(win);
+                }
+              };
+              win.addEventListener("fullscreen", runtime._focusFullscreenListener);
+            }
             this.syncFocusChrome(win);
             if (!win.fullScreen) win.fullScreen = true;
           } else {
+            this.detachFocusFullscreenListener(runtime);
             const restore = runtime._preFocusFullScreen;
             runtime._preFocusFullScreen = undefined;
             if (restore === false && win.fullScreen) win.fullScreen = false;
