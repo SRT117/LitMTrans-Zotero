@@ -11,7 +11,7 @@ Zotero 插件以 XPI 分发，不需要购买代码签名证书。项目使用 M
 - [x] **Gitee合并与更新入口**：已核验线上最新Gitee `main`（`cc08943`）与待发布提交无合并冲突；`.github/workflows/publish-gitee.yml`已改为同步源码时强制保留Gitee现有`update.json`，仅在无其他冲突时推送，待新版XPI上传并校验后再切换。
 - [x] **国内BabelDoc附件**：已确认工作流使用`docs/parser-models-gitee.json`；已通过云端服务器完成GitHub通用资源ZIP、GitCode通用资源ZIP及五个平台运行时ZIP（含新版无FFmpeg的两个macOS运行时）的未登录公开下载、大小与SHA-256全量核验。本次保留现有`litmtrans-babeldoc-parser-assets-v1.zip`不重打包。
 - [x] **macOS运行时源码材料**：已通过GitHub Actions（run `50472835091`）以`-DWITH_FFMPEG=OFF`从`opencv-python-headless` 5.1.0.95上游源码重编译macOS ARM64与x64运行时，经`otool -L`核验零Homebrew/FFmpeg动态库；已修正`docs/licensing/babeldoc-parser.md`，并已将精简重构后的`litmtrans-babeldoc-sources-2.1.9.zip`上传至GitCode `babeldoc-parser-v1`且完成线上未登录SHA-256复验。（发版前保持对工作脚本引用AGPL/GPL依赖组合许可边界的关注。）
-- [ ] **清理 GitCode 过期插件源码附件**：GitCode `babeldoc-parser-v1` 仅负责托管 BabelDoc 解析包、五平台运行时与随运行时分发的第三方源码材料（`litmtrans-babeldoc-sources-2.1.9.zip`）；插件本体源码已由 GitHub 与 Gitee 主仓库及对应 Tag Release 自动公开提供，删除 12 月 8 日旧附件 `litmtrans-source-2.1.9.zip` 并在 Release 说明中附主仓库链接即可，后续日常发版无需重复向 GitCode 上传插件源码包。
+- [x] **清理GitCode过期插件源码附件**：GitCode `babeldoc-parser-v1`仅负责托管BabelDoc解析包、五平台运行时与随运行时分发的第三方源码材料（`litmtrans-babeldoc-sources-2.1.9.zip`）；已删除12月8日旧附件`litmtrans-source-2.1.9.zip`并核对保留的7个附件与`docs/parser-models-gitee.json`一致，后续日常发版无需重复向GitCode上传插件源码包。
 - [ ] **隔离Zotero端到端实测与CI全绿**：全部改动最终提交并推送`origin/main`后，确认三系统CI全绿，并用最终XPI在隔离环境中完成`npm run dev:new-user`（BabelDoc首次下载与本地解析）和`npm run dev:upgrade`（老版本升级与旧缓存兼容性）实测，再推送`v2.1.9` Tag。
 
 ## 1. 可选：补 README 截图

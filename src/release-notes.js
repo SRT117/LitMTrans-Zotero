@@ -22,10 +22,10 @@
       title: "LitMTrans 2.1.9",
       entries: Object.freeze([
         Object.freeze({ title: "新增本地解析功能", detail: "可本地解析常规PDF文献，暂不支持扫描件，扫描件依然需要联网解析服务，本地解析无法识别公式，因此该模式不提供公式的tex代码；" }),
-        Object.freeze({ title: "新增 3D 书页专注阅读模式", detail: "在专注阅读中提供拟真纸质书双页阅读体验，支持双语对照与单语翻页、右键/快捷键翻页、护眼与暗色主题适配及同句双向高亮；" }),
+        Object.freeze({ title: "新增3D书页专注阅读模式", detail: "在专注阅读中提供拟真纸质书双页阅读体验，支持双语对照与单语翻页、右键/快捷键翻页、护眼与暗色主题适配及同句双向高亮；" }),
         Object.freeze({ title: "新增同句高亮功能", detail: "排版模式与书页模式点击原文或译文语句，同步自动高亮对应的另一侧语句，方便对照阅读；" }),
-        Object.freeze({ title: "新增右键批量翻译功能", detail: "支持在 Zotero 文献列表多选条目或右键分类一键批量翻译，后台静默产出译文与对照双 PDF；" }),
-        Object.freeze({ title: "译文 PDF 超链接与导图体验优化", detail: "使挂载的译文 PDF 具备超链接；思维导图与流程图节点接入 KaTeX 公式渲染并优化自由缩放居中，同时提升排版译文整洁度。" })
+        Object.freeze({ title: "新增右键批量翻译功能", detail: "支持在Zotero文献列表多选条目或右键分类一键批量翻译，后台静默挂载译文与对照双PDF；" }),
+        Object.freeze({ title: "译文PDF超链接与导图体验优化", detail: "使挂载的译文PDF具备超链接；思维导图与流程图节点接入KaTeX公式渲染并优化自由缩放居中，同时提升排版译文整洁度。" })
       ])
     }),
     "2.1.8": Object.freeze({
