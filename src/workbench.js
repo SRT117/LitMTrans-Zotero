@@ -9888,6 +9888,7 @@
   }
 
   let activeBookReaderIsStream = false;
+  let bookReaderEntering = false;
 
   function bookPageBlocks(page) {
     const model = state.data?.layout?.model?.pages?.find(item => item.index === page);
@@ -9897,7 +9898,8 @@
     }));
   }
 
-  function bookReadingBox(page, point) {
+  function bookReadingBox(page, point, pane = "source") {
+    if (activeBookReaderIsStream && pane === "translation") return null;
     const blocks = bookPageBlocks(page).filter(({ block, box }) =>
       block.type === "text" && box[2] - box[0] > .24 && box[3] - box[1] > .025);
     if (point) return blocks.find(({ box }) => SentenceHighlight.contains(box, point, .008))?.box;
@@ -9905,6 +9907,7 @@
   }
 
   function previewBookMedia(event, image) {
+    if (activeBookReaderIsStream && event?.pane === "translation") return false;
     const item = bookPageBlocks(event.page).find(({ block, box }) =>
       (block.kind === "formula" || block.type === "interline_equation" || block.type === "image" || block.imageURL)
       && SentenceHighlight.contains(box, event.point));
@@ -9938,6 +9941,7 @@
     const overlay = els["book-reader-overlay"];
     if (!reader || !overlay || reader._litmtransMounted) return reader;
     reader._litmtransMounted = true;
+    window.addEventListener("pagehide", () => reader.dispose?.(), { once: true });
     reader.mount(overlay, {
       getInfo: () => hostCall("book-reader-info", { isStream: activeBookReaderIsStream, layoutIdentity: layoutPDFExportIdentity() }),
       renderPage: payload => hostCall("render-book-page", payload),
@@ -9982,91 +9986,97 @@
   }
 
   async function enterBookReader() {
-    saveFocusReaderMode("book");
-    const reader = ensureBookReaderMounted();
-    if (!reader) {
-      toast("书页模式模块未加载", "error");
-      return;
-    }
-    const initialPage = currentBookReaderPage();
-    const streamMarkdown = String(state.data?.translation?.markdown || "").trim();
-    const hasStreamTranslation = Boolean(streamMarkdown);
-    const hasLayoutTranslation = Boolean(state.data?.layout?.model?.pages?.length);
-    const preferStream = state.mode === "stream" && hasStreamTranslation;
-
-    let info = null;
-    try { info = await hostCall("book-reader-info", { isStream: preferStream, layoutIdentity: layoutPDFExportIdentity() }); } catch (_) {}
-    let hasTranslation = !preferStream && Boolean(info?.translationAvailable && Number(info?.translationPageCount || 0) > 0);
-    let allowPaired = !preferStream && hasTranslation;
-    let translationPageCountHint = hasTranslation ? Number(info?.translationPageCount || 0) : 0;
-
-    if (preferStream && typeof withStreamPrintRoot === "function") {
-      // 流式译文无逐页对应关系：临时分页打印到 litmtrans-tmp/，仅开放 原文 / 译文 双页视图
-      const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
-      toast("正在准备流式译文书页…");
-      try {
-        const result = await withStreamPrintRoot("translation", () =>
-          hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
-        );
-        if (result?.available && Number(result.pageCount || 0) > 0) {
-          hasTranslation = true;
-          allowPaired = false;
-          translationPageCountHint = Number(result.pageCount);
-        }
-      } catch (error) {
-        toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
+    if (bookReaderEntering) return;
+    bookReaderEntering = true;
+    try {
+      saveFocusReaderMode("book");
+      const reader = ensureBookReaderMounted();
+      if (!reader) {
+        toast("书页模式模块未加载", "error");
+        return;
       }
-    } else if (!hasTranslation && hasLayoutTranslation && typeof withLayoutPaintPrintRoot === "function") {
-      // 若当前文献为排版阅读DOM译文且尚无对应译文PDF，则在打开书页覆盖层前静默生成临时PDF（不污染Zotero附件）
-      const layoutIdentity = typeof layoutPDFExportIdentity === "function" ? layoutPDFExportIdentity() : "";
-      toast("正在准备译文书页…");
-      try {
-        const result = await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
-          hostCall("prepare-book-translation-pdf", { layoutIdentity, expectedPages, layoutPaper }),
-          "translation", false
-        );
-        if (result?.available && Number(result.pageCount || 0) > 0) {
-          hasTranslation = true;
-          allowPaired = true;
-          translationPageCountHint = Number(result.pageCount);
-        }
-      } catch (error) {
-        toast(`未能生成译文书页，已先打开原文：${error?.message || error}`, "error");
-      }
-    } else if (!hasTranslation && hasStreamTranslation && typeof withStreamPrintRoot === "function") {
-      const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
-      toast("正在准备流式译文书页…");
-      try {
-        const result = await withStreamPrintRoot("translation", () =>
-          hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
-        );
-        if (result?.available && Number(result.pageCount || 0) > 0) {
-          hasTranslation = true;
-          allowPaired = false;
-          translationPageCountHint = Number(result.pageCount);
-        }
-      } catch (error) {
-        toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
-      }
-    }
+      const initialPage = currentBookReaderPage();
+      const streamMarkdown = String(state.data?.translation?.markdown || "").trim();
+      const hasStreamTranslation = Boolean(streamMarkdown);
+      const hasLayoutTranslation = Boolean(state.data?.capabilities?.hasLayoutTranslation && state.data?.layout?.model?.pages?.length);
+      const preferStream = state.mode === "stream" && hasStreamTranslation;
 
-    if (!document.body.classList.contains("clean-reader-mode")) {
-      captureModeScrollPosition();
-      state.cleanReadingSnapshot = cleanReadingSnapshot();
-      document.body.classList.add("clean-reader-mode");
+      let info = null;
+      try { info = await hostCall("book-reader-info", { isStream: preferStream, layoutIdentity: layoutPDFExportIdentity() }); } catch (_) {}
+      let hasTranslation = !preferStream && Boolean(info?.translationAvailable && Number(info?.translationPageCount || 0) > 0);
+      let allowPaired = !preferStream && hasTranslation;
+      let translationPageCountHint = hasTranslation ? Number(info?.translationPageCount || 0) : 0;
+
+      if (preferStream && typeof withStreamPrintRoot === "function") {
+        // 流式译文无逐页对应关系：临时分页打印到 litmtrans-tmp/，仅开放 原文 / 译文 双页视图
+        const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
+        toast("正在准备流式译文书页…");
+        try {
+          const result = await withStreamPrintRoot("translation", () =>
+            hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
+          );
+          if (result?.available && Number(result.pageCount || 0) > 0) {
+            hasTranslation = true;
+            allowPaired = false;
+            translationPageCountHint = Number(result.pageCount);
+          }
+        } catch (error) {
+          toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
+        }
+      } else if (!hasTranslation && hasLayoutTranslation && typeof withLayoutPaintPrintRoot === "function") {
+        // 若当前文献为排版阅读DOM译文且尚无对应译文PDF，则在打开书页覆盖层前静默生成临时PDF（不污染Zotero附件）
+        const layoutIdentity = typeof layoutPDFExportIdentity === "function" ? layoutPDFExportIdentity() : "";
+        toast("正在准备译文书页…");
+        try {
+          const result = await withLayoutPaintPrintRoot((expectedPages, layoutPaper) =>
+            hostCall("prepare-book-translation-pdf", { layoutIdentity, expectedPages, layoutPaper }),
+            "translation", false
+          );
+          if (result?.available && Number(result.pageCount || 0) > 0) {
+            hasTranslation = true;
+            allowPaired = true;
+            translationPageCountHint = Number(result.pageCount);
+          }
+        } catch (error) {
+          toast(`未能生成译文书页，已先打开原文：${error?.message || error}`, "error");
+        }
+      } else if (!hasTranslation && hasStreamTranslation && typeof withStreamPrintRoot === "function") {
+        const streamIdentity = `stream:${U.hashString(streamMarkdown)}`;
+        toast("正在准备流式译文书页…");
+        try {
+          const result = await withStreamPrintRoot("translation", () =>
+            hostCall("prepare-book-translation-pdf", { isStream: true, layoutIdentity: streamIdentity })
+          );
+          if (result?.available && Number(result.pageCount || 0) > 0) {
+            hasTranslation = true;
+            allowPaired = false;
+            translationPageCountHint = Number(result.pageCount);
+          }
+        } catch (error) {
+          toast(`未能生成流式译文书页，已先打开原文：${error?.message || error}`, "error");
+        }
+      }
+
+      if (!document.body.classList.contains("clean-reader-mode")) {
+        captureModeScrollPosition();
+        state.cleanReadingSnapshot = cleanReadingSnapshot();
+        document.body.classList.add("clean-reader-mode");
+      }
+      void hostCall("set-deepseek-web-bounds", { visible: false });
+      void hostCall("set-focus-fullscreen", { active: true }).catch(() => {});
+      activeBookReaderIsStream = !allowPaired && hasTranslation;
+      void reader.open({
+        initialPage,
+        hasTranslation,
+        allowPaired,
+        contentMode: allowPaired ? "paired" : hasTranslation ? "translation" : "source",
+        pageCountHint: Number(info?.sourcePageCount || currentBookReaderTotalHint()),
+        translationPageCountHint
+      });
+      updateCleanReaderButton(true);
+    } finally {
+      bookReaderEntering = false;
     }
-    void hostCall("set-deepseek-web-bounds", { visible: false });
-    void hostCall("set-focus-fullscreen", { active: true }).catch(() => {});
-    activeBookReaderIsStream = !allowPaired && hasTranslation;
-    void reader.open({
-      initialPage,
-      hasTranslation,
-      allowPaired,
-      contentMode: allowPaired ? "paired" : hasTranslation ? "translation" : "source",
-      pageCountHint: Number(info?.sourcePageCount || currentBookReaderTotalHint()),
-      translationPageCountHint
-    });
-    updateCleanReaderButton(true);
   }
 
   function exitBookReader() {
@@ -11293,14 +11303,14 @@
         ({ candidates, targetIndex } = layoutTranslationCandidates(node, paper, point));
         if (targetIndex >= 0) break;
       }
-      if (targetIndex === undefined || targetIndex < 0) return;
+      if (targetIndex === undefined || targetIndex < 0) return null;
     }
-    if (!candidates.length) return;
+    if (!candidates.length) return null;
     const hit = await hostCall("reader-sentence-highlight", {
       book: true, page, point: pane === "source" ? point : undefined,
       targetIndex, candidates: candidates.map(item => item.source)
     });
-    if (hit) return { source: hit.rects, translation: candidates[hit.index].rects };
+    return hit ? { source: hit.rects, translation: candidates[hit.index].rects } : null;
   }
 
   function highlightSentenceFromPDF(pageNumber, point) {
@@ -15700,6 +15710,8 @@
       if (currentStorageSummary?.babelDocDownloadBytes) {
         message += `\n\n同时删除${formatStorageBytes(currentStorageSummary.babelDocDownloadBytes)}的解析包下载缓存，未完成的下载需要重新开始。`;
       }
+    } else if (kind === "book-cache") {
+      message = "清空书页模式生成的临时译文PDF缓存？文献、译文和会话记录会保留，下次进入书页模式将按需重新生成。";
     } else if (kind === "babeldoc") {
       message = `卸载此目录中的BabelDoc本地解析包？\n${entry.dir}\n\n已有解析结果和译文会保留。再次使用本地解析时需要重新安装。`;
     } else if (kind === "edge") {

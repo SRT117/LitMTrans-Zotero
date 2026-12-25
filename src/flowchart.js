@@ -46,7 +46,11 @@
       return;
     }
     html += escapeHTML(value.slice(lastIndex));
-    element.innerHTML = html;
+    try {
+      element.innerHTML = html;
+    } catch (_) {
+      element.textContent = value;
+    }
   }
 
   function cleanEvidenceQuote(value) {

@@ -36,7 +36,11 @@
       return;
     }
     html += escapeHTML(value.slice(lastIndex));
-    element.innerHTML = html;
+    try {
+      element.innerHTML = html;
+    } catch (_) {
+      element.textContent = value;
+    }
   }
   const cleanEvidenceQuote = value => String(value ?? "").replace(/\u0000/g, "").trim();
   function markdownEvidenceQuote(line) {

@@ -744,7 +744,7 @@
             sourceContext.fillStyle = "#ffffff";
             sourceContext.fillRect(0, 0, source.width, source.height);
             await page.render({ canvasContext: sourceContext, viewport }).promise;
-            ${options.bookWidth ? `return JSON.stringify({ ok: true, dataURL: await (${bookPagePNG})(source), width: source.width, height: source.height });` : ""}
+            ${options.bookWidth ? `const bookDataURL = await (${bookPagePNG})(source); const bw = source.width, bh = source.height; source.width = 1; source.height = 1; return JSON.stringify({ ok: true, dataURL: bookDataURL, width: bw, height: bh });` : ""}
             const raw = ${JSON.stringify(payloadRect)};
             const format = ${JSON.stringify(rectFormat)};
             let sx = 0, sy = 0, sw = source.width, sh = source.height;

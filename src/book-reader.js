@@ -494,11 +494,14 @@
       });
       this.ui.pageInput?.addEventListener("blur", () => this.updatePageUI());
 
+      this._onPointerMoveBound = e => this.onPointerMove(e);
+      this._onPointerUpBound = e => this.onPointerUp(e);
+      this._onThemeChangeBound = () => this.refreshTheme();
       this.canvasHost.addEventListener("wheel", e => this.onWheel(e), { passive: false });
       this.canvasHost.addEventListener("pointerdown", e => this.onPointerDown(e));
-      window.addEventListener("pointermove", e => this.onPointerMove(e));
-      window.addEventListener("pointerup", e => this.onPointerUp(e));
-      window.addEventListener("pointercancel", e => this.onPointerUp(e));
+      window.addEventListener("pointermove", this._onPointerMoveBound);
+      window.addEventListener("pointerup", this._onPointerUpBound);
+      window.addEventListener("pointercancel", this._onPointerUpBound);
       this.canvasHost.addEventListener("click", e => {
         if (this.dragMoved || e.detail > 1 || this.turnAnim) return;
         void this.highlightPage(this.pageHit(e));
@@ -517,10 +520,19 @@
       overlay.addEventListener("pointermove", e => {
         if (!this.dragging && (e.clientY < 82 || e.clientY > window.innerHeight - 82)) this.showControls();
       });
-      overlay.addEventListener("focusin", () => this.showControls());
+      overlay.addEventListener("focusin", () => {
+        this.overlay.classList.add("book-ui-focused");
+        this.showControls();
+      });
+      overlay.addEventListener("focusout", e => {
+        if (!this.overlay.contains(e.relatedTarget)) {
+          this.overlay.classList.remove("book-ui-focused");
+          if (this.opened) this.showControls();
+        }
+      });
 
       if (this.darkQuery?.addEventListener) {
-        this.darkQuery.addEventListener("change", () => this.refreshTheme());
+        this.darkQuery.addEventListener("change", this._onThemeChangeBound);
       }
       if (window.ResizeObserver) {
         this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -574,6 +586,7 @@
       this.opened = true;
       this.pageCounts.translation = 0;
       this.overlay.hidden = false;
+      document.body.classList.add("book-reader-open");
       this.showControls();
       this.hasTranslation = Boolean(hasTranslation);
       this.allowPaired = Boolean(allowPaired && this.hasTranslation);
@@ -652,18 +665,38 @@
       this.turnAnim = null;
       if (this.highResTimer) { clearTimeout(this.highResTimer); this.highResTimer = null; }
       if (this.rafID) { cancelAnimationFrame(this.rafID); this.rafID = 0; }
+      this.overlay.classList.remove("book-ui-focused");
       this.overlay.hidden = true;
+      document.body.classList.remove("book-reader-open");
       return { currentPage: this.currentPage };
     }
 
     dispose() {
       this.close();
+      if (this._onPointerMoveBound) window.removeEventListener("pointermove", this._onPointerMoveBound);
+      if (this._onPointerUpBound) {
+        window.removeEventListener("pointerup", this._onPointerUpBound);
+        window.removeEventListener("pointercancel", this._onPointerUpBound);
+      }
+      if (this._onThemeChangeBound && this.darkQuery?.removeEventListener) {
+        this.darkQuery.removeEventListener("change", this._onThemeChangeBound);
+      }
       this.resizeObserver?.disconnect?.();
+      this.scene?.traverse?.(obj => {
+        if (obj.geometry) obj.geometry.dispose?.();
+        if (obj.material) {
+          obj.material.map?.dispose?.();
+          obj.material.dispose?.();
+        }
+      });
       this.blankTex?.dispose?.();
       this.endTex?.dispose?.();
       this.deskTex?.dispose?.();
       this.clothTex?.dispose?.();
+      this.edgeTexH?.dispose?.();
+      this.edgeTexV?.dispose?.();
       this.paperGrainTex?.dispose?.();
+      this.renderer?.domElement?.remove?.();
       this.renderer?.dispose?.();
       this.renderer = null;
       this.disposed = true;
@@ -1309,7 +1342,7 @@
       this.zoomAnchor = null;
       if (this.renderer && this.targetZoom > 1.08) {
         const slot = (this.panX > 0 || !nextSpread.left.page) && nextSpread.right.page ? nextSpread.right : nextSpread.left;
-        const first = this.callbacks.readingBox?.(slot.page);
+        const first = this.callbacks.readingBox?.(slot.page, null, slot.pane);
         const halfHeight = this.fitHeight() / (2 * this.targetZoom);
         const top = (0.5 - (first?.[1] ?? 0.06)) * this.pageAspect;
         // 放大状态下翻页改为丝滑平移目标位置，与 3D 翻页动画同步过渡
@@ -1758,7 +1791,7 @@
       const location = hit && this.pageLocation(hit);
       if (location?.page && this.callbacks.previewMedia?.(location, hit.object.material.map.image)) return;
       if (this.columnView || this.targetZoom >= 2.1) return this.resetView();
-      const box = location?.page && this.callbacks.readingBox?.(location.page, location.point);
+      const box = location?.page && this.callbacks.readingBox?.(location.page, location.point, location.pane);
       if (!box) return this.zoomAt(2.15 / this.targetZoom, event.clientX, event.clientY);
       const width = box[2] - box[0];
       const { width: w, height: h } = this.renderer.domElement;

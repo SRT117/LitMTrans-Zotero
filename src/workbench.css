@@ -1677,10 +1677,12 @@ button.chat-document-record:hover { border-color: var(--accent); background: var
 .book-reader-stage canvas { display: block; width: 100%; height: 100%; }
 
 .book-reader-topbar, .book-reader-tray { transition: opacity 180ms ease; }
-.book-ui-hidden :is(.book-reader-topbar, .book-reader-tray):not(:has(:focus-visible)) { opacity: 0; }
-.book-ui-hidden .book-reader-topbar:not(:has(:focus-visible)) .book-reader-cap,
-.book-ui-hidden .book-reader-tray:not(:has(:focus-visible)) { pointer-events: none; }
-body:has(.book-reader-overlay:not([hidden])) :is(.image-preview-dialog, .formula-preview-dialog) {
+.book-ui-hidden:not(.book-ui-focused) .book-reader-topbar,
+.book-ui-hidden:not(.book-ui-focused) .book-reader-tray { opacity: 0; }
+.book-ui-hidden:not(.book-ui-focused) .book-reader-topbar .book-reader-cap,
+.book-ui-hidden:not(.book-ui-focused) .book-reader-tray { pointer-events: none; }
+body.book-reader-open .image-preview-dialog,
+body.book-reader-open .formula-preview-dialog {
   left: 50%;
   --sidebar-width: 0px;
 }
@@ -1831,6 +1833,11 @@ body:has(.book-reader-overlay:not([hidden])) :is(.image-preview-dialog, .formula
 .book-reader-overlay[data-book-theme="dark"] .book-reader-mode-btn,
 .book-reader-overlay[data-book-theme="dark"] .book-reader-nav-btn,
 .book-reader-overlay[data-book-theme="dark"] .book-reader-page-input { color: #efede8; }
+.book-reader-overlay[data-book-theme="dark"] .book-reader-page-input:focus {
+  border-color: rgba(255, 255, 255, 0.30);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
 .book-reader-overlay[data-book-theme="dark"] .book-reader-btn:hover,
 .book-reader-overlay[data-book-theme="dark"] .book-reader-mode-btn:hover,
 .book-reader-overlay[data-book-theme="dark"] .book-reader-nav-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.10); }

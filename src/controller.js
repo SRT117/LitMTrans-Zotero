@@ -6693,6 +6693,7 @@
       try { runtime.pdfPreviewCleanup?.(); } catch (_) {}
       try { runtime.readerThemeCleanup?.(); } catch (_) {}
       try { runtime.pdfPreview?.uninit?.(); } catch (_) {}
+      this.destroyBookPDFCaches(runtime);
       this.closeTranslatedPDFReader(runtime);
       try { runtime.deepSeekNativePopup?.remove?.(); } catch (_) {}
       try { runtime.popupset?.remove?.(); } catch (_) {}
@@ -7478,7 +7479,7 @@
           runtime._bookTranslationFile = printed.path;
           runtime._bookTranslationIdentity = identity;
           runtime._bookTranslationIsStream = isStream;
-          runtime._bookPDFCache = null;
+          this.destroyBookPDFCaches(runtime, ["_bookPDFCache"]);
           const doc = await this.loadBookPDFDocument(runtime, printed.path);
           const pageCount = Number(doc?.numPages || 0);
           runtime._bookTranslationTarget = pageCount > 0 ? { kind: "file", filePath: printed.path, pageCount } : null;
@@ -9755,13 +9756,24 @@
       return { opened };
     }
 
+    destroyBookPDFCaches(runtime, keys = ["_bookPDFCache", "_bookSourcePDFCache"]) {
+      if (!runtime) return;
+      for (const key of keys) {
+        const entry = runtime[key];
+        runtime[key] = null;
+        if (entry?.promise) {
+          void Promise.resolve(entry.promise).then(doc => doc?.destroy?.()).catch(() => {});
+        }
+      }
+    }
+
     resetBookTranslationCaches() {
       for (const runtime of this.tabs.values()) {
         runtime._bookTranslationFile = null;
         runtime._bookTranslationIdentity = "";
         runtime._bookTranslationIsStream = false;
         runtime._bookTranslationTarget = null;
-        runtime._bookPDFCache = null;
+        this.destroyBookPDFCaches(runtime, ["_bookPDFCache"]);
       }
     }
 
@@ -9958,9 +9970,14 @@
       const hostWin = win || this.activeMainWindow() || Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
       try {
         if (this.batchDialog && !this.batchDialog.closed) {
-          if (!target) this.batchDialog.dispatchEvent(new this.batchDialog.Event("litmtrans-show-batch"));
-          this.batchDialog.focus();
-          return this.batchDialog;
+          if (!target || this.batchState?.running) {
+            if (!target) this.batchDialog.dispatchEvent(new this.batchDialog.Event("litmtrans-show-batch"));
+            this.batchDialog.focus();
+            return this.batchDialog;
+          }
+          // 非运行态重新右键新选文献或分类时，关闭旧窗口以新目标重开
+          try { this.batchDialog.close(); } catch (_) {}
+          this.batchDialog = null;
         }
       }
       catch (_) { this.batchDialog = null; }
@@ -10007,11 +10024,11 @@
         {
           id: "babeldoc",
           name: "BabelDoc（本地解析，仅支持排版翻译）",
-          ready: babeldocSupported && babeldocReady,
+          ready: babeldocSupported,
           disabled: !babeldocSupported,
           hint: !babeldocSupported
             ? "当前系统不支持BabelDoc本地运行时"
-            : (babeldocReady ? "" : "BabelDoc本地运行时未就绪，请先在设置中安装")
+            : (babeldocReady ? "" : "首次本地解析时将自动下载并安装BabelDoc运行时")
         }
       ];
 
@@ -10370,8 +10387,8 @@
 
       if (parseProvider === "mineru" && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
       if (parseProvider === "paddle" && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
-      if (parseProvider === "babeldoc" && (!this.babeldoc || this.babeldoc.platformSupported() === false || !this._babelDocStatus?.ready)) {
-        throw new Error("BabelDoc本地运行时未就绪");
+      if (parseProvider === "babeldoc" && (!this.babeldoc || this.babeldoc.platformSupported() === false)) {
+        throw new Error("当前系统不支持BabelDoc本地运行时");
       }
 
       let baseURL = "";
@@ -10501,6 +10518,7 @@
               }, event => {
                 if (event?.message && row.status === "parsing") updateRow(row, { message: String(event.message).slice(0, 80) });
               }, signal);
+              if (parseProvider === "babeldoc") void this.refreshBabelDocStatus().catch(() => {});
               parsed = parseRes.result;
               this.agent?.facade?.corpus?.markStale?.();
               try {
