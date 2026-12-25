@@ -25,7 +25,8 @@
         Object.freeze({ title: "新增3D书页专注阅读模式", detail: "在专注阅读中提供拟真纸质书双页阅读体验，支持双语对照与单语翻页、右键/快捷键翻页、护眼与暗色主题适配及同句双向高亮；" }),
         Object.freeze({ title: "新增同句高亮功能", detail: "排版模式与书页模式点击原文或译文语句，同步自动高亮对应的另一侧语句，方便对照阅读；" }),
         Object.freeze({ title: "新增右键批量翻译功能", detail: "支持在Zotero文献列表多选条目或右键分类一键批量翻译，后台静默挂载译文与对照双PDF；" }),
-        Object.freeze({ title: "译文PDF超链接与导图体验优化", detail: "使挂载的译文PDF具备超链接；思维导图与流程图节点接入KaTeX公式渲染并优化自由缩放居中，同时提升排版译文整洁度。" })
+        Object.freeze({ title: "译文PDF超链接与导图体验优化", detail: "使挂载的译文PDF具备超链接；思维导图与流程图节点接入KaTeX公式渲染并优化自由缩放居中，同时提升排版译文整洁度；" }),
+        Object.freeze({ title: "适配Zotero11", detail: "兼容Zotero11阅读器与工作台运行环境。" })
       ])
     }),
     "2.1.8": Object.freeze({
