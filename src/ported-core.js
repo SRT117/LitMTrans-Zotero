@@ -1952,7 +1952,7 @@ var LitMTransPort;
     LitMTransPort.PROVIDER_SPECS = Object.freeze({
         free_machine: { id: "free_machine", name: "联网免费机翻", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: false, supportsImages: false, supportsChat: false, textModelFilter: /$^/ },
         edge_local: { id: "edge_local", name: "Edge本地翻译", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: false, supportsImages: false, supportsChat: false, textModelFilter: /$^/ },
-        deepseek: { id: "deepseek", name: "DeepSeek", protocol: "openai-chat", defaultBaseURL: "https://api.deepseek.com", defaultModel: "deepseek-chat", supportsReasoning: true, supportsImages: false, supportsChat: true, textModelFilter: /deepseek-(?:chat|reasoner)/i },
+        deepseek: { id: "deepseek", name: "DeepSeek", protocol: "openai-chat", defaultBaseURL: "https://api.deepseek.com", defaultModel: "deepseek-flash", supportsReasoning: true, supportsImages: false, supportsChat: true, textModelFilter: /deepseek-/i },
         oneapi: { id: "oneapi", name: "OpenAI兼容", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /./ },
         openai_compatible: { id: "openai_compatible", name: "OpenAI 兼容接口", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /./ },
         gemini: { id: "gemini", name: "Google Gemini", protocol: "gemini-interactions", defaultBaseURL: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-3.5-flash", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /gemini/i },
@@ -2051,7 +2051,9 @@ var LitMTransPort;
         const filtered = filterTextModels(models, provider).map(model => model.id);
         if (current && filtered.includes(LitMTransPort.normalize_gemini_model_id(current)))
             return LitMTransPort.normalize_gemini_model_id(current);
-        const preferred = [LitMTransPort.providerSpec(provider).defaultModel, "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "deepseek-chat", "gpt-4.1-mini"].filter(Boolean);
+        if (provider === "deepseek")
+            return filtered.find(id => id === "deepseek-flash") || filtered.find(id => /flash/i.test(id)) || filtered[0] || "";
+        const preferred = [LitMTransPort.providerSpec(provider).defaultModel, "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gpt-4.1-mini"].filter(Boolean);
         return preferred.find(model => filtered.includes(model)) || filtered[0] || "";
     }
     LitMTransPort.chooseTranslationModel = chooseTranslationModel;

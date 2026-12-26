@@ -149,7 +149,7 @@
       id: "deepseek",
       name: "DeepSeek",
       defaultBaseURL: "https://api.deepseek.com",
-      defaultModel: "deepseek-chat",
+      defaultModel: "deepseek-flash",
       appendV1: false,
       supportsReasoning: true,
       supportsImages: false
@@ -644,7 +644,7 @@
     const ids = Array.isArray(models) ? models : [];
     if (current && ids.includes(current)) return current;
     const preferred = {
-      deepseek: ["deepseek-reasoner", "deepseek-chat"],
+      deepseek: ["deepseek-flash"],
       oneapi: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       openai_compatible: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       gemini: [
@@ -660,7 +660,7 @@
       const match = ids.find(model => model.toLowerCase() === wanted);
       if (match) return match;
     }
-    if (provider === "zai") {
+    if (provider === "zai" || provider === "deepseek") {
       const flash = ids.find(model => modelNameTokens(model).includes("flash"));
       if (flash) return flash;
     }

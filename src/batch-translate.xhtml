@@ -6,7 +6,7 @@
         id="litmtrans-batch-translate-window"
         title="批量翻译"
         width="440"
-        height="310"
+        height="440"
         persist="screenX screenY">
   <html:div id="batch-root" class="batch-shell">
     <html:header class="batch-header">
@@ -44,8 +44,7 @@
         <html:div id="batch-model-field" class="batch-field">
           <html:label for="batch-model">翻译模型</html:label>
           <html:div class="batch-control-line">
-            <html:input id="batch-model" type="text" list="batch-model-list" placeholder="输入或选择模型名称"/>
-            <html:datalist id="batch-model-list"/>
+            <html:select id="batch-model"/>
             <html:button id="batch-refresh-models" type="button">刷新列表</html:button>
           </html:div>
         </html:div>
@@ -62,7 +61,11 @@
               <html:span>流式翻译</html:span>
             </html:label>
           </html:div>
-          <html:p id="batch-mode-hint" class="batch-hint" hidden="hidden"/>
+          <html:p id="batch-mode-hint" class="batch-hint" hidden="hidden">流式翻译不生成排版译文PDF与对照PDF。</html:p>
+          <html:label id="batch-fast-group" class="batch-check" hidden="hidden">
+            <html:input id="batch-fast" type="checkbox"/>
+            <html:span>DeepSeek快速排版翻译</html:span>
+          </html:label>
         </html:div>
       </html:section>
 
@@ -91,7 +94,7 @@
 
     <html:footer class="batch-footer">
       <html:button id="batch-btn-cancel" type="button">取消</html:button>
-      <html:button id="batch-btn-retry" type="button" hidden="hidden">重试失败项</html:button>
+      <html:button id="batch-btn-retry" type="button" hidden="hidden">重试失败和已停止项</html:button>
       <html:button id="batch-btn-stop" type="button" class="batch-danger" hidden="hidden">停止全部</html:button>
       <html:button id="batch-btn-start" type="button" class="batch-primary" disabled="disabled">开始翻译</html:button>
       <html:button id="batch-btn-close" type="button" class="batch-primary" hidden="hidden">关闭</html:button>

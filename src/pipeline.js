@@ -339,6 +339,7 @@
         }
         const result = await this.layout.translate(context.documentID, {
           force: Boolean(payload.force),
+          deepseekFastLayoutTranslation: payload.deepseekFastLayoutTranslation,
           targetLanguage: payload.targetLanguage ?? settings.targetLanguage,
           mode: String(payload.mode || settings.translationMode || "full_context"),
           translateTables,

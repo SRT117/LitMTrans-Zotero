@@ -272,7 +272,7 @@
       this.notifiedUpdateVersions = new Set();
       this.announcements = [];
       this.batchState = null;
-      this.batchController = null;
+      this.batchItemControllers = new Map();
       this.batchListeners = new Set();
       this.batchDialog = null;
       this.batchIndicatorWindow = null;
@@ -9308,7 +9308,7 @@
           name: spec.name,
           defaultBaseURL: spec.defaultBaseURL,
           defaultModel: spec.defaultModel,
-          chatDefaultModel: "",
+          chatDefaultModel: spec.id === "deepseek" ? spec.defaultModel : "",
           supportsImages: spec.supportsImages !== false,
           supportsChat: spec.supportsChat !== false && !U.isWebMachineProvider(spec.id),
           webDriver: spec.webDriver === true
@@ -9690,7 +9690,7 @@
           name: spec.name,
           defaultBaseURL: spec.defaultBaseURL,
           defaultModel: spec.defaultModel,
-          chatDefaultModel: "",
+          chatDefaultModel: spec.id === "deepseek" ? spec.defaultModel : "",
           supportsImages: spec.supportsImages !== false,
           supportsChat: spec.supportsChat !== false && !U.isWebMachineProvider(spec.id),
           webDriver: spec.webDriver === true
@@ -9698,11 +9698,18 @@
       };
     }
 
-    listModels(values = {}, signal = null) {
-      return this.llm.listModels({
+    chooseListedModel(provider, models, current, purpose = "translation") {
+      const ids = models.map(model => typeof model === "string" ? model : model.id);
+      return purpose === "chat" ? U.chooseChatModel(ids, current) : U.chooseTranslationModel(provider, ids, current);
+    }
+
+    async listModels(values = {}, signal = null) {
+      const models = await this.llm.listModels({
         ...values,
         details: values.purpose !== "chat"
       }, signal);
+      if (!models.length) throw new Error("服务未返回可用模型");
+      return models;
     }
 
     probeSiliconflowThinking(values = {}, signal = null) {
@@ -10067,6 +10074,7 @@
           id,
           name: isWebDriver ? `${spec.name}（批量不可用，防风控）` : spec.name,
           rawName: spec.name,
+          supportsFastLayout: LitMTrans.LLMInternals.isOfficialDeepSeekProvider(id, baseURL),
           isWebDriver,
           isMachine,
           disabled: isWebDriver,
@@ -10086,6 +10094,9 @@
       if (!parsers.some(p => p.id === defaultParseProvider && !p.disabled)) defaultParseProvider = "mineru";
 
       const globalProvider = String(translation.provider || "").trim().toLowerCase();
+      if (saved.model && providers.find(row => row.id === saved.provider)?.supportsFastLayout) {
+        saved.model = LitMTrans.LLMInternals.officialDeepSeekModel(saved.model);
+      }
       let defaultProvider = "";
       if (globalProvider && globalProvider !== "deepseek_web" && providers.some(p => p.id === globalProvider && !p.disabled && p.ready)) {
         defaultProvider = globalProvider;
@@ -10103,6 +10114,7 @@
         defaultParseProvider,
         defaultProvider,
         defaultMode: currentSettings.layoutReadingMode ? "layout" : "stream",
+        deepseekFastLayoutTranslation: translation.deepseekFastLayoutTranslation,
         targetLanguage: currentSettings.targetLanguage || "简体中文"
       };
     }
@@ -10292,7 +10304,30 @@
         }
         const ext = U.extension(filePath);
         const isCAJ = Boolean(LitMTrans.CAJConverter?.isCAJExtension?.(ext));
-        entries.push({ itemID: item.id, attachmentID: attachment.id, documentID, title: label, filePath, ext, isCAJ });
+        const entry = { itemID: item.id, attachmentID: attachment.id, documentID, title: label, filePath, ext, isCAJ };
+        if (!isCAJ && options.mode) {
+          try {
+            const { mode, targetLanguage } = options;
+            if (mode === "stream" && (await this.storage.getDocumentMeta(documentID))?.parseProvider === "babeldoc") {
+              skipped.push({ ...entry, reason: "BabelDoc解析文献不支持流式翻译" });
+              continue;
+            }
+            if (await this.batchTranslationComplete(documentID, null, mode, targetLanguage)) {
+              if (mode === "layout") {
+                const context = await this.attachmentContext(attachment.id);
+                entry.pdfOnly = !(await this.layoutPDFAttachmentState(context, targetLanguage)).hasPair;
+              }
+              if (!entry.pdfOnly) {
+                skipped.push({ ...entry, translated: true, reason: mode === "layout" ? "已有排版译文和PDF附件" : "已有流式译文" });
+                continue;
+              }
+            }
+          }
+          catch (error) {
+            this.log(`检查批量译文状态失败：${documentID} ${error}`);
+          }
+        }
+        entries.push(entry);
       }
 
       return {
@@ -10342,10 +10377,11 @@
         button.addEventListener("click", () => this.openBatchTranslateDialog(win));
         toolbar.prepend(button);
       }
-      const done = batch.completed + batch.skipped + batch.failed;
+      const stopped = batch.items.filter(row => row.status === "cancelled").length;
+      const done = batch.completed + batch.skipped + batch.failed + stopped;
       const counts = localize(`成功${batch.completed} · 跳过${batch.skipped} · 失败${batch.failed}`,
         `${batch.completed} succeeded · ${batch.skipped} skipped · ${batch.failed} failed`);
-      button.title = counts;
+      button.title = counts + (stopped ? localize(` · 停止${stopped}`, ` · ${stopped} stopped`) : "");
       if (batch.running) {
         button.textContent = localize(`翻译 ${done}/${batch.total}`, `Translating ${done}/${batch.total}`);
         return;
@@ -10371,23 +10407,38 @@
       }
     }
 
+    stopBatchItem(documentID) {
+      this.batchItemControllers.get(documentID)?.abort("用户已停止此篇翻译");
+    }
+
     stopBatchTranslation() {
-      if (this.batchController) {
-        try { this.batchController.abort("用户已停止批量翻译"); } catch (_) {}
-      }
+      if (!this.batchState?.running) return;
+      this.batchState.cancelled = true;
+      for (const controller of this.batchItemControllers.values()) controller.abort("用户已停止批量翻译");
     }
 
     async batchTranslationComplete(documentID, parsed, mode, targetLanguage) {
+      // 预览和执行共用只读检查，避免打开批量窗口时触发缓存修复。
+      const path = name => this.storage.path(documentID, name);
       if (mode === "stream") {
-        const { markdown, meta } = await this.translation.load(documentID, targetLanguage);
-        return Boolean(markdown?.trim() && meta?.complete !== false
-          && (!meta?.sourceFingerprint || meta.sourceFingerprint === U.hashString(parsed.markdown)));
+        const paths = this.translation.paths(documentID, targetLanguage);
+        const markdown = await this.storage.readText(paths.final, "");
+        if (!markdown.trim()) return false;
+        const meta = await this.storage.readJSON(paths.meta, null);
+        if (meta?.complete === false) return false;
+        const source = parsed?.markdown ?? await this.storage.readText(path("full.cleaned.md"), "");
+        return Boolean(source.trim() && (!meta?.sourceFingerprint || meta.sourceFingerprint === U.hashString(source)));
       }
-      const { translations, meta } = await this.layout.loadTranslations(documentID, targetLanguage);
-      if (!meta?.complete || !(Object.keys(translations).length || meta.translatedTables)) return false;
+      const paths = this.layout.paths(documentID, targetLanguage);
+      const meta = await this.storage.readJSON(paths.meta, null);
+      if (!meta?.complete) return false;
+      const translations = await this.storage.readJSON(paths.translations, {});
+      if (!(Object.keys(translations).length || meta.translatedTables)) return false;
+      if (!parsed && (!await this.storage.exists(path("layout.json")) || !await this.storage.exists(path("full.cleaned.md")))) return false;
       if (!meta.sourceFingerprint) return true;
-      const revision = parsed.layoutRevision || await this.layout.ensureRevision(documentID);
-      return meta.sourceFingerprint === revision.sourceFingerprint;
+      const revision = parsed?.layoutRevision || await this.layout.loadRevision(documentID);
+      const fingerprint = revision?.sourceFingerprint || U.hashString(await this.storage.readText(path("layout.json"), ""));
+      return meta.sourceFingerprint === fingerprint;
     }
 
     async startBatchTranslation(config = {}) {
@@ -10420,7 +10471,7 @@
         apiKey = String(this.secrets.getLLMKey(provider) || "").trim();
         if (!apiKey) throw new Error(`尚未配置${providerSpec.name}API密钥`);
         if (!baseURL) throw new Error("尚未配置API地址");
-        if (!model) throw new Error("请先填写或选择翻译模型");
+        if (!model) throw new Error("请先选择翻译模型");
       }
 
       const entries = Array.isArray(config.entries) ? config.entries : [];
@@ -10440,15 +10491,15 @@
         message: "等待处理"
       }));
 
-      const abort = U.newAbortController();
-      this.batchController = abort;
+      for (const row of items) this.batchItemControllers.set(row.documentID, U.newAbortController());
       const opener = this.batchDialog?.opener;
       this.batchIndicatorWindow = this.windows.has(opener) ? opener : this.activeMainWindow();
       this.batchState = {
         id: U.randomID("batch"),
         running: true,
         cancelled: false,
-        config: { parseProvider, provider, baseURL, model, mode, skipParsed, skipTranslated, generatePDF, targetLanguage },
+        config: { parseProvider, provider, baseURL, model, mode, skipParsed, skipTranslated, generatePDF, targetLanguage,
+          deepseekFastLayoutTranslation: config.deepseekFastLayoutTranslation },
         total: items.length,
         completed: 0,
         skipped: 0,
@@ -10461,15 +10512,24 @@
 
       const createSemaphore = limit => {
         let active = 0;
-        const waiters = [];
-        return async fn => {
-          if (active >= limit) await new Promise(resolve => waiters.push(resolve));
+        const waiters = new Set();
+        return async (signal, fn) => {
+          U.throwIfAborted(signal);
+          if (active >= limit) await new Promise(resolve => {
+            const wake = () => {
+              waiters.delete(wake);
+              signal.removeEventListener("abort", wake);
+              resolve();
+            };
+            waiters.add(wake);
+            signal.addEventListener("abort", wake);
+          });
+          U.throwIfAborted(signal);
           active += 1;
           try { return await fn(); }
           finally {
             active -= 1;
-            const next = waiters.shift();
-            if (next) next();
+            waiters.values().next().value?.();
           }
         };
       };
@@ -10479,26 +10539,23 @@
       const withTranslateSlot = createSemaphore(isMachine ? 1 : 2);
       const withPDFSlot = createSemaphore(1);
       const releaseActivity = this.storage?.beginActivity?.();
-      const signal = abort.signal;
 
       const updateRow = (row, patch) => {
         Object.assign(row, patch);
         this.batchState.completed = items.filter(it => it.status === "completed").length;
         this.batchState.skipped = items.filter(it => it.status === "skipped").length;
         this.batchState.failed = items.filter(it => it.status === "failed").length;
-        this.emitBatchState(["completed", "failed", "skipped"].includes(patch.status));
+        this.emitBatchState(["completed", "failed", "skipped", "cancelled"].includes(patch.status));
       };
 
       const processOne = async row => {
-        if (signal.aborted) {
-          updateRow(row, { status: "cancelled", message: "已停止" });
-          return;
-        }
+        const { signal } = this.batchItemControllers.get(row.documentID);
+        signal.addEventListener("abort", () => updateRow(row, { status: "stopping", message: "" }), { once: true });
         try {
+          U.throwIfAborted(signal);
           let workingAttachmentID = row.attachmentID;
           if (row.isCAJ) {
-            await withCAJSlot(async () => {
-              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+            await withCAJSlot(signal, async () => {
               updateRow(row, { status: "converting", message: "正在转换CAJ为PDF…" });
               const cajAttachment = Zotero.Items.get(Number(row.attachmentID));
               if (!cajAttachment || cajAttachment.deleted) throw new Error("未找到原CAJ附件");
@@ -10508,13 +10565,11 @@
             });
           }
 
-          if (signal.aborted) {
-            updateRow(row, { status: "cancelled", message: "已停止" });
-            return;
-          }
+          U.throwIfAborted(signal);
 
           const context = await this.attachmentContext(workingAttachmentID);
           let parsed = await this.parser.loadParsed(context.documentID);
+          U.throwIfAborted(signal);
           const alreadyParsed = !!parsed.markdown?.trim() && (mode === "stream" || parsed.hasLayout);
           if (skipParsed && alreadyParsed) {
             if (mode === "stream" && parsed.meta?.parseProvider === "babeldoc") {
@@ -10523,12 +10578,7 @@
             }
           }
           else {
-            if (signal.aborted) {
-              updateRow(row, { status: "cancelled", message: "已停止" });
-              return;
-            }
-            await withParseSlot(async () => {
-              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+            await withParseSlot(signal, async () => {
               updateRow(row, { status: "parsing", message: "正在解析…" });
               const parseRes = await this.pipeline.parse(context, {
                 force: !skipParsed,
@@ -10547,20 +10597,17 @@
             });
           }
 
-          if (signal.aborted) {
-            updateRow(row, { status: "cancelled", message: "已停止" });
-            return;
-          }
+          U.throwIfAborted(signal);
 
           const alreadyTranslated = skipTranslated && await this.batchTranslationComplete(
             context.documentID, parsed, mode, targetLanguage
           );
           if (!alreadyTranslated) {
-            await withTranslateSlot(async () => {
-              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+            await withTranslateSlot(signal, async () => {
               updateRow(row, { status: "translating", message: mode === "layout" ? "正在排版翻译…" : "正在流式翻译…" });
               const translatePayload = {
                 force: !skipTranslated,
+                deepseekFastLayoutTranslation: config.deepseekFastLayoutTranslation,
                 targetLanguage,
                 engine: "api",
                 aiMode: "api",
@@ -10590,14 +10637,10 @@
             });
           }
 
-          if (signal.aborted) {
-            updateRow(row, { status: "cancelled", message: "已停止" });
-            return;
-          }
+          U.throwIfAborted(signal);
 
           if (generatePDF && mode === "layout") {
-            const pdfRes = await withPDFSlot(async () => {
-              if (signal.aborted) throw new U.CancelledError("用户已停止批量翻译");
+            const pdfRes = await withPDFSlot(signal, async () => {
               updateRow(row, { status: "exporting", message: "正在生成并挂载译文与对照PDF…" });
               return this.exportLayoutPDFAttachmentsHeadless(workingAttachmentID, {
                 targetLanguage, replaceExisting: !alreadyTranslated
@@ -10625,14 +10668,16 @@
             updateRow(row, { status: "failed", message: String(error?.message || error).slice(0, 140) });
           }
         }
+        finally {
+          this.batchItemControllers.delete(row.documentID);
+        }
       };
 
       void Promise.all(items.map(row => processOne(row))).finally(() => {
         releaseActivity?.();
-        if (this.batchController === abort) this.batchController = null;
         if (this.batchState) {
           this.batchState.running = false;
-          this.batchState.cancelled = Boolean(signal.aborted);
+          this.batchState.cancelled ||= items.every(row => row.status === "cancelled");
           this.batchState.finishedAt = new Date().toISOString();
           this.emitBatchState();
         }

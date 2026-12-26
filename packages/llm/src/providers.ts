@@ -7,7 +7,7 @@ namespace LitMTransPort {
   export const PROVIDER_SPECS: Record<string, ProviderSpec> = Object.freeze({
     free_machine: { id: "free_machine", name: "联网免费机翻", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: false, supportsImages: false, supportsChat: false, textModelFilter: /$^/ },
     edge_local: { id: "edge_local", name: "Edge本地翻译", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: false, supportsImages: false, supportsChat: false, textModelFilter: /$^/ },
-    deepseek: { id: "deepseek", name: "DeepSeek", protocol: "openai-chat", defaultBaseURL: "https://api.deepseek.com", defaultModel: "deepseek-chat", supportsReasoning: true, supportsImages: false, supportsChat: true, textModelFilter: /deepseek-(?:chat|reasoner)/i },
+    deepseek: { id: "deepseek", name: "DeepSeek", protocol: "openai-chat", defaultBaseURL: "https://api.deepseek.com", defaultModel: "deepseek-flash", supportsReasoning: true, supportsImages: false, supportsChat: true, textModelFilter: /deepseek-/i },
     oneapi: { id: "oneapi", name: "OpenAI兼容", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /./ },
     openai_compatible: { id: "openai_compatible", name: "OpenAI 兼容接口", protocol: "openai-chat", defaultBaseURL: "", defaultModel: "", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /./ },
     gemini: { id: "gemini", name: "Google Gemini", protocol: "gemini-interactions", defaultBaseURL: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-3.5-flash", supportsReasoning: true, supportsImages: true, supportsChat: true, textModelFilter: /gemini/i },

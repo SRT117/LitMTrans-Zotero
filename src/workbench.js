@@ -11784,7 +11784,7 @@
     const normalized = options
       .map(option => typeof option === "string" ? { id: option, label: option } : option)
       .filter(option => String(option?.id || "").trim());
-    if (selectedValue && !normalized.some(option => String(option.id) === selectedValue)) {
+    if (selectedValue && !normalized.length) {
       normalized.unshift({ id: selectedValue, label: selectedValue });
     }
     select.replaceChildren(...normalized.map(model => {
@@ -11793,7 +11793,7 @@
       option.textContent = model.label || model.id;
       return option;
     }));
-    select.value = selectedValue;
+    select.value = normalized.some(option => option.id === selectedValue) ? selectedValue : normalized[0]?.id || "";
   }
 
   function setSelectValue(select, value) {
@@ -12157,6 +12157,7 @@
         apiKey: credential?.apiKey || "",
         currentModel: requested
       });
+      if (provider !== state.settings?.chatProvider) return;
       const modelOptions = received.map(model => typeof model === "string" ? { id: model, label: model } : model);
       const models = modelOptions.map(model => String(model.id || "")).filter(Boolean);
       const selected = U.chooseChatModel(models, requested);
@@ -14230,16 +14231,18 @@
       const button = els["embedded-refresh-chat-models"];
       try {
         button.disabled = true;
+        const provider = els["embedded-chat-provider"].value;
+        const baseURL = els["embedded-chat-base-url"].value.trim();
         const received = await hostCall("list-models", {
           purpose: "chat",
-          provider: els["embedded-chat-provider"].value,
-          baseURL: els["embedded-chat-base-url"].value.trim(),
+          provider, baseURL,
           apiKey: els["embedded-chat-api-key"].value.trim(),
           currentModel: els["embedded-chat-model"].value.trim()
         });
+        if (provider !== els["embedded-chat-provider"].value || baseURL !== els["embedded-chat-base-url"].value.trim()) return;
         const models = received.map(model => typeof model === "string" ? { id: model, label: model } : model);
         const requested = els["embedded-chat-model"].value.trim();
-        setSelectOptions(els["embedded-chat-model"], models, requested);
+        setSelectOptions(els["embedded-chat-model"], models, U.chooseChatModel(models.map(model => model.id), requested));
         updateEmbeddedChatImageSettingsVisibility();
         toast(`已读取 ${models.length} 个模型`, "success");
       }
@@ -15210,25 +15213,26 @@
       const button = els[chat ? "refresh-chat-models-button" : "refresh-models-button"];
       try {
         button.disabled = true;
+        const prefix = chat ? "setting-chat-" : "setting-";
+        const provider = els[prefix + "provider"].value;
+        const baseURL = els[prefix + "base-url"].value.trim();
+        const modelInput = els[prefix + "model"];
         const receivedModels = await hostCall("list-models", {
-          purpose,
-          provider: els[chat ? "setting-chat-provider" : "setting-provider"].value,
-          baseURL: els[chat ? "setting-chat-base-url" : "setting-base-url"].value.trim(),
-          apiKey: els[chat ? "setting-chat-api-key" : "setting-api-key"].value.trim(),
-          currentModel: els[chat ? "setting-chat-model" : "setting-model"].value.trim()
+          purpose, provider, baseURL,
+          apiKey: els[prefix + "api-key"].value.trim(),
+          currentModel: modelInput.value.trim()
         });
+        if (provider !== els[prefix + "provider"].value || baseURL !== els[prefix + "base-url"].value.trim()) return;
         const modelOptions = receivedModels.map(model =>
           typeof model === "string" ? { id: model, label: model } : model
         );
         const models = modelOptions.map(model => String(model.id || "")).filter(Boolean);
-        const modelInput = els[chat ? "setting-chat-model" : "setting-model"];
         const requested = modelInput.value.trim();
-        const provider = els[chat ? "setting-chat-provider" : "setting-provider"].value;
         const selected = chat
           ? U.chooseChatModel(models, requested)
           : U.chooseTranslationModel(provider, models, requested);
-        setSelectOptions(modelInput, modelOptions, selected || requested);
-        if (selected) modelInput.value = selected;
+        setSelectOptions(modelInput, modelOptions, selected);
+        if (selected !== requested) scheduleSettingsAutoSave(50);
         probeSiliconflowModel(purpose);
         if (chat) updateChatImageSettingsVisibility();
         toast(

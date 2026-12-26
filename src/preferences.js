@@ -29,7 +29,7 @@ var LitMTransControllerPreferences = {
     const wanted = String(selected || "").trim();
     const rows = (values || []).map(value => typeof value === "string" ? { id: value, label: value } : value)
       .filter(value => String(value?.id || "").trim());
-    if (wanted && !rows.some(value => String(value.id) === wanted)) rows.unshift({ id: wanted, label: wanted });
+    if (wanted && !rows.length) rows.push({ id: wanted, label: wanted });
     select.replaceChildren(...rows.map(value => this.option(value.id, value.label || value.id)));
     select.value = wanted;
   },
@@ -546,9 +546,18 @@ var LitMTransControllerPreferences = {
     const button = this.$(chat ? "refresh-chat-models" : "refresh-models");
     try {
       button.disabled = true;
-      const models = await this.controller().listModels({ purpose, provider: this.$(chat ? "chat-provider" : "provider").value, baseURL: this.$(chat ? "chat-base-url" : "base-url").value.trim(), apiKey: this.$(chat ? "chat-api-key" : "api-key").value.trim(), currentModel: this.$(chat ? "chat-model" : "model").value.trim() });
+      const prefix = chat ? "chat-" : "";
+      const provider = this.$(`${prefix}provider`).value;
+      const baseURL = this.$(`${prefix}base-url`).value.trim();
       const input = this.$(chat ? "chat-model" : "model");
-      this.setSelectOptions(input, models, input.value);
+      const models = await this.controller().listModels({
+        purpose, provider, baseURL, apiKey: this.$(`${prefix}api-key`).value.trim(), currentModel: input.value
+      });
+      if (provider !== this.$(`${prefix}provider`).value || baseURL !== this.$(`${prefix}base-url`).value.trim()) return;
+      const current = input.value;
+      const selected = this.controller().chooseListedModel(provider, models, current, purpose);
+      this.setSelectOptions(input, models, selected);
+      if (selected !== current) this.scheduleAutoSave(50);
       this.message(`模型列表已更新，共${models.length}个`);
     }
     catch (error) { this.message(error.message || String(error), true); }

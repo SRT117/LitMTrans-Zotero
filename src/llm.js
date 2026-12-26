@@ -97,6 +97,11 @@
       && /(?:^|:\/\/)api\.deepseek\.com(?:[/:]|$)/i.test(String(baseURL || "").trim());
   }
 
+  function officialDeepSeekModel(model) {
+    return !model || model === "deepseek-chat" || model === "deepseek-v4-flash"
+      ? U.providerSpec("deepseek").defaultModel : model;
+  }
+
   function providerConcurrencyLimit(provider, fallback, baseURL = "") {
     const defaultLimit = Math.max(1, Math.trunc(Number(fallback) || 1));
     return isDeepSeekProvider(provider, baseURL) ? DEEPSEEK_CONCURRENCY_LIMIT : defaultLimit;
@@ -161,43 +166,6 @@
 
   function modelNameTokens(model) {
     return String(model || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  }
-
-  function chooseChatModel(models, current = "") {
-    const ids = Array.isArray(models) ? models : [];
-    if (current && ids.includes(current)) return current;
-    for (const keyword of ["mini", "flash", "lite"]) {
-      const match = ids.find(model => modelNameTokens(model).includes(keyword));
-      if (match) return match;
-    }
-    return ids[0] || current;
-  }
-
-  function chooseTranslationModel(provider, models, current = "") {
-    const ids = Array.isArray(models) ? models : [];
-    if (current && ids.includes(current)) return current;
-    const preferred = {
-      deepseek: ["deepseek-reasoner", "deepseek-chat"],
-      oneapi: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
-      openai_compatible: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
-      gemini: [
-        "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
-        "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"
-      ]
-    }[String(provider || "").toLowerCase()] || [];
-    for (const wanted of preferred) {
-      const match = ids.find(model => model.toLowerCase() === wanted);
-      if (match) return match;
-    }
-    if (provider === "zai") {
-      const flash = ids.find(model => modelNameTokens(model).includes("flash"));
-      if (flash) return flash;
-    }
-    for (const quality of ["ultra", "max", "pro", "reasoner"]) {
-      const match = ids.find(model => modelNameTokens(model).includes(quality));
-      if (match) return match;
-    }
-    return ids[0] || current;
   }
 
   function safeChatProvider(provider, profiles = {}) {
@@ -298,7 +266,7 @@
   function translationModelOptions(provider, records, current = "") {
     const providerID = String(provider || "oneapi").toLowerCase();
     const preferred = {
-      deepseek: ["deepseek-reasoner", "deepseek-chat"],
+      deepseek: ["deepseek-flash"],
       oneapi: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       openai_compatible: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       gemini: [
@@ -767,12 +735,18 @@
       const legacyBaseURL = U.getPref("baseURL", spec.defaultBaseURL);
       const legacyModel = U.getPref("model", "");
       const providerProfiles = readObjectPref(`${scope}ProviderProfiles`);
+      const deepseek = providerProfiles.deepseek;
+      if (deepseek && isOfficialDeepSeekProvider("deepseek", deepseek.baseURL || U.providerSpec("deepseek").defaultBaseURL)) {
+        deepseek.model = officialDeepSeekModel(deepseek.model);
+      }
       const profile = providerProfiles[provider] || providerProfiles[requestedProvider] || {};
       const storedModel = U.getPref(
         `${scope}Model`,
         profile.model ?? legacyModel
       );
-      const model = String(storedModel ?? "");
+      const baseURL = U.normalizeBaseURL(U.getPref(`${scope}BaseURL`, profile.baseURL || legacyBaseURL), provider);
+      const model = isOfficialDeepSeekProvider(provider, baseURL)
+        ? officialDeepSeekModel(storedModel) : String(storedModel ?? "");
       const reasoningPreferences = readReasoningPreferences(scope);
       const reasoningPreference = reasoningPreferences[reasoningPreferenceKey(provider, model)] || {};
       return {
@@ -783,7 +757,7 @@
           : chatUsesTranslationModel,
         provider,
         providerName: spec.name,
-        baseURL: U.normalizeBaseURL(U.getPref(`${scope}BaseURL`, profile.baseURL || legacyBaseURL), provider),
+        baseURL,
         model,
         providerProfiles,
         reasoningPreferences,
@@ -1460,6 +1434,7 @@
     collectImageResponse,
     isDeepSeekReasoningProtocol,
     isOfficialDeepSeekProvider,
+    officialDeepSeekModel,
     isProbablyReasoningModel,
     normalizeReasoningEffort,
     isGeminiProvider,
@@ -1468,8 +1443,8 @@
     geminiSupportsThinkingNone,
     normalizeGeminiReasoningEffort,
     geminiPublicThinkingConfig,
-    chooseChatModel,
-    chooseTranslationModel,
+    chooseChatModel: U.chooseChatModel,
+    chooseTranslationModel: U.chooseTranslationModel,
     translationModelOptions,
     formatOpenRouterPricePerMillion,
     applyPromptCacheSession,

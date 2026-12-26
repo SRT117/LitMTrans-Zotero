@@ -20,7 +20,8 @@ namespace LitMTransPort {
   export function chooseTranslationModel(provider: string, models: unknown[], current = ""): string {
     const filtered = filterTextModels(models, provider).map(model => model.id);
     if (current && filtered.includes(normalize_gemini_model_id(current))) return normalize_gemini_model_id(current);
-    const preferred = [providerSpec(provider).defaultModel, "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "deepseek-chat", "gpt-4.1-mini"].filter(Boolean);
+    if (provider === "deepseek") return filtered.find(id => id === "deepseek-flash") || filtered.find(id => /flash/i.test(id)) || filtered[0] || "";
+    const preferred = [providerSpec(provider).defaultModel, "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gpt-4.1-mini"].filter(Boolean);
     return preferred.find(model => filtered.includes(model)) || filtered[0] || "";
   }
   export function chooseChatModel(models: unknown[], current = "", provider = "oneapi"): string { return chooseTranslationModel(provider, models, current); }
