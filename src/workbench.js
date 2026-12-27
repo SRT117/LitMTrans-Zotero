@@ -10781,19 +10781,45 @@
     card.style.top = `${Math.round(top)}px`;
   }
 
+  function bookSectionPreview(pages, pane, reference) {
+    const display = block => SentenceHighlight.decodeEntities(
+      ((pane === "translation" && block.translatedText) || block.text || "").replace(/<[^>]+>/g, "")
+    ).replace(/\s+/g, " ").trim();
+    const key = token => String(parseLayoutChineseNumeral(token) || parseLayoutRomanNumeral(token) || token);
+    for (const page of pages) {
+      for (const [i, block] of page.blocks.entries()) {
+        if (block.type !== "title") continue;
+        const title = block.text.trim().normalize("NFKC");
+        if (reference.kind === "appendix") {
+          const code = title.match(/^(?:Appendix|附录)\s*([A-Z](?:\.\d+)?)(?![a-z\d])/i)?.[1];
+          if (code?.toUpperCase() !== reference.number) continue;
+        } else {
+          const match = title.match(/^(?:([IVX]+|\d+(?:\.\d+)*)(?=[.):、\s])|第\s*([一二三四五六七八九十\dIVX]+)\s*[章节])/);
+          if (!match || key(match[1] || match[2]) !== key(reference.number)) continue;
+        }
+        const intro = page.blocks.slice(i + 1).find(b => b.type === "text" && b.text);
+        const text = intro ? display(intro) : "";
+        const excerpt = text.length > 180 ? text.slice(0, 180).replace(/\\\([^)]*$/, "") + "…" : text;
+        return { kind: "section", title: display(block), page: page.index, excerpt };
+      }
+    }
+    return null;
+  }
+
   function nativeReferencePayload({ pane, reference, book }) {
+    const pages = state.data?.layout?.model?.pages || [];
+    if (book && ["section", "appendix"].includes(reference.kind)) return bookSectionPreview(pages, pane, reference);
     if (book && reference.kind === "url") return { kind: "citation", entries: [reference.url] };
     if (book && !state.data?.layout?.nativePDF && reference.kind !== "citation") {
       const root = els[pane + "-pane"];
       const links = root?.querySelectorAll(`a[data-layout-reference-kind="${reference.kind}"]`) || [];
       for (const link of links) {
-        const number = link.textContent.normalize("NFKC").match(/S?\d+(?:[.-]\d+)*/i)?.[0];
+        const number = SentenceHighlight.bookReferences(link.textContent)[0]?.number || link.textContent.normalize("NFKC").match(/S?\d+(?:[.-]\d+)*/i)?.[0];
         if (number?.toUpperCase() !== reference.number) continue;
         const payload = resolveLinkPreviewPayload(link);
         if (payload) return payload;
       }
     }
-    const pages = state.data?.layout?.model?.pages || [];
     if (reference.kind === "citation") {
       const bibliography = SentenceHighlight.pdfBibliography(pages);
       if (book && !state.data?.layout?.nativePDF) {
@@ -10825,7 +10851,7 @@
     for (const page of pages) {
       const captions = page.blocks.filter(block => block.type === captionType);
       const caption = captions.find(block => {
-        const lead = SentenceHighlight.pdfReferences(String(block.text || ""))[0];
+        const lead = (book ? SentenceHighlight.bookReferences : SentenceHighlight.pdfReferences)(String(block.text || ""))[0];
         return lead?.kind === reference.kind && lead.number === reference.number && lead.start < 4;
       });
       if (!caption?.bbox) continue;
@@ -10834,6 +10860,11 @@
         Math.max(0, target.bbox[0] - block.bbox[2], block.bbox[0] - target.bbox[2]),
         Math.max(0, target.bbox[1] - block.bbox[3], block.bbox[1] - target.bbox[3])
       );
+      if (book && !isFigure && !state.data.layout.nativePDF) {
+        const table = page.blocks.filter(block => block.type === "table_body" && block.imageURL && block.bbox)
+          .sort((a, b) => distance(a, caption) - distance(b, caption))[0];
+        if (table) return { kind: "table", caption: text, imageURL: table.imageURL };
+      }
       if (isFigure) {
         const figure = page.blocks.filter(block => block.imageURL && block.bbox?.length === 4
           && ["image", "image_body", "chart_body"].includes(block.type))
@@ -10936,7 +10967,17 @@
       const content = document.createDocumentFragment();
       let imgEl = null;
       let fallback = null;
-      if (payload.kind === "citation") {
+      if (payload.kind === "section") {
+        const title = document.createElement("strong");
+        title.textContent = payload.title + " · 第" + payload.page + "页";
+        content.appendChild(title);
+        if (payload.excerpt) {
+          const excerpt = document.createElement("div");
+          excerpt.className = "layout-link-preview-citation";
+          safeSetElementHTML(excerpt, Markdown.renderInline(payload.excerpt));
+          content.appendChild(excerpt);
+        }
+      } else if (payload.kind === "citation") {
         for (const text of payload.entries) {
           const entry = document.createElement("div");
           entry.className = "layout-link-preview-citation";
@@ -11012,6 +11053,8 @@
         caption.textContent = payload.caption;
         content.appendChild(caption);
       }
+      // 章节摘录不需要交互，允许直接移到浮层下方的相邻引用。
+      card.style.pointerEvents = payload.kind === "section" ? "none" : "";
       card.replaceChildren(content);
       card.hidden = false;
       positionLinkPreviewCard(card, anchor, link);

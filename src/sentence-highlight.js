@@ -350,6 +350,18 @@
     return links;
   }
 
+  // 书页还需定位章节、附录及罗马数字图表，保留原文偏移供PDF坐标换算。
+  function bookReferences(text) {
+    const refs = pdfReferenceLinks(text);
+    const pattern = /\b(?:Sections?|Secs?\.?)\s+([IVXⅠ-Ⅻ]+|\d+(?:\.\d+)*)(?![a-z\d])|第\s*([IVXⅠ-Ⅻ]+|\d+(?:\.\d+)*|[一二三四五六七八九十]+)\s*[章节]|(?:\bAppendix\s+|附录\s*)([A-Z](?:\.\d+)?)(?![a-z\d])|(\btables?|\bfig(?:ure)?s?\.?|表|图)\s*([IVXⅠ-Ⅻ]+)(?![a-z\d])/gi;
+    for (const m of text.matchAll(pattern)) {
+      const kind = m[3] ? "appendix" : !m[4] ? "section" : /^(?:表|table)/i.test(m[4]) ? "table" : "figure";
+      const number = (m[1] || m[2] || m[3] || m[5]).normalize("NFKC").toUpperCase();
+      refs.push({ kind, number, start: m.index, end: m.index + m[0].length });
+    }
+    return refs;
+  }
+
   function pdfReferenceKeys(pages = []) {
     const keys = new Set([...pdfBibliography(pages).keys()].map(number => `citation:${number}`));
     for (const page of pages || []) {
@@ -729,5 +741,5 @@
     page.appendChild(overlay);
   }
 
-  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, pdfBoxRects, contains, lineRects, clear, paint, retheme };
+  global.LitMTrans.SentenceHighlight = { pairs, decodeEntities, nativeSentenceText, pdfReferences, pdfReferenceKeys, pdfReferenceLinks, bookReferences, pdfBibliography, pdfBibliographyBlocks, pdfBibliographyMarkers, textOffsets, textRange, relativeRects, pdfPageBox, pdfTextIndex, pdfContentIndex, pdfMatches, pdfParagraphMatches, pdfBoxRects, contains, lineRects, clear, paint, retheme };
 })(this);

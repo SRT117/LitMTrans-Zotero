@@ -7512,7 +7512,7 @@
         case "book-page-references": {
           const index = await this.bookSentenceIndex(runtime, readerState, translatedPane, payload.page, true);
           if (!index) return [];
-          const refs = SentenceHighlight.pdfReferenceLinks(index.text).map(ref => ({
+          const refs = SentenceHighlight.bookReferences(index.text).map(ref => ({
             ...ref, rects: index.rects(ref.start, ref.end)
           }));
           for (const { url, rect } of index.links) {
