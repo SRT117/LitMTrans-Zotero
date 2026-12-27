@@ -468,5 +468,5 @@
     }
   }
 
-  LitMTrans.PDFLinks = { comparisonNavigation, focusOriginalMedia, withDocument, readOriginal, readTranslation, addLinks, addOutline, pageFrame };
+  LitMTrans.PDFLinks = { anchorText, comparisonNavigation, focusOriginalMedia, withDocument, readOriginal, readTranslation, addLinks, addOutline, pageFrame };
 })(this);

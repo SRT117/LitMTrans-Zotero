@@ -7069,7 +7069,7 @@
       return doc;
     }
 
-    async bookSentenceIndex(runtime, readerState, translatedPane, page) {
+    async bookSentenceIndex(runtime, readerState, translatedPane, page, withLinks = false) {
       const target = translatedPane && runtime._bookTranslationTarget;
       const pdfWindow = readerState.pdfPreview?._internalReader?._primaryView?._iframeWindow;
       const cw = pdfWindow ? (pdfWindow.wrappedJSObject || pdfWindow) : null;
@@ -7086,7 +7086,18 @@
       if (!doc) return null;
       const cache = readerState.bookSentenceCache ||= new WeakMap();
       const cached = cache.get(doc);
-      if (cached?.page === page) return cached.index;
+      if (cached?.page === page && (!withLinks || cached.index.links)) return cached.index;
+
+      // 同一段提取逻辑也在PDF预览的独立窗口执行。
+      const readLinks = async (pdfPage, viewport) => {
+        const annotations = await pdfPage.getAnnotations({ intent: "display" });
+        return annotations.filter(a => a.subtype === "Link" && (a.url || a.dest)).map(a => {
+          const [x, y, r, b] = viewport.convertToViewportRectangle(a.rect);
+          return { url: a.url || "", rect: [Math.min(x, r) / viewport.width, Math.min(y, b) / viewport.height,
+            Math.max(x, r) / viewport.width, Math.max(y, b) / viewport.height] };
+        });
+      };
+      let links;
 
       let index = null;
       const pageNum = Math.trunc(Number(page));
@@ -7107,10 +7118,12 @@
               items.push({ str: "", hasEOL: true });
             }
           }
-          return JSON.stringify({ width: vp.width, height: vp.height, scale: vp.scale, items });
+          const links = ${withLinks} ? await (${readLinks})(p, vp).catch(() => []) : null;
+          return JSON.stringify({ width: vp.width, height: vp.height, scale: vp.scale, items, links });
         })()`);
         if (typeof raw === "string" && raw) {
           const data = JSON.parse(raw);
+          links = data.links;
           const viewport = {
             width: data.width,
             height: data.height,
@@ -7122,8 +7135,11 @@
       } else {
         const pdfPage = await doc.getPage(pageNum);
         const content = await pdfPage.getTextContent();
-        index = SentenceHighlight.pdfContentIndex(content.items, pdfPage.getViewport({ scale: 1 }), true);
+        const viewport = pdfPage.getViewport({ scale: 1 });
+        index = SentenceHighlight.pdfContentIndex(content.items, viewport, true);
+        if (withLinks) links = await readLinks(pdfPage, viewport).catch(() => []);
       }
+      if (index && links) index.links = links;
       if (index) cache.set(doc, { page, index });
       return index;
     }
@@ -7491,6 +7507,27 @@
           const pageCount = Number(doc?.numPages || 0);
           runtime._bookTranslationTarget = pageCount > 0 ? { kind: "file", filePath: printed.path, pageCount } : null;
           return { available: pageCount > 0, pageCount, path: printed.path, isStream };
+        }
+
+        case "book-page-references": {
+          const index = await this.bookSentenceIndex(runtime, readerState, translatedPane, payload.page, true);
+          if (!index) return [];
+          const refs = SentenceHighlight.pdfReferenceLinks(index.text).map(ref => ({
+            ...ref, rects: index.rects(ref.start, ref.end)
+          }));
+          for (const { url, rect } of index.links) {
+            if (url) {
+              refs.push({ kind: "url", url, rects: [rect] });
+              continue;
+            }
+            // 出版商常用内部链接标注无方括号的上标引用。
+            const label = PDFLinks.anchorText(index, rect);
+            if (/^\d+(?:[,–-]\d+)*$/.test(label)) {
+              const numbers = label.split(/[,–-]/);
+              refs.push({ kind: "citation", number: numbers[0], numbers, rects: [rect] });
+            }
+          }
+          return refs;
         }
 
         case "render-book-page": {

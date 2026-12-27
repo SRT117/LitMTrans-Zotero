@@ -6433,7 +6433,8 @@
     const totalWidth = comparingTable
       ? width + Number(state.previewTable.compareWidth || width)
       : width * (comparingImage ? 2 : 1);
-    const scale = Math.min(
+    const book = !state.previewTable && stage.closest?.('body.book-reader-open');
+    const scale = book ? Math.min(2, stage.clientWidth * .82 / totalWidth, stage.clientHeight * .8 / height) : Math.min(
       1,
       Math.max(.1, (stage.clientWidth - 34 - compareGap) / totalWidth),
       state.previewTable ? 1 : Math.max(.1, (stage.clientHeight - 34) / height)
@@ -9710,6 +9711,10 @@
     els["formula-preview-body"].innerHTML = Markdown.renderTeX(equation.body || previewTex, true);
     fitFormulaPreview();
     els["formula-preview-dialog"].showModal();
+    if (document.body.classList.contains("book-reader-open")) {
+      const body = els["formula-preview-body"];
+      applyFormulaPreviewTransform(Math.min(3, window.innerWidth * .78 / body.scrollWidth, window.innerHeight * .7 / body.scrollHeight));
+    }
     syncDeepSeekWebBounds();
   }
 
@@ -9906,11 +9911,15 @@
     return blocks.sort((a, b) => a.box[1] - b.box[1])[0]?.box;
   }
 
-  function previewBookMedia(event, image) {
-    if (activeBookReaderIsStream && event?.pane === "translation") return false;
-    const item = bookPageBlocks(event.page).find(({ block, box }) =>
+  function bookMediaAt(event) {
+    if (activeBookReaderIsStream && event.pane === "translation") return null;
+    return bookPageBlocks(event.page).find(({ block, box }) =>
       (block.kind === "formula" || block.type === "interline_equation" || block.type === "image" || block.imageURL)
       && SentenceHighlight.contains(box, event.point));
+  }
+
+  function previewBookMedia(event, image) {
+    const item = bookMediaAt(event);
     if (!item) return false;
     const { block } = item;
     if (block.kind === "formula" || block.type === "interline_equation") {
@@ -9946,7 +9955,12 @@
       getInfo: () => hostCall("book-reader-info", { isStream: activeBookReaderIsStream, layoutIdentity: layoutPDFExportIdentity() }),
       renderPage: payload => hostCall("render-book-page", payload),
       readingBox: bookReadingBox,
+      mediaAt: bookMediaAt,
       previewMedia: previewBookMedia,
+      references: (pane, page) => hostCall("book-page-references", { pane, page }),
+      showReference: detail => document.dispatchEvent(new CustomEvent("litmtrans-native-reference", {
+        detail: { ...detail, book: true }
+      })),
       highlight: async event => {
         if (!els["sentence-highlight-check"].checked) return;
         if (!state.data?.layout?.nativePDF) {
@@ -10720,7 +10734,7 @@
     const container = anchorElement?.closest?.("#reader-split, .reader-workspace")
       || document.getElementById("reader-split")
       || document.querySelector(".reader-workspace");
-    const containerRect = container?.getBoundingClientRect?.();
+    const containerRect = document.body.classList.contains("book-reader-open") ? null : container?.getBoundingClientRect?.();
     const minLeft = Math.max(margin, (containerRect?.left ?? 0) + margin);
     const maxRight = Math.min(window.innerWidth - margin, (containerRect?.right ?? window.innerWidth) - margin);
     const minTop = Math.max(margin, (containerRect?.top ?? 0) + margin);
@@ -10767,15 +10781,39 @@
     card.style.top = `${Math.round(top)}px`;
   }
 
-  function nativeReferencePayload({ pane, reference }) {
+  function nativeReferencePayload({ pane, reference, book }) {
+    if (book && reference.kind === "url") return { kind: "citation", entries: [reference.url] };
+    if (book && !state.data?.layout?.nativePDF && reference.kind !== "citation") {
+      const root = els[pane + "-pane"];
+      const links = root?.querySelectorAll(`a[data-layout-reference-kind="${reference.kind}"]`) || [];
+      for (const link of links) {
+        const number = link.textContent.normalize("NFKC").match(/S?\d+(?:[.-]\d+)*/i)?.[0];
+        if (number?.toUpperCase() !== reference.number) continue;
+        const payload = resolveLinkPreviewPayload(link);
+        if (payload) return payload;
+      }
+    }
     const pages = state.data?.layout?.model?.pages || [];
     if (reference.kind === "citation") {
       const bibliography = SentenceHighlight.pdfBibliography(pages);
+      if (book && !state.data?.layout?.nativePDF) {
+        for (const { block } of SentenceHighlight.pdfBibliographyBlocks(pages)) {
+          const match = block.text.match(/^\s*<sup>(\d+)<\/sup>(.*)/s);
+          if (match) bibliography.set(match[1], `[${match[1]}] ${SentenceHighlight.decodeEntities(match[2].replace(/<[^>]+>/g, ""))}`);
+        }
+      }
       const entries = (reference.numbers || [reference.number]).map(number => bibliography.get(number)).filter(Boolean);
       return entries.length ? { kind: "citation", entries } : null;
     }
     if (reference.kind === "equation") {
       for (const page of pages) {
+        if (book && !state.data?.layout?.nativePDF) {
+          for (const block of page.blocks) {
+            if (block.kind !== "formula") continue;
+            const { number, body } = splitTeXEquationTag(block.formulas?.[0] || block.text);
+            if (number === reference.number) return { kind: "equation", equations: [{ number: `(${number})`, tex: body }] };
+          }
+        }
         const equation = page.blocks.find(block => block.type === "interline_equation" && block.imageURL
           && block.equationNumber === reference.number);
         if (equation) return { kind: "equation", equations: [{ number: `(${reference.number})`, imageURL: equation.imageURL }] };
@@ -10925,8 +10963,8 @@
             eqImg.alt = item.number || "";
             eqImg.src = item.imageURL;
             eqImg.addEventListener("load", () => {
-              if (currentSerial === serial && !card.hidden && activeLink?.isConnected) {
-                positionLinkPreviewCard(card, activeLink.getBoundingClientRect(), activeLink);
+              if (currentSerial === serial && !card.hidden) {
+                positionLinkPreviewCard(card, activeLink?.getBoundingClientRect() || anchor, activeLink);
               }
             }, { once: true });
             row.appendChild(eqImg);
@@ -10994,6 +11032,7 @@
     let nativeDocumentKey = "";
     document.addEventListener("litmtrans-native-reference", event => {
       const detail = event.detail;
+      if (!detail?.book && document.body.classList.contains("book-reader-open")) return;
       const payload = detail?.reference && nativeReferencePayload(detail);
       if (!payload) {
         if (!activeLink) scheduleHide();
@@ -14911,6 +14950,20 @@
         event
       );
     }, { passive: false });
+    // 书页浮层保留拖动和滚轮，轻点内容外的空白才关闭。
+    for (const [viewport, content] of [[formulaViewport, els["formula-preview-body"]], [previewStage, els["image-preview-image"]]]) {
+      let blank;
+      viewport.addEventListener("pointerdown", event => {
+        blank = document.body.classList.contains("book-reader-open") && event.button === 0
+          && !content.contains(event.target) ? event : null;
+      });
+      viewport.addEventListener("pointerup", event => {
+        if (blank && Math.hypot(event.clientX - blank.clientX, event.clientY - blank.clientY) < 5) {
+          viewport.closest("dialog").close();
+        }
+        blank = null;
+      });
+    }
     let formulaDragging = false;
     let formulaStartX = 0;
     let formulaStartY = 0;

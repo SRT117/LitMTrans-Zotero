@@ -10,7 +10,7 @@
   const TURN_MS = 620;
   const SEG_X = 48;
   const SEG_Y = 16;
-  const SHOW_THROUGH = 0.052;
+  const SHOW_THROUGH = 0.016;
 
   let threePromise = null;
   function loadThree() {
@@ -49,22 +49,22 @@
   function pageArchZ(u, flatness) {
     const k = 1 - clamp(flatness, 0, 1);
     if (k <= 0.001) return 0;
-    const base = 0.042 * (1 - Math.exp(-11.5 * u));
-    const swell = 0.032 * Math.sin(Math.PI * u) * (1 - 0.15 * u);
+    const base = 0.048 * (1 - Math.exp(-15 * u));
+    const swell = 0.016 * Math.sin(Math.PI * u) * (1 - 0.15 * u);
     return (base + swell) * k;
   }
 
   function pageArchSlope(u, flatness) {
     const k = 1 - clamp(flatness, 0, 1);
     if (k <= 0.001) return 0;
-    return (0.042 * 11.5 * Math.exp(-11.5 * u)
-      + 0.032 * (Math.PI * Math.cos(Math.PI * u) * (1 - 0.15 * u) - 0.15 * Math.sin(Math.PI * u))) * k;
+    return (0.048 * 15 * Math.exp(-15 * u)
+      + 0.016 * (Math.PI * Math.cos(Math.PI * u) * (1 - 0.15 * u) - 0.15 * Math.sin(Math.PI * u))) * k;
   }
 
   // 结合书脊环境光遮蔽与左上柔光曲面法线，形成自然立体的纸面明暗
   function pageShade(u, flatness, sign = 1) {
     const k = 1 - clamp(flatness, 0, 1);
-    const gutter = 0.28 * Math.pow(1 - u, 18) + 0.095 * Math.pow(1 - u, 4.5);
+    const gutter = 0.08 * Math.pow(1 - u, 12);
     const edge = 0.018 * Math.pow(u, 10);
     const dzdu = pageArchSlope(u, flatness);
     const nx = -sign * dzdu;
@@ -90,16 +90,16 @@
     ctx.fillRect(0, 0, c.width, c.height);
     let seed = 1337;
     const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-    const count = 56;
+    const count = 6;
     for (let i = 0; i < count; i++) {
-      const shade = Math.round(212 + rand() * 28);
+      const shade = Math.round(180 + rand() * 42);
       ctx.fillStyle = `rgb(${shade},${shade - 3},${shade - 8})`;
       if (vertical) {
         const x = (i / count) * c.width;
-        ctx.fillRect(x, 0, Math.max(1, c.width / count * 0.58), c.height);
+        ctx.fillRect(x, 0, Math.max(1, c.width / count * 0.32), c.height);
       } else {
         const y = (i / count) * c.height;
-        ctx.fillRect(0, y, c.width, Math.max(1, c.height / count * 0.58));
+        ctx.fillRect(0, y, c.width, Math.max(1, c.height / count * 0.32));
       }
     }
     // 书口从上缘到底板方向柔和变暗，增强纸叠厚度感
@@ -122,7 +122,7 @@
   function createClothTexture(THREE, dark = false) {
     const c = makeCanvas(128, 128);
     const ctx = c.getContext("2d");
-    ctx.fillStyle = dark ? "#3f3d39" : "#a8a59e";
+    ctx.fillStyle = dark ? "#223033" : "#244542";
     ctx.fillRect(0, 0, 128, 128);
     let seed = 4201;
     const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
@@ -150,9 +150,9 @@
     return tex;
   }
 
-  // 程序化纹理：256×256 无缝道林纸微纤维颗粒（中心值 128，在片元中温和调制纸白）
+  // 程序化生成可平铺的纸面纹理。
   function createPaperGrainTexture(THREE, maxAnisotropy = 4) {
-    const size = 256;
+    const size = 512;
     const c = makeCanvas(size, size);
     const ctx = c.getContext("2d");
     const img = ctx.createImageData(size, size);
@@ -178,15 +178,27 @@
       const b = lerp(coarse[y1 * coarseN + x0], coarse[y1 * coarseN + x1], sx);
       return lerp(a, b, sy);
     };
+    // 在可平铺的高度图上铺入长短、方向各异的纸纤维。
+    const height = new Float32Array(size * size);
+    const index = (x, y) => ((y + size) % size) * size + (x + size) % size;
+    for (let i = 0; i < 26000; i++) {
+      const x = rand() * size, y = rand() * size;
+      const angle = rand() * Math.PI;
+      const dx = Math.cos(angle), dy = Math.sin(angle) * 0.72;
+      const length = 3 + rand() ** 3 * 17;
+      const relief = (rand() - 0.5) * 1.8;
+      for (let j = 0; j < length; j++) {
+        height[index(Math.floor(x + dx * j), Math.floor(y + dy * j))] += relief * Math.sin(Math.PI * j / length);
+      }
+    }
+    // 分通道保存颗粒、纸浆浓淡和左上方侧光下的纤维明暗。
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
-        const fine = (rand() - 0.5) * 26;
-        const pulp = sampleCoarse(x, y) * 24;
-        // 极轻微的横纵抄纸纤维纹理
-        const fiber = Math.sin((y + x * 0.15) * 0.785) * 2.5;
-        const v = clamp(Math.round(128 + fine + pulp + fiber), 92, 164);
         const idx = (y * size + x) * 4;
-        data[idx] = data[idx + 1] = data[idx + 2] = v;
+        const slope = height[index(x - 1, y - 1)] - height[index(x + 1, y + 1)];
+        data[idx] = rand() * 255;
+        data[idx + 1] = 128 + sampleCoarse(x, y) * 220;
+        data[idx + 2] = 128 + slope * 115;
         data[idx + 3] = 255;
       }
     }
@@ -234,21 +246,22 @@
 
   // 程序化纹理：柔和桌面背景（根据当前主题色动态生成）
   function createDeskTexture(THREE, theme) {
-    const c = makeCanvas(512, 512);
+    const c = makeCanvas(1536, 1536);
     const ctx = c.getContext("2d");
-    const grad = ctx.createRadialGradient(246, 224, 30, 256, 256, 390);
+    ctx.scale(3, 3);
+    const grad = ctx.createRadialGradient(130, 140, 10, 172, 170, 420);
     const dark = Boolean(theme?.dark);
-    const base = theme?.deskRgb || (dark ? [36, 35, 33] : [235, 233, 228]);
-    grad.addColorStop(0, rgbCss(shiftRgb(base, dark ? 12 : 11)));
+    const base = theme?.deskRgb || (dark ? [36, 35, 33] : [154, 164, 157]);
+    grad.addColorStop(0, rgbCss(shiftRgb(base, dark ? 12 : 24)));
     grad.addColorStop(0.65, rgbCss(base));
-    grad.addColorStop(1, rgbCss(shiftRgb(base, dark ? -10 : -15)));
+    grad.addColorStop(1, rgbCss(shiftRgb(base, dark ? -10 : -30)));
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 512);
     let seed = 9187;
     const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
-    ctx.fillStyle = dark ? "rgba(255,255,255,0.012)" : "rgba(40,36,30,0.014)";
-    for (let i = 0; i < 6000; i++) {
-      ctx.fillRect(Math.floor(rand() * 512), Math.floor(rand() * 512), 1, 1);
+    ctx.fillStyle = dark ? "rgba(255,255,255,0.022)" : "rgba(40,36,30,0.045)";
+    for (let i = 0; i < 48000; i++) {
+      ctx.fillRect(rand() * 512, rand() * 512, 0.75, 0.35);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -267,9 +280,9 @@
       ctx.fillRect(x, y, w, h);
       ctx.restore();
     };
-    drawSoft(36, 34, 440, 196, 26, 0.22);
-    drawSoft(48, 42, 416, 178, 9, 0.26);
-    drawSoft(54, 47, 404, 168, 3, 0.16);
+    drawSoft(50, 25, 412, 206, 12, 0.26);
+    drawSoft(51, 26, 410, 204, 4, 0.36);
+    drawSoft(52, 26, 408, 204, 1.5, 0.42);
     const g = ctx.createLinearGradient(236, 0, 276, 0);
     g.addColorStop(0, "rgba(0,0,0,0)");
     g.addColorStop(0.5, "rgba(0,0,0,0.18)");
@@ -294,73 +307,79 @@
       ctx.fillText(labelText, c.width / 2, c.height / 2);
     }
     const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.colorSpace = THREE.NoColorSpace;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
     return tex;
   }
 
-  // 共享着色的实时状态与纸张纤维纹理：
-  // 依托硬件 SRGB8_ALPHA8 线性采样与 16x 各向异性过滤，单次主采样锁定清晰 Mip Level 0；
-  // 静止时在感知空间做极克制无光晕限幅去糊，彻底消除双重模糊，同时保留哑光纸纤维与背面柔和透印。
   const pageInMotion = { value: false };
   const pageFlatness = { value: 0 };
   const paperGrainUniform = { value: null };
 
-  function attachPrintedPageShader(material, blankTex) {
+  function attachPrintedPageShader(material, blankTex, left) {
     const uniforms = {
       backMap: { value: blankTex },
       showThrough: { value: 0 }
     };
     material.userData.pageUniforms = uniforms;
-    material.customProgramCacheKey = () => "litmtrans-printed-page-v3";
+    material.customProgramCacheKey = () => "litmtrans-printed-page-v5";
     material.onBeforeCompile = (shader) => {
+      shader.uniforms.leftPage = { value: left };
       shader.uniforms.pageInMotion = pageInMotion;
       shader.uniforms.pageFlatness = pageFlatness;
       shader.uniforms.paperGrain = paperGrainUniform;
       shader.uniforms.backMap = uniforms.backMap;
       shader.uniforms.showThrough = uniforms.showThrough;
       shader.fragmentShader = [
+        "uniform bool leftPage;",
         "uniform bool pageInMotion;",
         "uniform float pageFlatness;",
         "uniform sampler2D paperGrain;",
         "uniform sampler2D backMap;",
         "uniform float showThrough;",
         shader.fragmentShader.replace("#include <map_fragment>", `
-          // 硬件 SRGB8_ALPHA8 采样返回线性空间颜色；主采样直接锁定清晰 Level 0，不做模糊均值
-          vec3 lin = texture2D(map, vMapUv, pageInMotion ? -0.25 : -0.55).rgb;
-          if (!pageInMotion) {
-            vec2 dx = dFdx(vMapUv);
-            vec2 dy = dFdy(vMapUv);
-            vec3 cp = sqrt(max(lin, vec3(0.0)));
-            vec3 np = sqrt(max(texture2D(map, vMapUv - dy, -0.55).rgb, vec3(0.0)));
-            vec3 sp = sqrt(max(texture2D(map, vMapUv + dy, -0.55).rgb, vec3(0.0)));
-            vec3 wp = sqrt(max(texture2D(map, vMapUv - dx, -0.55).rgb, vec3(0.0)));
-            vec3 ep = sqrt(max(texture2D(map, vMapUv + dx, -0.55).rgb, vec3(0.0)));
-            vec3 mn = min(cp, min(min(np, sp), min(wp, ep)));
-            vec3 mx = max(cp, max(max(np, sp), max(wp, ep)));
-            vec3 avg = (np + sp + wp + ep) * 0.25;
-            float localC = max(mx.r - mn.r, max(mx.g - mn.g, mx.b - mn.b));
-            // 仅抵消透视重采样造成的微弱发软；上界锁死 mx 零白边光晕，下界微幅恢复细笔画墨色
-            float k = 0.42 * smoothstep(0.04, 0.24, localC);
-            vec3 sharp = clamp(cp + (cp - avg) * k, max(vec3(0.0), mn - vec3(0.10)), mx);
-            lin = sharp * sharp;
+          // 静止时在一个屏幕像素内分四点采样，按覆盖面积保留细笔画。
+          vec3 cp;
+          if (pageInMotion) {
+            cp = texture2D(map, vMapUv, -0.25).rgb;
+          } else {
+            vec2 dx = dFdx(vMapUv) * 0.25;
+            vec2 dy = dFdy(vMapUv) * 0.25;
+            cp = 0.25 * (
+              texture2D(map, vMapUv - dx - dy, -1.5).rgb +
+              texture2D(map, vMapUv + dx - dy, -1.5).rgb +
+              texture2D(map, vMapUv - dx + dy, -1.5).rgb +
+              texture2D(map, vMapUv + dx + dy, -1.5).rgb
+            );
           }
+          // 还原线性颜色后再叠加纸纹和光照。
+          vec3 lin = mix(pow((cp + 0.055) / 1.055, vec3(2.4)), cp / 12.92, lessThanEqual(cp, vec3(0.04045)));
           // 背面透印：水平镜像并借高 Mip 级实现纸张散射模糊，放大精读时自动淡出
-          if (showThrough > 0.001) {
+          if (pageInMotion && showThrough > 0.001) {
             vec2 backUv = vec2(1.0 - vMapUv.x, vMapUv.y);
-            vec3 backLin = texture2D(backMap, backUv, 2.35).rgb;
-            vec3 backPer = sqrt(max(backLin, vec3(0.0)));
+            vec3 backPer = texture2D(backMap, backUv, 2.35).rgb;
             float backInk = clamp(1.0 - dot(backPer, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
             float bleed = smoothstep(0.08, 0.72, backInk) * showThrough * (1.0 - 0.85 * pageFlatness);
             lin *= 1.0 - bleed * vec3(1.9, 1.85, 1.78);
           }
-          // 纸张微纤维质感：仅调制纸白亮部，保留黑色文字清晰度
-          float paperLum = dot(sqrt(max(lin, vec3(0.0))), vec3(0.299, 0.587, 0.114));
-          float grain = (texture2D(paperGrain, vMapUv * vec2(4.6, 6.5)).r - 0.5) * 0.12;
-          float grainMask = smoothstep(0.32, 0.92, paperLum) * mix(1.0, 0.40, pageFlatness);
-          lin = clamp(lin + vec3(grain * grainMask), 0.0, 1.0);
+          // 纸纹随纸面移动，油墨区不叠加颗粒。
+          vec2 paperUv = vMapUv * vec2(1.72, 2.36) + (leftPage ? vec2(0.31, 0.57) : vec2(0.0));
+          vec3 fiber = texture2D(paperGrain, paperUv).rgb - 0.5;
+          float pulp = texture2D(paperGrain, paperUv * 0.37).g - 0.5;
+          float grain = dot(fiber, vec3(0.067, 0.047, 0.11)) + pulp * 0.056;
+          float paper = smoothstep(0.58, 0.97, min(cp.r, min(cp.g, cp.b)));
+          lin *= 1.0 + grain * paper * (1.0 - 0.45 * pageFlatness);
+
+          // 中缝由贴合处的窄暗线、背光页投影和迎光页反光组成。
+          float u = leftPage ? 1.0 - vMapUv.x : vMapUv.x;
+          float fold = 1.0 - pageFlatness;
+          float d = u / (1.0 + 0.11 * pulp + 0.045 * sin(vMapUv.y * 13.0));
+          float contact = 0.74 * exp(-d * 680.0);
+          float shade = leftPage ? 0.48 * exp(-d * 60.0) : 0.33 * exp(-d * 115.0);
+          float rim = (leftPage ? 0.025 : 0.068) * exp(-abs(d - 0.018) * 86.0);
+          lin *= 1.0 - fold * (contact + shade - contact * shade - rim) * vec3(0.96, 1.0, 1.045);
           diffuseColor.rgb *= lin;
         `)
       ].join("\n");
@@ -428,6 +447,7 @@
       this.lastTime = 0;
 
       // 纹理缓存与渲染队列（可见双页支持双路并发，后台预取保持单路）
+      this.hoverPages = new Map();
       this.texCache = new Map(); // key -> { tex, width, bytes, usedAt }
       this.renderQueue = [];
       this.activeWorkers = 0;
@@ -504,8 +524,15 @@
       window.addEventListener("pointercancel", this._onPointerUpBound);
       this.canvasHost.addEventListener("click", e => {
         if (this.dragMoved || e.detail > 1 || this.turnAnim) return;
-        void this.highlightPage(this.pageHit(e));
+        const hit = this.pageHit(e);
+        if (hit && this.callbacks.previewMedia?.(this.pageLocation(hit), hit.object.material.map.image)) {
+          this.clearHighlight();
+          return;
+        }
+        void this.highlightPage(hit);
       });
+      this.canvasHost.addEventListener("pointermove", e => this.scheduleHover(e));
+      this.canvasHost.addEventListener("pointerleave", () => this.clearHover());
       this.canvasHost.addEventListener("dblclick", e => this.onDoubleClick(e));
       overlay.addEventListener("contextmenu", e => {
         if ((e.button !== 2 && !(e.button === 0 && e.ctrlKey)) || !e.target.closest(".book-reader-stage, .book-reader-zone")) return;
@@ -644,6 +671,7 @@
     close() {
       if (!this.opened) return { currentPage: this.currentPage };
       this.opened = false;
+      this.hoverPages.clear();
       clearTimeout(this.controlsTimer);
       this.clearHighlight();
       this.dragging = this.dragMoved = false;
@@ -725,7 +753,7 @@
       this.scene = scene;
       this.refreshTheme();
 
-      const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.02, 40);
+      const camera = new THREE.PerspectiveCamera(14, 16 / 9, 0.02, 40);
       this.camera = camera;
       this.ray = new THREE.Raycaster();
       this.focusPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
@@ -746,7 +774,7 @@
       const deskGeo = new THREE.PlaneGeometry(18, 12);
       const deskMat = new THREE.MeshBasicMaterial({ map: this.deskTex });
       this.deskMesh = new THREE.Mesh(deskGeo, deskMat);
-      this.deskMesh.position.z = -0.14;
+      this.deskMesh.position.z = -0.20;
       scene.add(this.deskMesh);
 
       const shadowMat = new THREE.MeshBasicMaterial({ map: createShadowTexture(THREE), transparent: true, depthWrite: false });
@@ -793,7 +821,7 @@
       this.turnFrontMat = new THREE.MeshBasicMaterial({ map: this.blankTex, vertexColors: true, side: THREE.FrontSide });
       this.turnBackMat = new THREE.MeshBasicMaterial({ map: this.blankTex, vertexColors: true, side: THREE.FrontSide });
       for (const material of [this.leftMat, this.rightMat, this.turnFrontMat, this.turnBackMat]) {
-        attachPrintedPageShader(material, this.blankTex);
+        attachPrintedPageShader(material, this.blankTex, material === this.leftMat || material === this.turnBackMat);
       }
       this.turnFrontMesh = new THREE.Mesh(this.createTurnLeafSideGeometry(false), this.turnFrontMat);
       this.turnBackMesh = new THREE.Mesh(this.createTurnLeafSideGeometry(true), this.turnBackMat);
@@ -816,21 +844,21 @@
         const lum = rgbLum(paperRgb);
         const dark = lum < 0.35;
         // 桌面底色略深于纸面，突出书本层次；深色/护眼主题下柔和协调纸面色
-        const deskRgb = dark ? shiftRgb(paperRgb, -6) : shiftRgb(paperRgb, -20);
+        const deskRgb = dark ? shiftRgb(paperRgb, -6) : paperRgb.map((v, i) => Math.round(lerp([154, 164, 157][i], v - 85, 0.3)));
         const pageTint = dark
           ? 0xdcd9d0
           : (Math.abs(paperRgb[0] - paperRgb[2]) > 8 || paperRgb[1] - paperRgb[0] > 8
             ? ((clamp(Math.round(lerp(250, paperRgb[0], 0.42)), 205, 252) << 16)
               | (clamp(Math.round(lerp(248, paperRgb[1], 0.42)), 205, 250) << 8)
               | clamp(Math.round(lerp(243, paperRgb[2], 0.42)), 200, 246))
-            : 0xf9f7f2);
+            : 0xfbfaf6);
         return { dark, deskRgb, pageTint, bgHex: (deskRgb[0] << 16) | (deskRgb[1] << 8) | deskRgb[2] };
       }
-      const deskRgb = sysDark ? [36, 35, 33] : [235, 233, 228];
+      const deskRgb = sysDark ? [36, 35, 33] : [154, 164, 157];
       return {
         dark: sysDark,
         deskRgb,
-        pageTint: sysDark ? 0xdcd9d0 : 0xf9f7f2,
+        pageTint: sysDark ? 0xdcd9d0 : 0xfbfaf6,
         bgHex: (deskRgb[0] << 16) | (deskRgb[1] << 8) | deskRgb[2]
       };
     }
@@ -1095,7 +1123,7 @@
           bPos[k3 + 2] = z - nz * halfThick;
 
           // 书脊沟槽柔和 AO
-          const spineAO = 1 - (0.28 * Math.pow(1 - u, 18) + 0.095 * Math.pow(1 - u, 4.5)) * (1 - this.flatness * 0.45);
+          const spineAO = 1 - (0.08 * Math.pow(1 - u, 12)) * (1 - this.flatness * 0.45);
           // 正面与背面分别按各自真实法线受光，背面附加柔和透射环境光避免死黑
           const dotF = nx * lightX + ny * lightY + nz * lightZ;
           const dynFront = spineAO * (0.76 + 0.25 * clamp(dotF, 0, 1) + 0.05 * clamp(-dotF, 0, 1));
@@ -1141,7 +1169,9 @@
         const x = sign * this.pageWidth * u;
         const row = fore && !i ? -y : y;
         pos.setXYZ(i * 2, x, row, pageArchZ(u, this.flatness) - 0.0005);
-        pos.setXYZ(i * 2 + 1, x, row, bottomZ);
+        // 下层纸张向外微展，俯视时仍能看到书口层次。
+        const spread = 0.012 - bottomZ * 0.12;
+        pos.setXYZ(i * 2 + 1, x * (1 + spread), row + Math.sign(row) * 0.012 * u, bottomZ);
       }
       pos.needsUpdate = true;
       geo.boundingSphere = null;
@@ -1159,8 +1189,8 @@
       const flatScale = 1 - this.flatness * 0.65;
       const leftH = Math.max(0.016, maxStack * (0.18 + 0.82 * ratio)) * flatScale;
       const rightH = Math.max(0.016, maxStack * (0.18 + 0.82 * (1 - ratio))) * flatScale;
-      const boardPadX = 0.068;
-      const boardPadY = 0.052;
+      const boardPadX = 0.023;
+      const boardPadY = 0.022;
       const boardZ = -Math.max(leftH, rightH) - 0.016;
       const stackBottomZ = boardZ + 0.0095;
 
@@ -1176,30 +1206,31 @@
       // 硬壳封面（略宽于纸页以露出包边与衬纸）
       const bw = w + boardPadX;
       const bh = h + boardPadY * 2;
+      const coverY = 0.006 * (1 - this.flatness);
       this.boardLeft.scale.set(bw, bh, 0.9);
-      this.boardLeft.position.set(-bw / 2 - 0.006, 0, boardZ);
+      this.boardLeft.position.set(-bw / 2 - 0.006, coverY, boardZ);
 
       this.boardRight.scale.set(bw, bh, 0.9);
-      this.boardRight.position.set(bw / 2 + 0.006, 0, boardZ);
+      this.boardRight.position.set(bw / 2 + 0.006, coverY, boardZ);
 
       this.spineBar.scale.set(0.875, bh, 0.020 / 0.022);
-      this.spineBar.position.set(0, 0, boardZ - 0.002);
+      this.spineBar.position.set(0, coverY, boardZ - 0.002);
 
-      this.endLeft.scale.set(bw - 0.028, bh - 0.032, 1);
-      this.endLeft.position.set(-bw / 2 - 0.006, 0, boardZ + 0.0095);
+      this.endLeft.scale.set(bw - 0.009, bh - 0.010, 1);
+      this.endLeft.position.set(-bw / 2 - 0.006, coverY, boardZ + 0.0095);
 
-      this.endRight.scale.set(bw - 0.028, bh - 0.032, 1);
-      this.endRight.position.set(bw / 2 + 0.006, 0, boardZ + 0.0095);
+      this.endRight.scale.set(bw - 0.009, bh - 0.010, 1);
+      this.endRight.position.set(bw / 2 + 0.006, coverY, boardZ + 0.0095);
 
-      this.shadowMesh.scale.set(bw * 2.18 / 2.5, bh * 1.18 / 1.8, 1);
-      this.shadowMesh.position.set(0, -0.028, boardZ - 0.020);
+      this.shadowMesh.scale.set(bw * 2.54 / 2.5, bh * 1.26 / 1.8, 1);
+      this.shadowMesh.position.set(0.006, -0.010, boardZ - 0.012);
 
       this.invalidate();
     }
 
     fitHeight() {
       const { width, height } = this.renderer.domElement;
-      return Math.max(this.pageAspect + 0.185, 2.22 * height / width);
+      return Math.max(this.pageAspect + 0.058, 2.10 * height / width);
     }
 
     updateCamera() {
@@ -1208,7 +1239,7 @@
       this.camera.aspect = canvas.width / canvas.height;
       const baseDist = this.fitHeight() / (2 * Math.tan(this.camera.fov * Math.PI / 360));
       const dist = baseDist / this.zoom;
-      const tiltY = -baseDist * 0.155 * (1 - smoothstep(1, 1.65, this.zoom));
+      const tiltY = -baseDist * 0.105 * (1 - smoothstep(1, 1.65, this.zoom));
 
       this.camera.position.set(this.panX, this.panY + tiltY, dist);
       this.camera.lookAt(this.panX, this.panY, 0);
@@ -1228,9 +1259,9 @@
       }
 
       if (this.deskMesh) {
-        const s = Math.max(baseDist * 8, 48);
+        const s = this.fitHeight() * Math.max(1, this.camera.aspect) * 1.16 / Math.min(1, this.zoom);
         this.deskMesh.scale.set(s / 18, s / 12, 1);
-        this.deskMesh.position.set(this.panX, this.panY, -0.18);
+        this.deskMesh.position.set(this.panX, this.panY, -0.20);
       }
     }
 
@@ -1471,9 +1502,9 @@
     pagePixelWidth() {
       const baseHeight = this.fullPixelHeight > 1 ? this.fullPixelHeight : this.renderer.domElement.height;
       const fit = baseHeight / this.fitHeight();
-      // 精准贴合屏幕物理像素的 ~1.45x，配合 -0.55 bias 稳稳命中无损 PNG 的纯净 Mip Level 0
-      const sampling = lerp(1.50, 1.40, smoothstep(1.2, 2.2, this.targetZoom));
-      const width = Math.ceil(fit * this.targetZoom * sampling / 128) * 128;
+      // 双页小字提高源图采样率，放大时沿用原有显存预算。
+      const sampling = Math.max(2.6, 1.4 * this.targetZoom);
+      const width = Math.ceil(fit * sampling / 128) * 128;
       return Math.min(clamp(width, 1152, this.maxPageWidth), Math.floor(this.maxTexSize / Math.max(1, this.pageAspect)));
     }
 
@@ -1548,6 +1579,9 @@
     }
 
     requestSpreadTextures(spread, width) {
+      for (const key of this.hoverPages.keys()) {
+        if (![spread.left, spread.right].some(s => this.cacheKey(s.pane, s.page) === key)) this.hoverPages.delete(key);
+      }
       this.renderQueue.length = 0;
       const slots = [spread.left, spread.right].filter(s => s.page > 0);
       for (const s of slots) this.enqueueRender(s.pane, s.page, width, true);
@@ -1646,7 +1680,7 @@
         }
 
         const tex = new this.THREE.Texture(img);
-        tex.colorSpace = this.THREE.SRGBColorSpace;
+        tex.colorSpace = this.THREE.NoColorSpace;
         tex.generateMipmaps = true;
         tex.minFilter = this.THREE.LinearMipmapLinearFilter;
         tex.magFilter = this.THREE.LinearFilter;
@@ -1728,6 +1762,7 @@
     }
 
     scheduleHighResRefresh() {
+      this.clearHover();
       clearTimeout(this.highResTimer);
       this.highResTimer = setTimeout(() => {
         this.highResTimer = null;
@@ -1784,12 +1819,52 @@
       this.zoomAt(factor, event.clientX, event.clientY);
     }
 
+    clearHover() {
+      clearTimeout(this.hoverTimer);
+      this.hoverTimer = null;
+      this.canvasHost.style.cursor = "";
+      if (this.hoverRef) this.callbacks.showReference(null);
+      this.hoverRef = null;
+    }
+
+    scheduleHover(event) {
+      if (this.dragging || this.turnAnim || !this.callbacks.references) return;
+      clearTimeout(this.hoverTimer);
+      const { clientX, clientY } = event;
+      const timer = this.hoverTimer = setTimeout(async () => {
+        const hit = this.pageHit({ clientX, clientY });
+        const location = hit && this.pageLocation(hit);
+        if (!location?.page) return this.clearHover();
+        const { pane, page, point } = location;
+        const media = this.callbacks.mediaAt(location);
+        this.canvasHost.style.cursor = media ? "zoom-in" : "";
+        if (media) {
+          if (this.hoverRef) this.callbacks.showReference(null);
+          this.hoverRef = null;
+          return;
+        }
+        // 只保留当前跨页的链接坐标，静止悬停不启动渲染循环。
+        const key = this.cacheKey(pane, page);
+        if (!this.hoverPages.has(key)) {
+          this.hoverPages.set(key, this.callbacks.references(pane, page).catch(() => []));
+        }
+        const links = await this.hoverPages.get(key);
+        if (this.hoverTimer !== timer) return;
+        const ref = links.find(item => item.rects.some(rect =>
+          global.LitMTrans.SentenceHighlight.contains(rect, point, .002)));
+        if (ref === this.hoverRef) return;
+        this.hoverRef = ref;
+        this.callbacks.showReference(ref ? { pane, reference: { ...ref,
+          anchor: { left: clientX, right: clientX, top: clientY - 6, bottom: clientY + 6 } } } : null);
+      }, 100);
+    }
+
     onDoubleClick(event) {
       if (this.dragMoved || this.turnAnim) return;
       this.clearHighlight();
       const hit = this.pageHit(event);
       const location = hit && this.pageLocation(hit);
-      if (location?.page && this.callbacks.previewMedia?.(location, hit.object.material.map.image)) return;
+
       if (this.columnView || this.targetZoom >= 2.1) return this.resetView();
       const box = location?.page && this.callbacks.readingBox?.(location.page, location.point, location.pane);
       if (!box) return this.zoomAt(2.15 / this.targetZoom, event.clientX, event.clientY);
@@ -1807,6 +1882,7 @@
     }
 
     clearHighlight() {
+      this.clearHover();
       this.highlightRequest++;
       if (!this.highlightMesh) return;
       this.bookGroup.remove(this.highlightMesh);
@@ -1877,6 +1953,7 @@
 
     onPointerDown(event) {
       if (event.button !== 0 || !this.camera || !this.opened) return;
+      this.clearHover();
       this.dragging = true;
       this.dragMoved = false;
       this.dragStartX = event.clientX;

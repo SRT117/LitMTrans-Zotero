@@ -1681,11 +1681,42 @@ button.chat-document-record:hover { border-color: var(--accent); background: var
 .book-ui-hidden:not(.book-ui-focused) .book-reader-tray { opacity: 0; }
 .book-ui-hidden:not(.book-ui-focused) .book-reader-topbar .book-reader-cap,
 .book-ui-hidden:not(.book-ui-focused) .book-reader-tray { pointer-events: none; }
-body.book-reader-open .image-preview-dialog,
-body.book-reader-open .formula-preview-dialog {
-  left: 50%;
+body.book-reader-open .image-preview-dialog {
+  inset: 0;
+  transform: none;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   --sidebar-width: 0px;
 }
+body.book-reader-open .image-preview-dialog::backdrop {
+  background: radial-gradient(ellipse, rgba(13, 20, 20, .95), rgba(10, 15, 15, .82));
+  backdrop-filter: blur(4px);
+}
+body.book-reader-open .image-preview-toolbar { display: none; }
+body.book-reader-open :is(.image-preview-stage, .formula-preview-viewport) {
+  height: 100%;
+  scrollbar-width: none;
+  cursor: zoom-out;
+}
+body.book-reader-open :is(.image-preview-images, .formula-preview-body) { cursor: grab; }
+body.book-reader-open .formula-preview-stage { width: max-content; padding: 0; }
+body.book-reader-open .formula-preview-viewport { grid-template-columns: minmax(0, 1fr); }
+body.book-reader-open .layout-link-preview {
+  border: 0;
+  padding: 12px;
+  background: #fbfaf6;
+  --ink: #222824;
+  --ink-2: #53625d;
+  color: var(--ink);
+  box-shadow: 0 4px 24px #12201d38;
+}
+body.book-reader-open .layout-link-preview-image,
+body.book-reader-open .layout-link-preview-equation-row { border: 0; background: transparent; }
 
 .book-reader-zone {
   position: absolute;
