@@ -18,6 +18,13 @@
   });
 
   LitMTrans.ReleaseNotes = Object.freeze({
+    "2.1.11": Object.freeze({
+      title: "LitMTrans 2.1.11",
+      entries: Object.freeze([
+        Object.freeze({ title: "批量翻译修复", detail: "修复批量翻译功能的一些bug；" }),
+        Object.freeze({ title: "书页模式优化", detail: "优化专注阅读书页模式的清晰度和超链接功能；" })
+      ])
+    }),
     "2.1.10": Object.freeze({
       title: "LitMTrans 2.1.10",
       entries: Object.freeze([
