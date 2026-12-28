@@ -1283,7 +1283,11 @@
         if (!this.webProvider) {
           throw new Error("DeepSeek网页服务尚未就绪或未初始化，已阻止请求以防产生API费用");
         }
-        return this.webProvider.complete(messages, options);
+        const result = await this.webProvider.complete(messages, options);
+        try {
+          if (!U.getPref("webTranslationUsed", false)) U.setPref("webTranslationUsed", true);
+        } catch (_) {}
+        return result;
       }
       const preliminary = this.resolveConfig(options);
       const gemini = isGeminiProvider(preliminary.provider, preliminary.baseURL);

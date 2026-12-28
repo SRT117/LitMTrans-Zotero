@@ -1,315 +1,244 @@
-html, body, #litmtrans-batch-translate-window {
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff;
+  --surface-2: #fafaf8;
+  --surface-3: #ecece7;
+  --ink: #11110f;
+  --ink-2: #41413d;
+  --muted: #74746d;
+  --line: #d8d8d1;
+  --line-strong: #8b8b82;
+  --accent: #171715;
+  --accent-ink: #ffffff;
+  --danger: #b42318;
+  --danger-soft: #f8e8e6;
+  --success: #137333;
+  --warning: #9a6700;
+  --link: #0969da;
+  --link-hover: #044289;
+  --selection: rgba(25, 102, 210, .16);
+  --sans: Inter, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #262724;
+    --surface-2: #222320;
+    --surface-3: #30312d;
+    --ink: #f5f5f0;
+    --ink-2: #d5d5ce;
+    --muted: #a2a29a;
+    --line: #3e3f3a;
+    --line-strong: #74756c;
+    --accent: #f3f3ee;
+    --accent-ink: #171715;
+    --danger: #ff8a80;
+    --danger-soft: #4e2926;
+    --success: #72d68a;
+    --warning: #e8b04a;
+    --link: #58a6ff;
+    --link-hover: #79b8ff;
+    --selection: rgba(76, 146, 255, .24);
+  }
+}
+
+#litmtrans-batch-translate-window {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--material-background, #f6f7f9);
-  color: var(--fill-primary, #1f2328);
-  font: message-box;
-  font-size: 13px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 13px/1.45 var(--sans);
 }
 
-.batch-shell [hidden] {
-  display: none !important;
-}
-
+.batch-shell, .batch-shell * { box-sizing: border-box; }
+.batch-shell [hidden] { display: none !important; }
 .batch-shell {
-  box-sizing: border-box;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 10px;
-  min-height: 100%;
-  padding: 14px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  accent-color: var(--accent);
 }
 
-.batch-header h1 {
-  margin: 0 0 2px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.batch-summary {
-  margin: 0;
-  color: var(--fill-secondary, #59636e);
-  font-size: 12px;
-}
-
+.batch-header { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.batch-header h1 { margin: 0; font-size: 17px; }
+.batch-summary { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .batch-main {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
+  padding: 12px 16px;
 }
 
 .batch-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--material-pane, #ffffff);
-  border: 1px solid var(--fill-quinary, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
+  --section: var(--line-strong);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.batch-parser { --section: #b86d20; }
+.batch-model { --section: #5368d9; }
+.batch-translation, .batch-progress-card { --section: #168477; }
+.batch-card:not(.batch-skipped) {
+  border-color: color-mix(in srgb, var(--section) 28%, var(--line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--section) 8%, var(--surface-2)), var(--surface-2) 48%);
+}
+.batch-card:not(.batch-skipped)::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--section);
 }
 
-.batch-field {
+.batch-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.batch-field-title, .batch-progress-stats {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.batch-field > label {
-  font-weight: 600;
-  font-size: 12.5px;
-}
-
-.batch-control-line {
-  display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
 }
-
-.batch-control-line select {
-  flex: 1 1 auto;
+.batch-card h2, .batch-field-title label { margin: 0; font-size: 13px; font-weight: 700; }
+.batch-control-line, .batch-radio-group, .batch-check { display: flex; align-items: center; gap: 8px; }
+.batch-control-line label, #batch-mode-label { flex: 0 0 54px; font-size: 12px; color: var(--ink-2); }
+.batch-control-line input, .batch-control-line select {
+  flex: 1 1 0;
   min-width: 0;
-  height: 30px;
+  height: 31px;
+  margin: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background-color: var(--surface-2);
+  font: inherit;
+  color: var(--ink);
+}
+.batch-control-line select {
   appearance: none;
   cursor: pointer;
-  padding: 0 26px 0 8px;
+  padding-right: 26px;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
                     linear-gradient(135deg, currentColor 50%, transparent 50%);
   background-position: right 14px center, right 9px center;
   background-size: 5px 5px;
   background-repeat: no-repeat;
-  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
-  border-radius: 5px;
-  background-color: var(--material-background, #ffffff);
-  color: inherit;
-  font: inherit;
 }
-
-.batch-radio-group,
-.batch-checks,
-.batch-row-inline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-}
-
-.batch-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.batch-hint {
-  margin: 0;
-  font-size: 12px;
-  color: #b45309;
-}
-
+.batch-control-line :is(input, select):hover { border-color: var(--line-strong); }
+.batch-shell :focus-visible { outline: 2px solid var(--section, var(--link)); outline-offset: 1px; }
+.batch-shell ::selection { background: var(--selection); }
+.batch-radio-group { flex-wrap: wrap; min-height: 25px; }
+.batch-check { gap: 5px; cursor: pointer; user-select: none; font-size: 12px; }
+.batch-check input { margin: 0; }
+.batch-check input:disabled + span { color: var(--muted); cursor: not-allowed; }
+.batch-radio-group .batch-check { margin-right: 10px; }
+.batch-hint { margin: 0; line-height: 1.5; font-size: 12px; color: var(--warning); }
+.batch-hint.info, #batch-mode-hint { color: var(--ink-2); }
 .batch-error {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: rgba(220, 38, 38, 0.1);
-  color: #b91c1c;
-  font-size: 12.5px;
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-left: 3px solid var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-
-.batch-link-btn {
-  flex: 0 0 auto;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
-  border-radius: 5px;
-  background: transparent;
-  color: #0969da;
-  cursor: pointer;
-  font: inherit;
-}
-
-.batch-skipped summary {
-  cursor: pointer;
-  font-size: 12.5px;
-  color: var(--fill-secondary, #59636e);
-}
-
+.batch-skipped { padding: 8px 12px; }
+.batch-skipped summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }
 .batch-skipped-list {
   margin: 8px 0 0;
   padding-left: 18px;
   max-height: 110px;
   overflow-y: auto;
   font-size: 12px;
-  color: var(--fill-secondary, #59636e);
+  color: var(--ink-2);
 }
 
-.batch-skipped-list li {
-  margin-bottom: 4px;
-}
-
-.batch-progress-card {
-  gap: 8px;
-}
-
-.batch-progress-stats {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12.5px;
-}
-
-.batch-progress-stats span {
-  color: var(--fill-secondary, #59636e);
-}
-
-.batch-progress-track {
-  height: 8px;
-  border-radius: 4px;
-  background: var(--fill-quinary, rgba(0, 0, 0, 0.1));
-  overflow: hidden;
-}
-
-.batch-progress-bar {
-  height: 100%;
-  width: 0%;
-  border-radius: 4px;
-  background: #2563eb;
-  transition: width 160ms ease;
-}
-
+.batch-progress-stats { font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.batch-progress-stats span, #batch-install-message { color: var(--ink-2); font-size: 12px; }
+.batch-progress-track { height: 4px; background: var(--surface-3); }
+.batch-progress-bar { height: 100%; width: 0; background: var(--accent); transition: width .22s ease; }
+#batch-install { padding-top: 8px; border-top: 1px solid var(--line); }
+#batch-install-bar { width: 100%; height: 6px; margin: 6px 0; accent-color: #b86d20; }
 .batch-item-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   min-height: 0;
-  overflow-y: auto;
-  flex: 1 1 auto;
+  overflow: auto;
+  border: 1px solid var(--line);
 }
-
 .batch-item-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 4px 10px;
-  padding: 9px 12px;
-  background: var(--material-pane, #ffffff);
-  border: 1px solid var(--fill-quinary, rgba(0, 0, 0, 0.1));
-  border-radius: 6px;
+  padding: 10px 12px;
 }
-
-.batch-item-title {
-  font-weight: 600;
-  font-size: 12.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
+.batch-item-row + .batch-item-row { border-top: 1px solid var(--line); }
+.batch-item-row:hover { background: var(--surface-2); }
+.batch-item-title, .batch-item-message { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.batch-item-title { font-weight: 600; }
+.batch-item-message { grid-column: 1 / 3; font-size: 12px; color: var(--muted); }
+.batch-item-message:empty { display: none; }
 .batch-item-status {
-  font-size: 11.5px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 1px 7px;
-  border-radius: 999px;
-  align-self: start;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
 }
-
-.batch-item-stop {
-  grid-column: 3;
-  grid-row: 1 / 3;
-  border: 1px solid currentColor;
-  border-radius: 5px;
-  background: transparent;
-  color: #c53030;
-  font: inherit;
-  font-size: 12px;
-  padding: 4px 9px;
-  cursor: pointer;
-}
-
-.batch-item-stop:hover { background: rgba(220, 38, 38, 0.1); }
-
-.batch-item-message {
-  grid-column: 1 / 3;
-  font-size: 11.5px;
-  color: var(--fill-secondary, #59636e);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-queued { background: rgba(100, 116, 139, 0.14); color: #475569; }
-.status-converting, .status-parsing, .status-translating, .status-exporting { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
-.status-completed { background: rgba(22, 163, 74, 0.14); color: #15803d; }
-.status-skipped { background: rgba(202, 138, 4, 0.16); color: #a16207; }
-.status-failed { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
-.status-stopping, .status-cancelled { background: rgba(100, 116, 139, 0.18); color: #475569; }
+.batch-item-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+:is(.status-converting, .status-parsing, .status-translating, .status-exporting)::before { background: var(--warning); }
+.status-completed::before { background: var(--success); }
+.status-failed::before { background: var(--danger); }
+.status-failed, .status-failed ~ .batch-item-message { color: var(--danger); }
 
 .batch-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 7px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
 }
-
-.batch-footer button {
-  min-width: 82px;
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--fill-quarternary, rgba(0, 0, 0, 0.2));
-  border-radius: 6px;
-  background: var(--material-pane, #ffffff);
-  color: inherit;
+#batch-btn-save { margin-right: auto; }
+.batch-shell button {
+  appearance: none;
   cursor: pointer;
-  font: inherit;
-  font-weight: 500;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: 600 13px/1.45 var(--sans);
 }
-
-.batch-footer button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.batch-footer button { min-height: 34px; min-width: 74px; }
+.batch-shell button:disabled { opacity: .48; cursor: not-allowed; }
+.batch-shell button:enabled:hover { background: var(--surface-3); border-color: var(--line-strong); }
+.batch-shell button:enabled:active { transform: translateY(1px); }
+.batch-shell .batch-field-title button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
-
-.batch-footer .batch-primary {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
-}
-
-.batch-footer .batch-danger {
-  background: #dc2626;
-  border-color: #dc2626;
-  color: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  html, body, #litmtrans-batch-translate-window {
-    background: #1c1c1e;
-    color: #f2f2f7;
-  }
-  .batch-card,
-  .batch-item-row,
-  .batch-footer button {
-    background: #2c2c2e;
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-  .batch-control-line select {
-    background-color: #1c1c1e;
-    border-color: rgba(255, 255, 255, 0.18);
-  }
-  .batch-hint { color: #fbbf24; }
-  .batch-item-stop { color: #fca5a5; }
-  .batch-error { color: #fca5a5; background: rgba(220, 38, 38, 0.2); }
-  .batch-link-btn { color: #60a5fa; border-color: rgba(255, 255, 255, 0.18); }
-  .status-queued, .status-cancelled { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
-  .status-converting, .status-parsing, .status-translating, .status-exporting { background: rgba(96, 165, 250, 0.2); color: #93c5fd; }
-  .status-completed { background: rgba(74, 222, 128, 0.2); color: #86efac; }
-  .status-skipped { background: rgba(250, 204, 21, 0.2); color: #fde047; }
-  .status-failed { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
-}
+.batch-field-title button:enabled:hover { color: var(--link-hover); background: transparent; }
+.batch-shell .batch-link-btn { font-size: 12px; min-height: 31px; }
+.batch-footer .batch-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.batch-footer .batch-primary:enabled:hover { background: var(--ink-2); }
+.batch-footer .batch-danger, .batch-shell .batch-item-stop { color: var(--danger); }
+.batch-shell .batch-item-stop { grid-column: 3; grid-row: 1 / 3; padding: 3px 8px; font-size: 12px; }
+.batch-shell :is(.batch-danger, .batch-item-stop):enabled:hover { background: var(--danger-soft); border-color: var(--danger); }

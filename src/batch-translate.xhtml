@@ -5,53 +5,92 @@
         xmlns:html="http://www.w3.org/1999/xhtml"
         id="litmtrans-batch-translate-window"
         title="批量翻译"
-        width="440"
+        width="490"
         height="440"
         persist="screenX screenY">
   <html:div id="batch-root" class="batch-shell">
     <html:header class="batch-header">
-      <html:h1>批量翻译</html:h1>
+      <html:div class="batch-field-title">
+        <html:h1>批量翻译</html:h1>
+        <html:button id="batch-open-guide" type="button" title="打开令牌创建指南（PDF）">令牌创建指南</html:button>
+      </html:div>
       <html:p id="batch-summary" class="batch-summary">正在读取文献列表…</html:p>
+      <html:p id="batch-error" class="batch-error" role="alert" hidden="hidden"/>
     </html:header>
 
     <html:main id="batch-config-view" class="batch-main">
-      <html:section class="batch-card">
-        <html:div id="batch-collection-options" class="batch-row-inline" hidden="hidden">
-          <html:label class="batch-check">
-            <html:input id="batch-include-subcollections" type="checkbox"/>
-            <html:span>包含子分类中的文献</html:span>
-          </html:label>
-        </html:div>
-
+      <html:div id="batch-collection-options" class="batch-row-inline" hidden="hidden">
+        <html:label class="batch-check">
+          <html:input id="batch-include-subcollections" type="checkbox"/>
+          <html:span>包含子分类中的文献</html:span>
+        </html:label>
+      </html:div>
+      <html:section class="batch-card batch-parser">
         <html:div class="batch-field">
-          <html:label for="batch-parse-provider">解析服务</html:label>
+          <html:div class="batch-field-title">
+            <html:label for="batch-parse-provider">解析服务</html:label>
+            <html:button id="batch-parser-url" type="button" hidden="hidden">官网获取访问令牌</html:button>
+          </html:div>
           <html:div class="batch-control-line">
             <html:select id="batch-parse-provider"/>
-            <html:button id="batch-open-settings-parser" type="button" class="batch-link-btn" hidden="hidden">打开设置</html:button>
+          </html:div>
+          <html:div id="batch-token-field" class="batch-control-line" hidden="hidden">
+            <html:label for="batch-token">访问令牌</html:label>
+            <html:input id="batch-token" type="password" autocomplete="off"/>
           </html:div>
           <html:p id="batch-parser-hint" class="batch-hint" hidden="hidden"/>
         </html:div>
+      </html:section>
 
+      <html:section class="batch-card batch-model">
         <html:div class="batch-field">
-          <html:label for="batch-provider">翻译服务</html:label>
+          <html:div class="batch-field-title">
+            <html:label for="batch-provider">翻译服务</html:label>
+            <html:button id="batch-provider-url" type="button" hidden="hidden">官网获取API密钥</html:button>
+          </html:div>
           <html:div class="batch-control-line">
             <html:select id="batch-provider"/>
-            <html:button id="batch-open-settings-provider" type="button" class="batch-link-btn" hidden="hidden">打开设置</html:button>
           </html:div>
           <html:p id="batch-provider-hint" class="batch-hint" hidden="hidden"/>
         </html:div>
 
-        <html:div id="batch-model-field" class="batch-field">
-          <html:label for="batch-model">翻译模型</html:label>
+        <html:div id="batch-api-fields" class="batch-field" hidden="hidden">
           <html:div class="batch-control-line">
-            <html:select id="batch-model"/>
-            <html:button id="batch-refresh-models" type="button">刷新列表</html:button>
+            <html:label for="batch-base-url">API地址</html:label>
+            <html:input id="batch-base-url" type="url" placeholder="https://api.example.com/v1"/>
           </html:div>
+          <html:div class="batch-control-line">
+            <html:label for="batch-key">API密钥</html:label>
+            <html:input id="batch-key" type="password" autocomplete="off"/>
+          </html:div>
+          <html:div class="batch-control-line">
+            <html:label for="batch-model">翻译模型</html:label>
+            <html:input id="batch-model" type="text" placeholder="输入模型名称"/>
+            <html:select id="batch-model-list" aria-label="选择翻译模型" hidden="hidden"/>
+            <html:button id="batch-refresh-models" type="button" class="batch-link-btn">获取模型</html:button>
+          </html:div>
+        </html:div>
+      </html:section>
+
+      <html:section class="batch-card batch-translation">
+        <html:h2>文献翻译</html:h2>
+        <html:div class="batch-control-line">
+          <html:label for="batch-source" id="batch-source-label">源语言</html:label>
+          <html:select id="batch-source"/>
+          <html:label for="batch-target">目标语言</html:label>
+          <html:select id="batch-target"/>
+        </html:div>
+        <html:div class="batch-control-line" id="batch-strategy-field" hidden="hidden">
+          <html:label for="batch-strategy">翻译策略</html:label>
+          <html:select id="batch-strategy">
+            <html:option value="full_context">全文连续翻译</html:option>
+            <html:option value="chunked">分块翻译</html:option>
+          </html:select>
         </html:div>
 
         <html:div class="batch-field">
-          <html:label>翻译模式</html:label>
-          <html:div class="batch-radio-group">
+          <html:div class="batch-radio-group" role="group" aria-labelledby="batch-mode-label">
+            <html:span id="batch-mode-label">翻译模式</html:span>
             <html:label class="batch-check">
               <html:input id="batch-mode-layout" name="batch-mode" type="radio" value="layout" checked="checked"/>
               <html:span>排版翻译</html:span>
@@ -75,8 +114,6 @@
           <html:ul id="batch-skipped-list" class="batch-skipped-list"/>
         </html:details>
       </html:section>
-
-      <html:p id="batch-error" class="batch-error" hidden="hidden"/>
     </html:main>
 
     <html:main id="batch-progress-view" class="batch-main" hidden="hidden">
@@ -88,11 +125,20 @@
         <html:div class="batch-progress-track">
           <html:div id="batch-progress-bar" class="batch-progress-bar"/>
         </html:div>
+        <html:div id="batch-install" hidden="hidden">
+          <html:div class="batch-progress-stats">
+            <html:strong>安装BabelDoc解析包</html:strong>
+            <html:span id="batch-install-percent"/>
+          </html:div>
+          <html:progress id="batch-install-bar" max="100" aria-label="解析包安装进度"/>
+          <html:div id="batch-install-message"/>
+        </html:div>
       </html:section>
       <html:ul id="batch-item-list" class="batch-item-list"/>
     </html:main>
 
     <html:footer class="batch-footer">
+      <html:button id="batch-btn-save" type="button" title="仅保存批量翻译配置，不修改工作台设置">保存批量配置</html:button>
       <html:button id="batch-btn-cancel" type="button">取消</html:button>
       <html:button id="batch-btn-retry" type="button" hidden="hidden">重试失败和已停止项</html:button>
       <html:button id="batch-btn-stop" type="button" class="batch-danger" hidden="hidden">停止全部</html:button>

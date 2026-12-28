@@ -10050,16 +10050,55 @@
         { controller: this, target, initialState: !target || this.batchState?.running ? this.getBatchSnapshot() : null }
       );
       this.batchDialog = dialog;
+      this.hideBatchIndicator();
       return dialog;
     }
 
-    saveBatchTranslationOptions(options) {
+    saveBatchTranslationOptions(options, credentials) {
+      const { parseProvider, provider } = options;
+      const saveSecret = (name, value) => {
+        if (value !== this.secrets.get(name) && !this.secrets.set(name, value)) {
+          throw new Error("无法保存批量翻译凭据，请检查Zotero密码管理器。");
+        }
+      };
+      if (parseProvider !== "babeldoc") {
+        saveSecret("batch:" + parseProvider, credentials.token.trim().replace(/^Bearer\s+/i, ""));
+      }
+      if (!U.providerSpec(provider).webMachine) {
+        saveSecret("batch:llm:" + provider, credentials.apiKey.trim());
+      }
       U.setPref("batchTranslationOptions", JSON.stringify(options));
     }
 
+    readBatchTranslationOptions() {
+      try { return JSON.parse(U.getPref("batchTranslationOptions", "{}")); }
+      catch (_) { return {}; }
+    }
+
+    batchAPIKey(provider, baseURL) {
+      const key = this.secrets.get("batch:llm:" + provider);
+      if (!key) return this.inheritedBatchAPIKey(provider, baseURL);
+      const address = this.readBatchTranslationOptions().profiles?.[provider]?.baseURL;
+      if (!address || U.normalizeBaseURL(address, provider) !== U.normalizeBaseURL(baseURL, provider)) {
+        throw new Error("任务的API地址与当前批量密钥不匹配。请重新打开批量翻译，确认地址和密钥后再开始。");
+      }
+      return key;
+    }
+
+    inheritedBatchAPIKey(provider, baseURL) {
+      const stored = this.llm.getStoredSettings("translation");
+      const address = stored.providerProfiles?.[provider]?.baseURL
+        || (stored.provider === provider ? stored.baseURL : "") || U.providerSpec(provider).defaultBaseURL;
+      return U.normalizeBaseURL(baseURL, provider) === U.normalizeBaseURL(address, provider)
+        ? this.secrets.getLLMKey(provider) : "";
+    }
+
+    batchFastLayout(provider, baseURL) {
+      return LitMTrans.LLMInternals.isOfficialDeepSeekProvider(provider, baseURL);
+    }
+
     getBatchTranslationOptions() {
-      let saved = {};
-      try { saved = JSON.parse(U.getPref("batchTranslationOptions", "{}")); } catch (_) {}
+      const saved = this.readBatchTranslationOptions();
       const translation = this.llm.getStoredSettings("translation");
       const currentSettings = this.getSettings();
       const profiles = translation.providerProfiles || {};
@@ -10067,21 +10106,34 @@
       const paddleConfigured = Boolean(this.secrets.getPaddleToken?.());
       const babeldocSupported = this.babeldoc ? this.babeldoc.platformSupported() !== false : false;
       const babeldocReady = Boolean(this._babelDocStatus?.ready);
+      const edgeSupported = Services.appinfo.OS === "WINNT";
+      const catalog = babeldocSupported && !babeldocReady ? this.storage.getBabelDocConfig() : null;
+      const bytes = catalog && catalog.size + catalog.offline.runtimes[this.babeldoc.runtimePlatform().target].size;
+      const size = bytes ? `（共约${Math.ceil(bytes / 1048576)} MB）` : "";
+      const keyURLs = {
+        deepseek: "https://platform.deepseek.com/api_keys",
+        gemini: "https://aistudio.google.com/api-keys",
+        openrouter: "https://openrouter.ai/workspaces/default/keys",
+        zai: "https://open.bigmodel.cn/apikey/platform",
+        siliconflow: "https://cloud.siliconflow.cn/account/ak"
+      };
 
       const parsers = [
         {
           id: "mineru",
           name: "MinerU",
+          url: "https://mineru.net/apiManage/token",
           ready: mineruConfigured,
           disabled: false,
-          hint: mineruConfigured ? "" : "尚未配置MinerU访问令牌，请先在设置中填写"
+          token: this.secrets.get("batch:mineru")
         },
         {
           id: "paddle",
           name: "PaddleOCR",
+          url: "https://aistudio.baidu.com/account/accessToken",
           ready: paddleConfigured,
           disabled: false,
-          hint: paddleConfigured ? "" : "尚未配置Paddle访问令牌，请先在设置中填写"
+          token: this.secrets.get("batch:paddle")
         },
         {
           id: "babeldoc",
@@ -10090,7 +10142,7 @@
           disabled: !babeldocSupported,
           hint: !babeldocSupported
             ? "当前系统不支持BabelDoc本地运行时"
-            : (babeldocReady ? "" : "首次本地解析时将自动下载并安装BabelDoc运行时")
+            : (babeldocReady ? "" : `首次解析时将自动下载并安装资源包和运行包${size}，请保持联网。`)
         }
       ];
 
@@ -10098,7 +10150,7 @@
         const id = spec.id;
         const isWebDriver = spec.webDriver === true;
         const isMachine = spec.webMachine === true;
-        const profile = profiles[id] || {};
+        const profile = saved.profiles?.[id] || profiles[id] || {};
         const baseURL = isMachine || isWebDriver
           ? ""
           : U.normalizeBaseURL(profile.baseURL || (translation.provider === id ? translation.baseURL : "") || spec.defaultBaseURL || "", id);
@@ -10106,42 +10158,53 @@
           ? ""
           : String(profile.model || (translation.provider === id ? translation.model : "") || spec.defaultModel || "").trim();
         const hasAPIKey = isMachine || isWebDriver ? false : Boolean(this.secrets.getLLMKey(id));
-        const ready = isWebDriver ? false : (isMachine ? true : Boolean(hasAPIKey && baseURL));
+        const unavailableEdge = id === "edge_local" && !edgeSupported;
+        const disabled = isWebDriver || unavailableEdge;
+        const ready = !disabled && (isMachine || Boolean(hasAPIKey && baseURL));
         return {
           id,
-          name: isWebDriver ? `${spec.name}（批量不可用，防风控）` : spec.name,
+          name: isWebDriver ? `${spec.name}（批量不可用）`
+            : unavailableEdge ? "Edge本地翻译（仅Windows）" : spec.name,
+          url: keyURLs[id],
           rawName: spec.name,
-          supportsFastLayout: LitMTrans.LLMInternals.isOfficialDeepSeekProvider(id, baseURL),
-          isWebDriver,
           isMachine,
-          disabled: isWebDriver,
+          disabled,
           ready,
           hasAPIKey,
+          apiKey: isMachine || disabled ? "" : this.secrets.get("batch:llm:" + id),
           baseURL,
           model,
-          defaultBaseURL: spec.defaultBaseURL || "",
-          defaultModel: spec.defaultModel || "",
-          hint: isWebDriver
-            ? "为防止账号被风控，批量翻译不支持网页模式"
-            : (isMachine || ready ? "" : (!hasAPIKey ? `尚未配置${spec.name}API密钥` : "尚未配置API地址"))
+          hint: id === "edge_local" ? "缺少语言模型时，Edge会在翻译前自动下载，请保持联网。" : ""
         };
       });
 
       let defaultParseProvider = this.parser.preferredProvider();
-      if (!parsers.some(p => p.id === defaultParseProvider && !p.disabled)) defaultParseProvider = "mineru";
+      if (!parsers.some(p => p.id === defaultParseProvider && p.ready)) {
+        defaultParseProvider = parsers.find(p => p.ready)?.id || "mineru";
+      }
 
       const globalProvider = String(translation.provider || "").trim().toLowerCase();
-      if (saved.model && providers.find(row => row.id === saved.provider)?.supportsFastLayout) {
+      if (saved.model && this.batchFastLayout(saved.provider, providers.find(row => row.id === saved.provider)?.baseURL)) {
         saved.model = LitMTrans.LLMInternals.officialDeepSeekModel(saved.model);
       }
-      let defaultProvider = "";
-      if (globalProvider && globalProvider !== "deepseek_web" && providers.some(p => p.id === globalProvider && !p.disabled && p.ready)) {
-        defaultProvider = globalProvider;
-      }
-      else {
-        const firstReady = providers.find(p => !p.disabled && p.ready && !p.isMachine)
-          || providers.find(p => !p.disabled && p.ready);
-        defaultProvider = firstReady ? firstReady.id : "free_machine";
+      // 出厂设置也开启网页模式，只有明确选择或实际使用过才按网页用户处理。
+      const hasChoice = name => Services.prefs.prefHasUserValue(LitMTrans.Constants.PREF_BRANCH + name);
+      const webMode = currentSettings.chatEngine === "deepseek_web" || globalProvider === "deepseek_web";
+      const webUser = webMode && (hasChoice("chatEngine") || globalProvider === "deepseek_web"
+        || U.getPref("webTranslationUsed", false) || U.getPref("deepseekWebCacheBytes", 0) > 0
+        || providers.some(p => p.hasAPIKey));
+      const selected = providers.find(p => p.id === globalProvider && !p.disabled);
+      const hasProvider = selected && (selected.ready || globalProvider !== "deepseek"
+        || hasChoice("translationProvider") || currentSettings.chatEngine === "api");
+      const defaultProvider = webUser ? "deepseek" : hasProvider ? globalProvider
+        : edgeSupported ? "edge_local" : "deepseek";
+
+      // 旧窗口仅打开再关闭也会写入默认值，不能据此认定用户选择了免费机翻。
+      if (!saved.independent) {
+        if (!parsers.some(p => p.id === saved.parseProvider && p.ready)) delete saved.parseProvider;
+        if (webUser || saved.provider === "free_machine" || !providers.some(p => p.id === saved.provider && p.ready)) {
+          delete saved.provider;
+        }
       }
 
       return {
@@ -10150,17 +10213,22 @@
         saved,
         defaultParseProvider,
         defaultProvider,
+        webUser,
+        machineSourceLanguage: saved.machineSourceLanguage || translation.machineSourceLanguage || "英文",
         defaultMode: currentSettings.layoutReadingMode ? "layout" : "stream",
         deepseekFastLayoutTranslation: translation.deepseekFastLayoutTranslation,
-        targetLanguage: currentSettings.targetLanguage || "简体中文"
+        translationMode: translation.translationMode || "full_context",
+        targetLanguage: saved.targetLanguage || currentSettings.targetLanguage || "简体中文"
       };
     }
 
-    async listBatchModels(provider, baseURL = "") {
+    async listBatchModels(provider, baseURL, key) {
       const spec = U.providerSpec(provider);
       if (spec.webDriver || spec.webMachine) return [];
       const resolvedBaseURL = U.normalizeBaseURL(baseURL || spec.defaultBaseURL || "", spec.id);
-      return this.llm.listModels({ purpose: "translation", provider: spec.id, baseURL: resolvedBaseURL });
+      const apiKey = key || this.inheritedBatchAPIKey(spec.id, resolvedBaseURL);
+      if (!apiKey || !resolvedBaseURL) throw new Error("请填写API地址和密钥");
+      return this.llm.listModels({ purpose: "translation", provider: spec.id, baseURL: resolvedBaseURL, apiKey });
     }
 
     async exportLayoutPDFAttachmentsHeadless(attachmentID, options = {}, signal = null) {
@@ -10388,54 +10456,113 @@
       return () => this.batchListeners.delete(listener);
     }
 
-    updateBatchIndicator(win) {
+    onBatchDialogClosed(dialog) {
+      if (this.batchDialog !== dialog) return;
+      this.batchDialog = null;
+      if (!this.batchState?.running || this._cajShuttingDown) return;
+      const win = this.windows.has(dialog.opener) ? dialog.opener : this.activeMainWindow();
+      if (!win) return;
+      this.batchIndicatorWindow = win;
+      this.updateBatchIndicator(win);
+    }
+
+    hideBatchIndicator() {
+      this.batchIndicatorWindow?.document.getElementById("litmtrans-batch-indicator")?.remove();
+      this.batchIndicatorWindow = null;
+    }
+
+    createBatchIndicator(win) {
+      const doc = win.document;
+      const html = tag => doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+      const card = html("div");
+      card.id = "litmtrans-batch-indicator";
+      const style = html("style");
+      style.textContent = `
+        #litmtrans-batch-indicator {
+          position:fixed; right:18px; bottom:18px; z-index:2147483646;
+          width:min(268px, 90vw); display:flex; align-items:flex-start;
+          background:var(--material-background, Canvas); color:var(--fill-primary, CanvasText);
+          border:1px solid var(--material-border, rgba(128,128,128,.25)); border-inline-start:3px solid #168477;
+          border-radius:4px; font-family:Inter,"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Noto Sans CJK SC",Arial,sans-serif;
+          box-shadow:0 4px 18px rgba(0,0,0,.18); overflow:hidden; -moz-window-dragging:no-drag;
+        }
+        #litmtrans-batch-indicator button {
+          appearance:none; background:transparent; color:inherit; border:0; margin:0;
+          font:inherit; cursor:pointer; min-width:0; padding:0;
+        }
+        #litmtrans-batch-indicator button:hover { background:var(--fill-quinary, rgba(128,128,128,.12)); }
+        #litmtrans-batch-indicator button:first-of-type {
+          flex:1; height:auto; max-height:none; padding:12px 10px 12px 14px; text-align:left;
+          display:grid; gap:6px; line-height:1.4;
+          grid-template-columns:minmax(0,1fr) auto; font-size:13px;
+        }
+        #litmtrans-batch-indicator button:last-of-type {
+          margin:5px 5px 0 0; width:26px; height:26px; border-radius:5px; font-size:18px;
+        }
+        #litmtrans-batch-indicator span { font-variant-numeric:tabular-nums; }
+        #litmtrans-batch-indicator progress { grid-column:1/-1; width:100%; height:4px; accent-color:currentColor; }
+        #litmtrans-batch-indicator small {
+          grid-column:1/-1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+          color:var(--fill-secondary, inherit); font-size:12px;
+        }`;
+      const open = html("button");
+      open.append(html("strong"), html("span"), html("progress"), html("small"));
+      open.addEventListener("click", () => this.openBatchTranslateDialog(win));
+      const hide = html("button");
+      hide.textContent = "×";
+      hide.title = localize("隐藏进度", "Hide progress");
+      hide.setAttribute("aria-label", hide.title);
+      hide.addEventListener("click", () => this.hideBatchIndicator());
+      card.append(style, open, hide);
+      doc.documentElement.appendChild(card);
+      return card;
+    }
+
+    updateBatchIndicator(win, updateMenu = true) {
       const doc = win.document;
       const batch = this.batchState;
       const recent = doc.getElementById("litmtrans-batch-recent");
-      if (recent) {
+      if (recent && updateMenu) {
         recent.hidden = false;
         recent.setAttribute("label", batch.running
           ? localize("查看批量翻译进度…", "Batch Translation Progress…")
           : localize("最近一次批量翻译结果…", "Last Batch Translation Results…"));
       }
-      // 多窗口共享任务入口，只在发起窗口占用标签栏空间。
-      if (win !== this.batchIndicatorWindow) {
-        doc.getElementById("litmtrans-batch-indicator")?.remove();
-        return;
-      }
-      const toolbar = doc.getElementById("zotero-tabs-toolbar");
-      if (!toolbar) return;
-      let button = doc.getElementById("litmtrans-batch-indicator");
-      if (!button) {
-        button = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
-        button.id = "litmtrans-batch-indicator";
-        button.style.cssText = "appearance:none;border:0;border-radius:5px;padding:3px 7px;margin-inline:3px;font:inherit;font-variant-numeric:tabular-nums;color:inherit;background:var(--fill-quinary,rgba(128,128,128,.12));white-space:nowrap;cursor:pointer;-moz-window-dragging:no-drag;";
-        button.style.minWidth = localize("7em", "12em");
-        button.addEventListener("click", () => this.openBatchTranslateDialog(win));
-        toolbar.prepend(button);
-      }
+      if (win !== this.batchIndicatorWindow) return;
+      const card = doc.getElementById("litmtrans-batch-indicator") || this.createBatchIndicator(win);
+      const open = card.querySelector("button");
+      const [title, count, bar, detail] = open.children;
       const stopped = batch.items.filter(row => row.status === "cancelled").length;
       const done = batch.completed + batch.skipped + batch.failed + stopped;
-      const counts = localize(`成功${batch.completed} · 跳过${batch.skipped} · 失败${batch.failed}`,
-        `${batch.completed} succeeded · ${batch.skipped} skipped · ${batch.failed} failed`);
-      button.title = counts + (stopped ? localize(` · 停止${stopped}`, ` · ${stopped} stopped`) : "");
+      count.textContent = `${done}/${batch.total}`;
+      bar.max = batch.total;
+      bar.value = done;
       if (batch.running) {
-        button.textContent = localize(`翻译 ${done}/${batch.total}`, `Translating ${done}/${batch.total}`);
-        return;
+        title.textContent = localize("批量翻译", "Batch translation");
+        const active = batch.items.find(row => ["converting", "parsing", "translating", "exporting"].includes(row.status));
+        detail.textContent = batch.cancelled ? localize("正在停止…", "Stopping…")
+          : active?.status === "parsing" && active.installProgress != null
+            ? localize(`安装解析包 ${active.installProgress}% · ${active.message}`, `Installing parser ${active.installProgress}% · ${active.message}`)
+          : active?.message || localize("等待处理", "Waiting");
       }
-      button.textContent = batch.cancelled ? localize("翻译已停止", "Translation stopped")
-        : batch.failed ? localize(`翻译失败 ${batch.failed}篇`, `Translation failed: ${batch.failed}`)
-        : localize("批量翻译完成", "Translation complete");
-      win.setTimeout(() => {
-        if (this.batchState === batch) button.remove();
-      }, 8000);
+      else {
+        title.textContent = batch.cancelled ? localize("批量翻译已停止", "Translation stopped")
+          : batch.failed ? localize("批量翻译有失败项", "Some translations failed")
+          : localize("批量翻译完成", "Translation complete");
+        detail.textContent = localize(`成功${batch.completed} · 跳过${batch.skipped} · 失败${batch.failed}`,
+          `${batch.completed} succeeded · ${batch.skipped} skipped · ${batch.failed} failed`)
+          + (stopped ? localize(` · 停止${stopped}`, ` · ${stopped} stopped`) : "");
+        if (!batch.failed) win.setTimeout(() => {
+          if (this.batchState === batch && this.batchIndicatorWindow === win) this.hideBatchIndicator();
+        }, 8000);
+      }
+      open.title = detail.textContent;
     }
 
-    emitBatchState(updateIndicator = true) {
-      if (updateIndicator) {
-        for (const win of this.windows) {
-          try { this.updateBatchIndicator(win); } catch (error) { this.log(String(error)); }
-        }
+    emitBatchState(updateMenus = true) {
+      for (const win of this.windows) {
+        if (!updateMenus && win !== this.batchIndicatorWindow) continue;
+        try { this.updateBatchIndicator(win, updateMenus); } catch (error) { this.log(String(error)); }
       }
       if (!this.batchListeners.size) return;
       const snapshot = this.getBatchSnapshot();
@@ -10484,6 +10611,7 @@
       if (!["mineru", "paddle", "babeldoc"].includes(parseProvider)) throw new Error("不支持所选解析服务");
       const providerSpec = U.providerSpec(config.provider);
       if (providerSpec.webDriver) throw new Error("为防止账号被风控，批量翻译不支持网页模式");
+      if (providerSpec.id === "edge_local" && Services.appinfo.OS !== "WINNT") throw new Error("Edge本地翻译仅支持Windows");
       const provider = providerSpec.id;
       const isMachine = Boolean(providerSpec.webMachine);
       const mode = config.mode === "stream" ? "stream" : "layout";
@@ -10491,8 +10619,8 @@
         throw new Error("BabelDoc本地解析仅支持排版翻译");
       }
 
-      if (parseProvider === "mineru" && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
-      if (parseProvider === "paddle" && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
+      if (parseProvider === "mineru" && !this.secrets.get("batch:mineru") && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
+      if (parseProvider === "paddle" && !this.secrets.get("batch:paddle") && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
       if (parseProvider === "babeldoc" && (!this.babeldoc || this.babeldoc.platformSupported() === false)) {
         throw new Error("当前系统不支持BabelDoc本地运行时");
       }
@@ -10505,7 +10633,7 @@
         const profile = stored.providerProfiles?.[provider] || {};
         baseURL = U.normalizeBaseURL(config.baseURL || profile.baseURL || providerSpec.defaultBaseURL || "", provider);
         model = String(config.model || profile.model || providerSpec.defaultModel || "").trim();
-        apiKey = String(this.secrets.getLLMKey(provider) || "").trim();
+        apiKey = this.batchAPIKey(provider, baseURL);
         if (!apiKey) throw new Error(`尚未配置${providerSpec.name}API密钥`);
         if (!baseURL) throw new Error("尚未配置API地址");
         if (!model) throw new Error("请先选择翻译模型");
@@ -10529,13 +10657,14 @@
       }));
 
       for (const row of items) this.batchItemControllers.set(row.documentID, U.newAbortController());
-      const opener = this.batchDialog?.opener;
-      this.batchIndicatorWindow = this.windows.has(opener) ? opener : this.activeMainWindow();
+      this.hideBatchIndicator();
       this.batchState = {
         id: U.randomID("batch"),
         running: true,
         cancelled: false,
         config: { parseProvider, provider, baseURL, model, mode, skipParsed, skipTranslated, generatePDF, targetLanguage,
+          machineSourceLanguage: config.machineSourceLanguage,
+          translationMode: config.translationMode,
           deepseekFastLayoutTranslation: config.deepseekFastLayoutTranslation },
         total: items.length,
         completed: 0,
@@ -10619,9 +10748,15 @@
               updateRow(row, { status: "parsing", message: "正在解析…" });
               const parseRes = await this.pipeline.parse(context, {
                 force: !skipParsed,
+                batch: true,
                 parseProvider
               }, event => {
-                if (event?.message && row.status === "parsing") updateRow(row, { message: String(event.message).slice(0, 80) });
+                if (event?.message && row.status === "parsing") {
+                  updateRow(row, {
+                    message: String(event.message).slice(0, 100),
+                    installProgress: event.phase === "babeldoc-install" ? event.progress : null
+                  });
+                }
               }, signal);
               if (parseProvider === "babeldoc") void this.refreshBabelDocStatus().catch(() => {});
               parsed = parseRes.result;
@@ -10644,6 +10779,9 @@
               updateRow(row, { status: "translating", message: mode === "layout" ? "正在排版翻译…" : "正在流式翻译…" });
               const translatePayload = {
                 force: !skipTranslated,
+                mode: config.translationMode,
+                machineSourceLanguage: config.machineSourceLanguage,
+                edgeDownloadConsent: provider === "edge_local" ? () => true : undefined,
                 deepseekFastLayoutTranslation: config.deepseekFastLayoutTranslation,
                 targetLanguage,
                 engine: "api",
@@ -10654,7 +10792,8 @@
                 apiKey: isMachine ? undefined : apiKey
               };
               const emitProgress = event => {
-                if (event?.type === "progress" && event.message && row.status === "translating") {
+                const edgeDownload = provider === "edge_local" && event?.type === "log" && event.message?.includes("Edge本地翻译语言模型");
+                if ((event?.type === "progress" || edgeDownload) && event.message && row.status === "translating") {
                   updateRow(row, { message: String(event.message).slice(0, 80) });
                 }
               };

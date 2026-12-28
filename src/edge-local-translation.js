@@ -616,7 +616,7 @@
             this.downloadDeclined = true;
             throw new EdgeLocalTranslationError("用户未同意下载Edge本地翻译语言模型。", error);
           }
-          this.log?.("用户已同意，正在下载Edge本地翻译语言模型…");
+          this.log?.("正在下载Edge本地翻译语言模型…");
           await this.ensureAvailable(signal, true, true);
         }
       }

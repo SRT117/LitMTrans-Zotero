@@ -199,7 +199,7 @@
 
     async prepare(filePath, root, options = {}, emit = null, signal = null, taskPath = "") {
       if (U.extension(filePath) !== ".pdf") throw new Error("Paddle解析目前支持PDF文件，请将此文件转换为PDF后重试");
-      const token = String(this.secrets.getPaddleToken() || "").trim();
+      const token = String((options.batch && this.secrets.get("batch:paddle")) || this.secrets.getPaddleToken() || "").trim();
       if (!token) throw new Error("尚未配置Paddle访问令牌");
       if (!/^[\x21-\x7E]+$/.test(token)) throw new Error("Paddle访问令牌包含无效字符");
       const stat = await this.storage.stat(filePath);

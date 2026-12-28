@@ -3747,6 +3747,7 @@
         ? LitMTrans.BabelDocAdapter.machineTranslationInput(record) : record);
       const incoming = await this.webMachine.translateRecords(pending, {
         provider,
+        edgeDownloadConsent: settings.edgeDownloadConsent,
         targetLanguage: settings.targetLanguage,
         sourceLanguage,
         signal,

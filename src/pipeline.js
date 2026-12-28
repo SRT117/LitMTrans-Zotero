@@ -244,6 +244,7 @@
         const parseProvider = payload.parseProvider || settings.parseProvider || "mineru";
         const result = await this.parser.parse(context.attachment, context.filePath, {
           force: Boolean(payload.force),
+          batch: payload.batch,
           parseProvider,
           parseModel: payload.parseModel || (parseProvider === "paddle" ? settings.paddleModel : undefined),
           modelVersion: String(payload.modelVersion || settings.mineruModel || "vlm"),
@@ -294,11 +295,14 @@
       return this.runTranslationWithPersistentLog(context.documentID, "stream", emit, () => this.translation.translate(context.documentID, parsed.markdown, {
         force: Boolean(payload.force),
         mode: String(payload.mode || this.getSettings().translationMode || "full_context"),
+        targetLanguage: payload.targetLanguage,
         engine: payload.engine,
         aiMode: payload.aiMode,
         provider: payload.provider,
         baseURL: payload.baseURL,
         model: payload.model,
+        machineSourceLanguage: payload.machineSourceLanguage,
+        edgeDownloadConsent: payload.edgeDownloadConsent,
         apiKey: payload.apiKey,
         runtime: payload.runtime
       }, this.logTranslationEvent(context.documentID, "stream", emit), signal));
@@ -355,6 +359,8 @@
           provider: payload.provider,
           baseURL: payload.baseURL,
           model: payload.model,
+          machineSourceLanguage: payload.machineSourceLanguage,
+          edgeDownloadConsent: payload.edgeDownloadConsent,
           apiKey: payload.apiKey,
           runtime: payload.runtime
         }, loggedEmit, signal);

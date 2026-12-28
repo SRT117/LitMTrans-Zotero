@@ -23,6 +23,7 @@
   let isRunningView = false;
   let modelRequest = 0;
   let candidateRequest = 0;
+  let loadingModels = false;
 
   const $ = id => document.getElementById(id);
 
@@ -65,16 +66,28 @@
     const parser = selectedParser();
     const provider = selectedProvider();
 
+    setHidden($("batch-parser-url"), !parser?.url);
+    setHidden($("batch-provider-url"), !provider?.url);
+    $("batch-parser-hint").classList.toggle("info", Boolean(parser?.ready));
     $("batch-parser-hint").textContent = parser?.hint || "";
     setHidden($("batch-parser-hint"), !parser?.hint);
-    setHidden($("batch-open-settings-parser"), !parser || parser.ready || parser.disabled);
-
-    $("batch-provider-hint").textContent = provider?.hint || "";
-    setHidden($("batch-provider-hint"), !provider?.hint);
-    setHidden($("batch-open-settings-provider"), !provider || provider.isMachine || provider.disabled || provider.ready);
-
-    const showModel = Boolean(provider && !provider.isMachine && !provider.disabled);
-    setHidden($("batch-model-field"), !showModel);
+    setHidden($("batch-token-field"), !parser?.url);
+    const api = provider && !provider.disabled && !provider.isMachine;
+    const baseURL = $("batch-base-url").value.trim();
+    const key = $("batch-key").value.trim();
+    const inherited = api && !key && provider.hasAPIKey && baseURL && controller.inheritedBatchAPIKey(provider.id, baseURL);
+    $("batch-key").placeholder = inherited ? "沿用工作台密钥，填写可替换" : "请输入API密钥";
+    const invalidURL = api && baseURL && !$("batch-base-url").validity.valid;
+    const apiReady = Boolean(api && baseURL && !invalidURL && (key || inherited));
+    setHidden($("batch-api-fields"), !api);
+    setHidden($("batch-source-label"), provider?.id !== "edge_local");
+    setHidden($("batch-source"), provider?.id !== "edge_local");
+    $("batch-refresh-models").disabled = loadingModels || !apiReady;
+    const hint = options.webUser && provider?.id === "deepseek"
+      ? "批量翻译使用DeepSeek API，可能产生费用。工作台仍使用网页模式。" : provider?.hint;
+    $("batch-provider-hint").classList.toggle("info", !api);
+    $("batch-provider-hint").textContent = invalidURL ? "请输入完整的API地址，例如https://api.example.com/v1。" : hint || "";
+    setHidden($("batch-provider-hint"), !invalidURL && !hint);
 
     const isBabelDoc = parser?.id === "babeldoc";
     $("batch-mode-stream").disabled = isBabelDoc;
@@ -82,14 +95,14 @@
       $("batch-mode-layout").checked = true;
     }
     const isStreamMode = selectedMode() === "stream";
-    setHidden($("batch-fast-group"), isStreamMode || !provider?.supportsFastLayout);
+    setHidden($("batch-fast-group"), isStreamMode || !api || !controller.batchFastLayout(provider.id, baseURL));
+    setHidden($("batch-strategy-field"), !api || (!$("batch-fast-group").hidden && $("batch-fast").checked));
     setHidden($("batch-mode-hint"), !isStreamMode);
 
     const hasEntries = candidateResult.entries.length > 0;
-    const parserReady = Boolean(parser && !parser.disabled && parser.ready);
-    const providerReady = Boolean(provider && !provider.disabled && provider.ready);
-    const modelReady = !showModel || Boolean($("batch-model").value.trim());
-    $("batch-btn-start").disabled = !(hasEntries && parserReady && providerReady && modelReady);
+    const parserReady = parser && !parser.disabled && (parser.ready || $("batch-token").value.trim());
+    const providerReady = provider && !provider.disabled && (provider.isMachine || (apiReady && $("batch-model").value.trim()));
+    $("batch-btn-start").disabled = !(hasEntries && parserReady && providerReady);
     fitWindowHeight();
   }
 
@@ -99,8 +112,10 @@
       const root = $("batch-root");
       if (!root) return;
       const chromeOffset = Math.max(0, (window.outerHeight || 0) - (window.innerHeight || 0));
-      const main = $("batch-config-view");
-      const targetHeight = Math.min(560, root.scrollHeight + main.scrollHeight - main.clientHeight + chromeOffset + 2);
+      root.style.height = "max-content";
+      const contentHeight = root.scrollHeight;
+      root.style.removeProperty("height");
+      const targetHeight = Math.min(700, window.screen.availHeight - 40, contentHeight + chromeOffset + 2);
       if (Math.abs((window.outerHeight || 0) - targetHeight) > 8) {
         window.resizeTo(window.outerWidth || 440, targetHeight);
       }
@@ -110,6 +125,12 @@
 
   function formOptions() {
     return {
+      independent: true,
+      targetLanguage: $("batch-target").value,
+      translationMode: $("batch-strategy").value,
+      machineSourceLanguage: $("batch-source").value,
+      deepseekFastLayoutTranslation: $("batch-fast").checked,
+      baseURL: $("batch-base-url").value.trim(),
       parseProvider: $("batch-parse-provider").value,
       provider: $("batch-provider").value,
       model: $("batch-model").value.trim(),
@@ -121,14 +142,16 @@
     };
   }
 
-  function populateOptions(current) {
-    const next = controller.getBatchTranslationOptions();
-    if (current && JSON.stringify(next) === JSON.stringify(options)) return;
-    if (next.deepseekFastLayoutTranslation !== options?.deepseekFastLayoutTranslation) {
-      $("batch-fast").checked = next.deepseekFastLayoutTranslation;
-    }
-    options = next;
-    const saved = current || options.saved;
+  function populateOptions() {
+    options = controller.getBatchTranslationOptions();
+    const saved = options.saved;
+    $("batch-fast").checked = saved.deepseekFastLayoutTranslation ?? options.deepseekFastLayoutTranslation;
+    const languages = new Set(["英文", "简体中文", "繁体中文", "日文", "韩文", "德文", "法文", "西班牙文", "意大利文", "葡萄牙文", "俄文", options.machineSourceLanguage, options.targetLanguage]);
+    $("batch-source").replaceChildren(...Array.from(languages, name => option(name)));
+    $("batch-source").value = options.machineSourceLanguage;
+    $("batch-target").replaceChildren(...Array.from(languages, name => option(name)));
+    $("batch-target").value = options.targetLanguage;
+    $("batch-strategy").value = saved.translationMode || options.translationMode;
 
     const parserSelect = $("batch-parse-provider");
     parserSelect.replaceChildren(...options.parsers.map(row => option(row.id, row.name, row.disabled)));
@@ -140,24 +163,48 @@
     $((saved.mode || options.defaultMode) === "stream" ? "batch-mode-stream" : "batch-mode-layout").checked = true;
     $("batch-include-subcollections").checked = saved.includeSubcollections ?? false;
 
-    applyProviderModelDefault(saved.provider === providerSelect.value ? saved.model : "");
+    applyParser();
+    applyProvider(saved.provider === providerSelect.value ? saved.model : "");
     updateFormState();
     void loadCandidates();
   }
 
-  function setModels(models, selected) {
-    $("batch-model").replaceChildren(...models.map(id => option(id)));
-    if (selected) $("batch-model").value = selected;
+  function applyParser() {
+    const parser = selectedParser();
+    $("batch-token").value = parser.token || "";
+    $("batch-token").placeholder = parser.ready ? "沿用工作台令牌，填写可替换" : "请输入访问令牌";
   }
 
-  function applyProviderModelDefault(savedModel) {
+  function resetModels() {
+    ++modelRequest;
+    loadingModels = false;
+    $("batch-refresh-models").textContent = "获取模型";
+    setHidden($("batch-model-list"), true);
+    setHidden($("batch-model"), false);
+  }
+
+  function applyProvider(savedModel) {
     const provider = selectedProvider();
-    const available = provider && !provider.isMachine && !provider.disabled;
-    const model = available && (savedModel || provider.model || provider.defaultModel);
-    setModels(model ? [model] : [], model);
-    $("batch-refresh-models").textContent = "刷新列表";
-    $("batch-refresh-models").disabled = !provider?.ready;
-    if (available && provider.ready) void refreshModels();
+    $("batch-base-url").value = provider.baseURL;
+    $("batch-key").value = provider.apiKey;
+    $("batch-model").value = savedModel || provider.model;
+    resetModels();
+  }
+
+  function saveOptions() {
+    const choices = formOptions();
+    const profiles = options.saved.profiles || {};
+    if (!selectedProvider().isMachine) {
+      if (!$("batch-base-url").validity.valid || (!choices.baseURL && $("batch-key").value.trim())) {
+        throw new Error("请填写完整的API地址。");
+      }
+      profiles[choices.provider] = { baseURL: choices.baseURL, model: choices.model };
+    }
+    controller.saveBatchTranslationOptions({ ...choices, profiles }, {
+      token: $("batch-token").value, apiKey: $("batch-key").value
+    });
+    options.saved.profiles = profiles;
+    return choices;
   }
 
   async function loadCandidates() {
@@ -170,7 +217,7 @@
     const includeSubcollections = Boolean($("batch-include-subcollections").checked);
     try {
       const result = await controller.collectBatchCandidates(target, {
-        includeSubcollections, mode: selectedMode(), targetLanguage: options.targetLanguage
+        includeSubcollections, mode: selectedMode(), targetLanguage: $("batch-target").value
       });
       if (request !== candidateRequest) return;
       candidateResult = result;
@@ -215,6 +262,7 @@
     }
     setHidden($("batch-config-view"), true);
     setHidden($("batch-progress-view"), false);
+    setHidden($("batch-btn-save"), true);
     setHidden($("batch-btn-cancel"), true);
     setHidden($("batch-btn-start"), true);
 
@@ -225,6 +273,13 @@
     $("batch-progress-bar").style.width = `${pct}%`;
 
     const running = Boolean(snapshot.running);
+    const installing = running && snapshot.items.find(row => row.status === "parsing" && row.installProgress != null);
+    setHidden($("batch-install"), !installing);
+    if (installing) {
+      $("batch-install-percent").textContent = `${installing.installProgress}%`;
+      $("batch-install-bar").value = installing.installProgress;
+      $("batch-install-message").textContent = installing.message;
+    }
     const hasRetryable = !running && (snapshot.items || []).some(item => item.status === "failed" || item.status === "cancelled");
     setHidden($("batch-btn-stop"), !running);
     $("batch-btn-stop").disabled = Boolean(snapshot.cancelled);
@@ -233,7 +288,7 @@
 
     if (running) {
       $("batch-progress-label").textContent = `正在处理 ${finished}/${snapshot.total}`;
-      $("batch-summary").textContent = "关闭窗口不会中断后台翻译任务";
+      $("batch-summary").textContent = "关闭窗口后，进度将显示在Zotero右下角";
     }
     else if (snapshot.cancelled) {
       $("batch-progress-label").textContent = `已停止（${finished}/${snapshot.total}）`;
@@ -279,7 +334,7 @@
       status.className = `batch-item-status status-${item.status}`;
       status.textContent = STATUS_LABELS[item.status] || item.status;
       setHidden(stop, !running || ["completed", "failed", "skipped", "cancelled", "stopping"].includes(item.status));
-      msg.textContent = item.message === status.textContent ? "" : item.message || "";
+      msg.textContent = item === installing ? "等待解析包安装完成" : item.message === status.textContent ? "" : item.message || "";
       msg.title = msg.textContent;
     });
   }
@@ -289,14 +344,22 @@
     if (!provider || provider.isMachine || provider.disabled) return;
     const button = $("batch-refresh-models");
     const request = ++modelRequest;
+    loadingModels = true;
     button.disabled = true;
     button.textContent = "刷新中…";
     setError("");
     try {
-      const models = await controller.listBatchModels(provider.id, provider.baseURL);
+      const models = await controller.listBatchModels(provider.id, $("batch-base-url").value.trim(), $("batch-key").value.trim());
       if (request !== modelRequest || provider !== selectedProvider()) return;
       if (!models.length) throw new Error("服务未返回可用模型");
-      setModels(models, controller.chooseListedModel(provider.id, models, $("batch-model").value));
+      const list = $("batch-model-list");
+      list.replaceChildren(...models.map(id => option(id)), option("", "手动输入…"));
+      list.value = controller.chooseListedModel(provider.id, models, $("batch-model").value) || models[0];
+      if (!list.value) list.value = models[0];
+      provider.model = $("batch-model").value = list.value;
+      $("batch-btn-save").textContent = "保存批量配置";
+      setHidden(list, false);
+      setHidden($("batch-model"), true);
       updateFormState();
     }
     catch (error) {
@@ -306,8 +369,9 @@
     }
     finally {
       if (request === modelRequest && provider === selectedProvider()) {
+        loadingModels = false;
         button.textContent = "刷新列表";
-        button.disabled = false;
+        updateFormState();
       }
     }
   }
@@ -319,13 +383,10 @@
     if (!parser || !provider) return;
     $("batch-btn-start").disabled = true;
     try {
-      const choices = formOptions();
-      controller.saveBatchTranslationOptions(choices);
+      const choices = saveOptions();
       const snapshot = await controller.startBatchTranslation({
         ...choices,
-        deepseekFastLayoutTranslation: provider.supportsFastLayout && choices.mode === "layout" && $("batch-fast").checked,
-        baseURL: provider.baseURL,
-        targetLanguage: options?.targetLanguage,
+        deepseekFastLayoutTranslation: !$("batch-fast-group").hidden && choices.deepseekFastLayoutTranslation,
         entries: candidateResult.entries
       });
       renderProgress(snapshot);
@@ -337,21 +398,64 @@
   }
 
   function bindEvents() {
+    $("batch-open-guide").addEventListener("click", async () => {
+      try { await controller.openTokenGuide(); }
+      catch (error) { setError(error.message || "无法打开令牌创建指南"); }
+    });
     window.addEventListener("litmtrans-show-batch", () => {
-      if (!isRunningView) controller.saveBatchTranslationOptions(formOptions());
       renderProgress(controller.getBatchSnapshot());
     });
+    $("batch-config-view").addEventListener("input", () => {
+      $("batch-btn-save").textContent = "保存批量配置";
+    });
+    $("batch-btn-save").addEventListener("click", () => {
+      try {
+        saveOptions();
+        setError("");
+        $("batch-btn-save").textContent = "已保存";
+      }
+      catch (error) { setError(error.message); }
+    });
+    $("batch-token").addEventListener("input", () => {
+      selectedParser().token = $("batch-token").value;
+      updateFormState();
+    });
+    for (const id of ["batch-base-url", "batch-key", "batch-model"]) {
+      $(id).addEventListener("input", () => {
+        const provider = selectedProvider();
+        if (id === "batch-base-url" && provider.apiKey) {
+          $("batch-key").value = "";
+        }
+        provider.baseURL = $("batch-base-url").value.trim();
+        provider.apiKey = $("batch-key").value.trim();
+        provider.model = $("batch-model").value.trim();
+        if (id !== "batch-model") resetModels();
+        setError("");
+        updateFormState();
+      });
+    }
+    $("batch-model-list").addEventListener("change", () => {
+      const model = $("batch-model-list").value;
+      if (model) selectedProvider().model = $("batch-model").value = model;
+      else {
+        resetModels();
+        $("batch-model").select();
+      }
+      updateFormState();
+    });
     $("batch-parse-provider").addEventListener("change", () => {
+      applyParser();
       const previous = selectedMode();
       updateFormState();
       if (previous !== selectedMode()) void loadCandidates();
     });
     $("batch-provider").addEventListener("change", () => {
       setError("");
-      applyProviderModelDefault();
+      applyProvider();
       updateFormState();
     });
-    $("batch-model").addEventListener("change", updateFormState);
+    $("batch-fast").addEventListener("change", updateFormState);
+    $("batch-target").addEventListener("change", () => void loadCandidates());
     for (const id of ["batch-mode-layout", "batch-mode-stream"]) {
       $(id).addEventListener("change", () => {
         updateFormState();
@@ -360,8 +464,8 @@
     }
     $("batch-include-subcollections").addEventListener("change", () => void loadCandidates());
     $("batch-refresh-models").addEventListener("click", () => void refreshModels());
-    $("batch-open-settings-parser").addEventListener("click", () => controller?.openPreferences?.());
-    $("batch-open-settings-provider").addEventListener("click", () => controller?.openPreferences?.());
+    $("batch-parser-url").addEventListener("click", () => controller.openExternalURL(selectedParser().url));
+    $("batch-provider-url").addEventListener("click", () => controller.openExternalURL(selectedProvider().url));
     $("batch-btn-cancel").addEventListener("click", () => window.close());
     $("batch-btn-close").addEventListener("click", () => window.close());
     $("batch-btn-start").addEventListener("click", () => void startBatch());
@@ -380,13 +484,9 @@
       }
     });
     window.addEventListener("unload", () => {
-      if (!isRunningView && options) controller.saveBatchTranslationOptions(formOptions());
       try { unsubscribe?.(); } catch (_) {}
       unsubscribe = null;
-      if (controller && controller.batchDialog === window) controller.batchDialog = null;
-    });
-    window.addEventListener("focus", () => {
-      if (!isRunningView && options) populateOptions(formOptions());
+      controller.onBatchDialogClosed(window);
     });
   }
 

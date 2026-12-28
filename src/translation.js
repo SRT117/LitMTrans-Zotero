@@ -651,6 +651,7 @@
       });
       const markdownResult = M.repairFullwidthMathSyntax(await this.webMachine.translateMarkdown(markdown, {
         provider,
+        edgeDownloadConsent: settings.edgeDownloadConsent,
         targetLanguage: webSettings.targetLanguage,
         sourceLanguage,
         signal,
