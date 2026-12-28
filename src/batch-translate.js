@@ -75,8 +75,8 @@
     const api = provider && !provider.disabled && !provider.isMachine;
     const baseURL = $("batch-base-url").value.trim();
     const key = $("batch-key").value.trim();
-    const inherited = api && !key && provider.hasAPIKey && baseURL && controller.inheritedBatchAPIKey(provider.id, baseURL);
-    $("batch-key").placeholder = inherited ? "沿用工作台密钥，填写可替换" : "请输入API密钥";
+    const inherited = api && !key && provider.hasAPIKey && baseURL && controller.batchAPIKey(provider.id, baseURL);
+    $("batch-key").placeholder = inherited ? "已使用工作台密钥" : "请输入API密钥";
     const invalidURL = api && baseURL && !$("batch-base-url").validity.valid;
     const apiReady = Boolean(api && baseURL && !invalidURL && (key || inherited));
     setHidden($("batch-api-fields"), !api);
@@ -125,7 +125,6 @@
 
   function formOptions() {
     return {
-      independent: true,
       targetLanguage: $("batch-target").value,
       translationMode: $("batch-strategy").value,
       machineSourceLanguage: $("batch-source").value,
@@ -145,13 +144,13 @@
   function populateOptions() {
     options = controller.getBatchTranslationOptions();
     const saved = options.saved;
-    $("batch-fast").checked = saved.deepseekFastLayoutTranslation ?? options.deepseekFastLayoutTranslation;
+    $("batch-fast").checked = options.deepseekFastLayoutTranslation;
     const languages = new Set(["英文", "简体中文", "繁体中文", "日文", "韩文", "德文", "法文", "西班牙文", "意大利文", "葡萄牙文", "俄文", options.machineSourceLanguage, options.targetLanguage]);
     $("batch-source").replaceChildren(...Array.from(languages, name => option(name)));
     $("batch-source").value = options.machineSourceLanguage;
     $("batch-target").replaceChildren(...Array.from(languages, name => option(name)));
     $("batch-target").value = options.targetLanguage;
-    $("batch-strategy").value = saved.translationMode || options.translationMode;
+    $("batch-strategy").value = options.translationMode;
 
     const parserSelect = $("batch-parse-provider");
     parserSelect.replaceChildren(...options.parsers.map(row => option(row.id, row.name, row.disabled)));
@@ -164,7 +163,7 @@
     $("batch-include-subcollections").checked = saved.includeSubcollections ?? false;
 
     applyParser();
-    applyProvider(saved.provider === providerSelect.value ? saved.model : "");
+    applyProvider();
     updateFormState();
     void loadCandidates();
   }
@@ -172,7 +171,7 @@
   function applyParser() {
     const parser = selectedParser();
     $("batch-token").value = parser.token || "";
-    $("batch-token").placeholder = parser.ready ? "沿用工作台令牌，填写可替换" : "请输入访问令牌";
+    $("batch-token").placeholder = parser.ready ? "已使用工作台令牌" : "请输入访问令牌";
   }
 
   function resetModels() {
@@ -183,27 +182,67 @@
     setHidden($("batch-model"), false);
   }
 
-  function applyProvider(savedModel) {
+  function applyProvider() {
     const provider = selectedProvider();
     $("batch-base-url").value = provider.baseURL;
-    $("batch-key").value = provider.apiKey;
-    $("batch-model").value = savedModel || provider.model;
+    $("batch-key").value = provider.apiKey || "";
+    $("batch-model").value = provider.model;
     resetModels();
+  }
+
+  function refreshSharedSettings() {
+    if (!options || isRunningView) return;
+    const fresh = controller.getBatchTranslationOptions();
+    for (const parser of options.parsers) {
+      parser.ready = fresh.parsers.find(row => row.id === parser.id).ready;
+    }
+    applyParser();
+    for (const provider of options.providers) {
+      const next = fresh.providers.find(row => row.id === provider.id);
+      provider.hasAPIKey = next.hasAPIKey;
+      if (provider.edited || (provider.baseURL === next.baseURL && provider.model === next.model)) continue;
+      Object.assign(provider, next);
+      if (provider === selectedProvider()) applyProvider();
+    }
+    const previousTarget = $("batch-target").value;
+    for (const [id, name] of [["batch-source", "machineSourceLanguage"], ["batch-target", "targetLanguage"], ["batch-strategy", "translationMode"]]) {
+      const select = $(id);
+      if (select.value === options[name] && fresh[name] !== options[name]) {
+        if (![...select.options].some(item => item.value === fresh[name])) select.append(option(fresh[name]));
+        select.value = fresh[name];
+      }
+      options[name] = fresh[name];
+    }
+    if ($("batch-fast").checked === options.deepseekFastLayoutTranslation) $("batch-fast").checked = fresh.deepseekFastLayoutTranslation;
+    options.deepseekFastLayoutTranslation = fresh.deepseekFastLayoutTranslation;
+    if (previousTarget !== $("batch-target").value) void loadCandidates();
+    updateFormState();
   }
 
   function saveOptions() {
     const choices = formOptions();
-    const profiles = options.saved.profiles || {};
-    if (!selectedProvider().isMachine) {
-      if (!$("batch-base-url").validity.valid || (!choices.baseURL && $("batch-key").value.trim())) {
-        throw new Error("请填写完整的API地址。");
-      }
-      profiles[choices.provider] = { baseURL: choices.baseURL, model: choices.model };
+    const provider = selectedProvider();
+    if (!provider.isMachine && (!$("batch-base-url").validity.valid || (!choices.baseURL && $("batch-key").value.trim()))) {
+      throw new Error("请填写完整的API地址。");
     }
-    controller.saveBatchTranslationOptions({ ...choices, profiles }, {
-      token: $("batch-token").value, apiKey: $("batch-key").value
+    const token = $("batch-token").value.trim();
+    const apiKey = $("batch-key").value.trim();
+    controller.saveBatchTranslationOptions(choices, { token, apiKey });
+    provider.edited = false;
+    Object.assign(options, {
+      targetLanguage: choices.targetLanguage, machineSourceLanguage: choices.machineSourceLanguage,
+      translationMode: choices.translationMode, deepseekFastLayoutTranslation: choices.deepseekFastLayoutTranslation
     });
-    options.saved.profiles = profiles;
+    if (token) {
+      selectedParser().ready = true;
+      selectedParser().token = "";
+      applyParser();
+    }
+    if (apiKey) {
+      provider.hasAPIKey = true;
+      provider.apiKey = "";
+      $("batch-key").value = "";
+    }
     return choices;
   }
 
@@ -357,7 +396,8 @@
       list.value = controller.chooseListedModel(provider.id, models, $("batch-model").value) || models[0];
       if (!list.value) list.value = models[0];
       provider.model = $("batch-model").value = list.value;
-      $("batch-btn-save").textContent = "保存批量配置";
+      provider.edited = true;
+      $("batch-btn-save").textContent = "保存设置";
       setHidden(list, false);
       setHidden($("batch-model"), true);
       updateFormState();
@@ -398,6 +438,7 @@
   }
 
   function bindEvents() {
+    window.addEventListener("focus", refreshSharedSettings);
     $("batch-open-guide").addEventListener("click", async () => {
       try { await controller.openTokenGuide(); }
       catch (error) { setError(error.message || "无法打开令牌创建指南"); }
@@ -406,11 +447,12 @@
       renderProgress(controller.getBatchSnapshot());
     });
     $("batch-config-view").addEventListener("input", () => {
-      $("batch-btn-save").textContent = "保存批量配置";
+      $("batch-btn-save").textContent = "保存设置";
     });
     $("batch-btn-save").addEventListener("click", () => {
       try {
         saveOptions();
+        updateFormState();
         setError("");
         $("batch-btn-save").textContent = "已保存";
       }
@@ -423,6 +465,7 @@
     for (const id of ["batch-base-url", "batch-key", "batch-model"]) {
       $(id).addEventListener("input", () => {
         const provider = selectedProvider();
+        provider.edited = true;
         if (id === "batch-base-url" && provider.apiKey) {
           $("batch-key").value = "";
         }

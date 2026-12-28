@@ -244,7 +244,6 @@
         const parseProvider = payload.parseProvider || settings.parseProvider || "mineru";
         const result = await this.parser.parse(context.attachment, context.filePath, {
           force: Boolean(payload.force),
-          batch: payload.batch,
           parseProvider,
           parseModel: payload.parseModel || (parseProvider === "paddle" ? settings.paddleModel : undefined),
           modelVersion: String(payload.modelVersion || settings.mineruModel || "vlm"),

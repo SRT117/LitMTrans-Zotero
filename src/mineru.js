@@ -925,7 +925,7 @@
         emit?.({ type: "progress", phase: "mcp-test-network-stub", progress: 100, message: "隔离测试解析完成" });
         return this.loadParsed(documentID);
       }
-      const token = String((options.batch && this.secrets.get("batch:mineru")) || this.secrets.getMinerUToken()).trim();
+      const token = this.secrets.getMinerUToken().trim();
       if (!token) throw new Error("尚未配置MinerU访问令牌");
       if (!/^[\x00-\x7F]+$/.test(token)) throw new Error("MinerU访问令牌包含非ASCII字符，请检查配置");
       if (!C.SUPPORTED_INPUT_EXTENSIONS.has(U.extension(filePath))) {

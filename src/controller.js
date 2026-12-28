@@ -10054,20 +10054,47 @@
       return dialog;
     }
 
-    saveBatchTranslationOptions(options, credentials) {
-      const { parseProvider, provider } = options;
-      const saveSecret = (name, value) => {
-        if (value !== this.secrets.get(name) && !this.secrets.set(name, value)) {
-          throw new Error("无法保存批量翻译凭据，请检查Zotero密码管理器。");
-        }
+    batchTranslationProfile(provider, stored = this.llm.getStoredSettings("translation")) {
+      const spec = U.providerSpec(provider);
+      const profile = stored.provider === provider ? stored : stored.providerProfiles?.[provider];
+      return {
+        baseURL: U.normalizeBaseURL(profile?.baseURL || spec.defaultBaseURL, provider),
+        model: profile?.model || spec.defaultModel || ""
       };
-      if (parseProvider !== "babeldoc") {
-        saveSecret("batch:" + parseProvider, credentials.token.trim().replace(/^Bearer\s+/i, ""));
-      }
+    }
+
+    saveBatchTranslationOptions(options, credentials) {
+      const { parseProvider, provider, mode, includeSubcollections } = options;
+      const stored = this.llm.getStoredSettings("translation");
       if (!U.providerSpec(provider).webMachine) {
-        saveSecret("batch:llm:" + provider, credentials.apiKey.trim());
+        const current = this.batchTranslationProfile(provider, stored);
+        const baseURL = U.normalizeBaseURL(options.baseURL, provider);
+        const model = options.model.trim();
+        const key = credentials.apiKey.trim();
+        if (baseURL !== current.baseURL && !key && this.secrets.getLLMKey(provider)) {
+          throw new Error("API地址已更改，请填写新地址对应的密钥。");
+        }
+        if (key && !this.secrets.setLLMKey(provider, key)) throw new Error("API密钥保存失败");
+        if (baseURL !== current.baseURL || model !== current.model) {
+          // 只更新所选服务的配置，不切换工作台当前使用的服务。
+          const profiles = stored.providerProfiles;
+          profiles[provider] = { ...profiles[provider], baseURL, model };
+          U.setPref("translationProviderProfiles", JSON.stringify(profiles));
+          if (stored.provider === provider) {
+            U.setPref("translationBaseURL", baseURL);
+            U.setPref("translationModel", model);
+            U.setPref("baseURL", baseURL);
+            U.setPref("model", model);
+          }
+        }
       }
-      U.setPref("batchTranslationOptions", JSON.stringify(options));
+      const token = credentials.token.trim();
+      if (token && parseProvider === "mineru" && !this.secrets.setMinerUToken(token)) throw new Error("MinerU访问令牌保存失败");
+      if (token && parseProvider === "paddle" && !this.secrets.setPaddleToken(token)) throw new Error("Paddle访问令牌保存失败");
+      for (const name of ["targetLanguage", "machineSourceLanguage", "translationMode", "deepseekFastLayoutTranslation"]) {
+        if (options[name] !== stored[name]) U.setPref(name, options[name]);
+      }
+      U.setPref("batchTranslationOptions", JSON.stringify({ independent: true, parseProvider, provider, mode, includeSubcollections }));
     }
 
     readBatchTranslationOptions() {
@@ -10076,20 +10103,7 @@
     }
 
     batchAPIKey(provider, baseURL) {
-      const key = this.secrets.get("batch:llm:" + provider);
-      if (!key) return this.inheritedBatchAPIKey(provider, baseURL);
-      const address = this.readBatchTranslationOptions().profiles?.[provider]?.baseURL;
-      if (!address || U.normalizeBaseURL(address, provider) !== U.normalizeBaseURL(baseURL, provider)) {
-        throw new Error("任务的API地址与当前批量密钥不匹配。请重新打开批量翻译，确认地址和密钥后再开始。");
-      }
-      return key;
-    }
-
-    inheritedBatchAPIKey(provider, baseURL) {
-      const stored = this.llm.getStoredSettings("translation");
-      const address = stored.providerProfiles?.[provider]?.baseURL
-        || (stored.provider === provider ? stored.baseURL : "") || U.providerSpec(provider).defaultBaseURL;
-      return U.normalizeBaseURL(baseURL, provider) === U.normalizeBaseURL(address, provider)
+      return U.normalizeBaseURL(baseURL, provider) === this.batchTranslationProfile(provider).baseURL
         ? this.secrets.getLLMKey(provider) : "";
     }
 
@@ -10101,7 +10115,6 @@
       const saved = this.readBatchTranslationOptions();
       const translation = this.llm.getStoredSettings("translation");
       const currentSettings = this.getSettings();
-      const profiles = translation.providerProfiles || {};
       const mineruConfigured = Boolean(this.secrets.getMinerUToken());
       const paddleConfigured = Boolean(this.secrets.getPaddleToken?.());
       const babeldocSupported = this.babeldoc ? this.babeldoc.platformSupported() !== false : false;
@@ -10124,16 +10137,14 @@
           name: "MinerU",
           url: "https://mineru.net/apiManage/token",
           ready: mineruConfigured,
-          disabled: false,
-          token: this.secrets.get("batch:mineru")
+          disabled: false
         },
         {
           id: "paddle",
           name: "PaddleOCR",
           url: "https://aistudio.baidu.com/account/accessToken",
           ready: paddleConfigured,
-          disabled: false,
-          token: this.secrets.get("batch:paddle")
+          disabled: false
         },
         {
           id: "babeldoc",
@@ -10150,13 +10161,8 @@
         const id = spec.id;
         const isWebDriver = spec.webDriver === true;
         const isMachine = spec.webMachine === true;
-        const profile = saved.profiles?.[id] || profiles[id] || {};
-        const baseURL = isMachine || isWebDriver
-          ? ""
-          : U.normalizeBaseURL(profile.baseURL || (translation.provider === id ? translation.baseURL : "") || spec.defaultBaseURL || "", id);
-        const model = isMachine || isWebDriver
-          ? ""
-          : String(profile.model || (translation.provider === id ? translation.model : "") || spec.defaultModel || "").trim();
+        const { baseURL, model } = isMachine || isWebDriver
+          ? { baseURL: "", model: "" } : this.batchTranslationProfile(id, translation);
         const hasAPIKey = isMachine || isWebDriver ? false : Boolean(this.secrets.getLLMKey(id));
         const unavailableEdge = id === "edge_local" && !edgeSupported;
         const disabled = isWebDriver || unavailableEdge;
@@ -10171,7 +10177,6 @@
           disabled,
           ready,
           hasAPIKey,
-          apiKey: isMachine || disabled ? "" : this.secrets.get("batch:llm:" + id),
           baseURL,
           model,
           hint: id === "edge_local" ? "缺少语言模型时，Edge会在翻译前自动下载，请保持联网。" : ""
@@ -10184,9 +10189,6 @@
       }
 
       const globalProvider = String(translation.provider || "").trim().toLowerCase();
-      if (saved.model && this.batchFastLayout(saved.provider, providers.find(row => row.id === saved.provider)?.baseURL)) {
-        saved.model = LitMTrans.LLMInternals.officialDeepSeekModel(saved.model);
-      }
       // 出厂设置也开启网页模式，只有明确选择或实际使用过才按网页用户处理。
       const hasChoice = name => Services.prefs.prefHasUserValue(LitMTrans.Constants.PREF_BRANCH + name);
       const webMode = currentSettings.chatEngine === "deepseek_web" || globalProvider === "deepseek_web";
@@ -10214,11 +10216,11 @@
         defaultParseProvider,
         defaultProvider,
         webUser,
-        machineSourceLanguage: saved.machineSourceLanguage || translation.machineSourceLanguage || "英文",
+        machineSourceLanguage: translation.machineSourceLanguage || "英文",
         defaultMode: currentSettings.layoutReadingMode ? "layout" : "stream",
         deepseekFastLayoutTranslation: translation.deepseekFastLayoutTranslation,
         translationMode: translation.translationMode || "full_context",
-        targetLanguage: saved.targetLanguage || currentSettings.targetLanguage || "简体中文"
+        targetLanguage: currentSettings.targetLanguage || "简体中文"
       };
     }
 
@@ -10226,7 +10228,7 @@
       const spec = U.providerSpec(provider);
       if (spec.webDriver || spec.webMachine) return [];
       const resolvedBaseURL = U.normalizeBaseURL(baseURL || spec.defaultBaseURL || "", spec.id);
-      const apiKey = key || this.inheritedBatchAPIKey(spec.id, resolvedBaseURL);
+      const apiKey = key || this.batchAPIKey(spec.id, resolvedBaseURL);
       if (!apiKey || !resolvedBaseURL) throw new Error("请填写API地址和密钥");
       return this.llm.listModels({ purpose: "translation", provider: spec.id, baseURL: resolvedBaseURL, apiKey });
     }
@@ -10619,8 +10621,8 @@
         throw new Error("BabelDoc本地解析仅支持排版翻译");
       }
 
-      if (parseProvider === "mineru" && !this.secrets.get("batch:mineru") && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
-      if (parseProvider === "paddle" && !this.secrets.get("batch:paddle") && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
+      if (parseProvider === "mineru" && !this.secrets.getMinerUToken()) throw new Error("尚未配置MinerU访问令牌");
+      if (parseProvider === "paddle" && !this.secrets.getPaddleToken?.()) throw new Error("尚未配置Paddle访问令牌");
       if (parseProvider === "babeldoc" && (!this.babeldoc || this.babeldoc.platformSupported() === false)) {
         throw new Error("当前系统不支持BabelDoc本地运行时");
       }
@@ -10629,11 +10631,13 @@
       let model = "";
       let apiKey = "";
       if (!isMachine) {
-        const stored = this.llm.getStoredSettings("translation");
-        const profile = stored.providerProfiles?.[provider] || {};
-        baseURL = U.normalizeBaseURL(config.baseURL || profile.baseURL || providerSpec.defaultBaseURL || "", provider);
-        model = String(config.model || profile.model || providerSpec.defaultModel || "").trim();
-        apiKey = this.batchAPIKey(provider, baseURL);
+        const profile = this.batchTranslationProfile(provider);
+        baseURL = U.normalizeBaseURL(config.baseURL || profile.baseURL, provider);
+        if (baseURL !== profile.baseURL) {
+          throw new Error("任务的API地址与当前配置不匹配。请重新打开批量翻译，确认地址和密钥后再开始。");
+        }
+        model = String(config.model || profile.model).trim();
+        apiKey = this.secrets.getLLMKey(provider);
         if (!apiKey) throw new Error(`尚未配置${providerSpec.name}API密钥`);
         if (!baseURL) throw new Error("尚未配置API地址");
         if (!model) throw new Error("请先选择翻译模型");
@@ -10748,7 +10752,6 @@
               updateRow(row, { status: "parsing", message: "正在解析…" });
               const parseRes = await this.pipeline.parse(context, {
                 force: !skipParsed,
-                batch: true,
                 parseProvider
               }, event => {
                 if (event?.message && row.status === "parsing") {
