@@ -215,7 +215,7 @@
       this.process = process;
       this.processMeta = meta;
       try {
-        withScanSciProxyEnvironment(() => process.runAsync(args, args.length, {
+        Agent.withRuntimeTemp(this.runtime?.storage?.tempRoot, () => withScanSciProxyEnvironment(() => process.runAsync(args, args.length, {
           observe: (_subject, topic, data) => {
             if (topic !== "process-failed" && topic !== "process-finished") return;
             if (this.process !== process || this.processMeta !== meta) return;
@@ -229,7 +229,7 @@
             this.lastError = `ScanSci 进程已退出：${data || topic}`;
             this.runtime?.invalidateHealth?.("scansci-process-exit");
           }
-        }));
+        })));
       }
       catch (error) {
         if (this.process === process) this.process = null;

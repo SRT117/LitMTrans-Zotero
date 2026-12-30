@@ -826,17 +826,19 @@ module.exports = function (env) {
       const controller = Object.create(context.LitMTrans.Controller.prototype);
       controller.attachmentContext = async () => ({ documentID: "paper" });
       controller.storage = { setDocumentMeta: async (_, patch) => (meta = { ...meta, ...patch }) };
-      const state = { mode: "layout", readerView: "both", data: { item: { documentID: "paper", ...meta, layoutPDFIdentity: scenario === "already-current" ? "new" : "old" },
+      const previousPDF = scenario === "accepted" ? "paper:pdf-35" : "old:pdf-36";
+      const state = { mode: "layout", readerView: "both", data: { item: { documentID: "paper", ...meta, layoutPDFIdentity: scenario === "already-current" ? "new" : previousPDF },
         parsed: { hasLayout: true }, layout: { meta: { complete: true }, model: { pages: [{}] } } },
         settings: { targetLanguage: "简体中文", translateTables: scenario !== "declined" }, running: new Set() };
       const chip = {};
       let paintedFrames = 0, savedNotices = 0;
       let sandbox;
       sandbox = vm.createContext({ state, document: { hidden: false, querySelector: () => null, body: { dataset: {} } },
+        LAYOUT_PDF_EXPORT_REVISION: 36,
         els: { "translate-tables-check": {}, "document-state": chip, "progress-label": {} },
         setTimeout, updateOperationUI() {}, updateAnnouncementUI() {}, normalizeUserMessage: text => text,
         nextLayoutPaint: async () => {
-          assert.equal(chip.className, "status-chip status-running", "the header must show PDF activity before expensive preparation");
+          assert.equal(chip.className, "status-chip status-running status-pdf", "the header must show PDF activity before expensive preparation");
           paintedFrames++;
         },
         hostCall: (method, payload) => {
@@ -848,8 +850,9 @@ module.exports = function (env) {
           }
           return controller.dispatch({ attachmentID: 1 }, method, payload);
         },
-        tableDecision: async (_message, options) => {
+        tableDecision: async (message, options) => {
           if (options?.title !== "更新PDF附件") return false;
+          assert.equal(message.includes("新版本"), scenario === "accepted", "仅在旧版PDF升级时提示排版优化");
           asked++;
           vm.runInContext("queueLayoutPDFAttachmentsAfterFinalPublication(); queueLayoutPDFAttachmentsAfterFinalPublication();", sandbox);
           if (scenario === "superseded") layoutIdentity = "newer";

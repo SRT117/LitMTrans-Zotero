@@ -448,7 +448,7 @@
           }
           log(`SHA-256 verification passed: ${actualHash}`);
 
-          const tempDir = typeof PathUtils !== "undefined" ? PathUtils.tempDir : (require("node:os")?.tmpdir?.() || "");
+          const tempDir = typeof PathUtils !== "undefined" ? (global.Zotero?.LitMTransController?.storage?.tempRoot || PathUtils.tempDir) : (require("node:os")?.tmpdir?.() || "");
           const tempXpiPath = typeof PathUtils !== "undefined"
             ? PathUtils.join(tempDir, `litmtrans-update-${version}.xpi`)
             : `${tempDir}/litmtrans-update-${version}.xpi`;

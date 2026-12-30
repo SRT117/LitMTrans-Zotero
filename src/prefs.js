@@ -38,6 +38,8 @@ pref("extensions.litmtrans.mineruModel", "vlm");
 pref("extensions.litmtrans.mineruOCR", false);
 pref("extensions.litmtrans.mineruTable", true);
 pref("extensions.litmtrans.mineruFormula", true);
+pref("extensions.litmtrans.storageParent", "");
+pref("extensions.litmtrans.pendingStorageParent", "");
 pref("extensions.litmtrans.babelDocParserDir", "");
 pref("extensions.litmtrans.babelDocParserPackageURL", "");
 pref("extensions.litmtrans.babelDocCatalog", "");

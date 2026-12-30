@@ -4407,7 +4407,11 @@
       return /\.caj$/i.test(path) ? path : `${path}.caj`;
     }
 
-    async selectDirectoryExportPath(win, title) {
+    selectDirectoryExportPath(win, title) {
+      return Controller.selectDirectoryExportPath(win, title);
+    }
+
+    static async selectDirectoryExportPath(win, title) {
       const target = win?.document ? win : Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
       const FilePicker = filePickerClass();
       if (FilePicker) {
@@ -7519,7 +7523,7 @@
           const context = await this.attachmentContext(attachmentID);
           const isStream = Boolean(payload?.isStream);
           const identity = String(payload?.layoutIdentity || "");
-          const tmpDir = PathUtils.join(Zotero.Profile.dir, "litmtrans-tmp");
+          const tmpDir = this.storage.tempRoot;
           await this.storage.ensureDir(tmpDir);
           const prefix = isStream ? "book-stream" : "book-trans";
           const outPath = PathUtils.join(tmpDir, `${prefix}-${U.safeStem(context.documentID, 64)}.pdf`);
@@ -9134,6 +9138,9 @@
           return result.nextState;
         }
 
+        case "migrate-storage":
+          return this.scheduleStorageMigration(runtime.window);
+
         case "get-storage-summary":
           return this.getStorageSummary(attachmentID);
 
@@ -9807,6 +9814,31 @@
       target?.openDialog?.("chrome://zotero/content/preferences/preferences.xhtml", "zotero-prefs", "chrome,titlebar,toolbar,centerscreen,resizable", "litmtrans-preferences");
     }
 
+    storageLocation() {
+      const pending = U.getPref("pendingStorageParent", "");
+      return {
+        path: this.storage.root,
+        pending: pending ? `重启Zotero后迁移到${PathUtils.join(pending, "litmtrans")}` : ""
+      };
+    }
+
+    async scheduleStorageMigration(win) {
+      const pending = U.getPref("pendingStorageParent", "");
+      if (pending) {
+        if (Services.prompt.confirm(win, "数据迁移", `${this.storageLocation().pending}。\n是否取消本次迁移？`)) {
+          U.setPref("pendingStorageParent", "");
+        }
+      } else {
+        const parent = await this.selectDirectoryExportPath(win, "选择插件数据保存位置");
+        if (!parent) return this.storageLocation();
+        const target = await this.storage.checkDestination(parent);
+        const message = `下次启动Zotero时，将译文、解析包、模型和缓存迁移到以下目录，之后也保存在这里。\n\n${target.root}\n${target.tempRoot}\n\n迁移成功后会清理旧数据。Zotero原始附件不受影响。是否继续？`;
+        if (Services.prompt.confirm(win, "迁移插件数据", message)) U.setPref("pendingStorageParent", parent);
+      }
+      Services.prefs.savePrefFile(null);
+      return this.storageLocation();
+    }
+
     async getStorageSummary(currentAttachmentID = null) {
       const summary = await this.storage.getStorageSummary();
       let currentDocumentID = "";
@@ -9816,7 +9848,7 @@
           if (item) currentDocumentID = this.storage.documentID(item);
         } catch (_) {}
       }
-      return { ...summary, currentDocumentID };
+      return { ...summary, currentDocumentID, storageLocation: this.storageLocation() };
     }
 
     openStorageFolder(payload = {}) {

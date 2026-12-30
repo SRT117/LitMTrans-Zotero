@@ -76,6 +76,19 @@
     return destination;
   }
 
+  // nsIProcess继承宿主环境，只在同步启动子进程时设置临时目录。
+  Agent.withRuntimeTemp = function (dir, launch) {
+    const env = global.Services?.env;
+    if (!dir || !env) return launch();
+    const saved = ["TMPDIR", "TEMP", "TMP"].map(name => [name, env.get(name)]);
+    try {
+      for (const [name] of saved) env.set(name, dir);
+      return launch();
+    } finally {
+      for (const [name, value] of saved) env.set(name, value);
+    }
+  };
+
   async function runProcess(executable, args = [], options = {}) {
     const factory = global.Cc?.["@mozilla.org/process/util;1"];
     if (!factory || !global.Ci?.nsIProcess) throw new Error("当前 Zotero 运行时缺少进程启动组件");
@@ -98,7 +111,7 @@
           if (topic === "process-finished") return finish(null, { exitCode: Number(process.exitValue || 0), process });
         }
       };
-      try { process.runAsync(args, args.length, observer); }
+      try { Agent.withRuntimeTemp(options.tempRoot, () => process.runAsync(args, args.length, observer)); }
       catch (error) { finish(error); }
         const timeoutMs = Math.max(0, Number(options.timeoutMs) || 0);
         if (!settled && timeoutMs > 0) {
@@ -236,7 +249,7 @@
     if (!executable || typeof storage?.exists !== "function" || !await storage.exists(executable)) return false;
     const probePath = joinPath(String(state.root || ""), `.health-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
     try {
-      const result = await runProcess(executable, ["-c", pythonProbeCode(probePath)], { signal: options.signal });
+      const result = await runProcess(executable, ["-c", pythonProbeCode(probePath)], { signal: options.signal, tempRoot: storage.tempRoot });
       if (result.exitCode !== 0) return false;
       const probe = await readJSON(storage, probePath);
       if (!probe?.pythonVersion || !probe?.scansciVersion || !probe?.mcpVersion) return false;
@@ -282,6 +295,7 @@
     const parent = global.PathUtils.parent(root);
     const generation = `generation-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const staging = joinPath(parent, `.acquisition-staging-${generation}`);
+    const runInstaller = (exe, args, opts) => runProcess(exe, args, { ...opts, tempRoot: storage.tempRoot });
     await adapter.prepare(storage, staging);
     await storage.ensureDir(staging);
     try {
@@ -295,7 +309,7 @@
         downloadAssetFromSources,
         extractZip,
         configurePythonPath,
-        runProcess,
+        runProcess: runInstaller,
         readJSON,
         signal: options.signal,
         downloadTimeoutMs: Number(options.downloadTimeoutMs || DOWNLOAD_TIMEOUT_MS),
@@ -322,7 +336,7 @@
           maxBytes: 64 * 1024 * 1024
         });
           attemptedIndexes.add(firstIndexURL);
-          installed = await runProcess(executable, ["-m", "pip", "install", "--target", packageRoot, "--upgrade", "--no-cache-dir", ...pipOptions, wheelPath, "--index-url", firstIndexURL, "--only-binary=:all:"], {
+          installed = await runInstaller(executable, ["-m", "pip", "install", "--target", packageRoot, "--upgrade", "--no-cache-dir", ...pipOptions, wheelPath, "--index-url", firstIndexURL, "--only-binary=:all:"], {
             signal: options.signal,
             timeoutMs: Number(options.packageInstallProcessTimeoutMs || PACKAGE_INSTALL_PROCESS_TIMEOUT_MS)
           });
@@ -338,7 +352,7 @@
             if (attemptedIndexes.has(indexURL)) continue;
             attemptedIndexes.add(indexURL);
             try {
-              installed = await runProcess(executable, ["-m", "pip", "install", "--target", packageRoot, "--upgrade", "--no-cache-dir", ...pipOptions, `${manifest.scansci.package}==${manifest.scansci.recommendedVersion}`, "--index-url", indexURL, "--only-binary=:all:"], {
+              installed = await runInstaller(executable, ["-m", "pip", "install", "--target", packageRoot, "--upgrade", "--no-cache-dir", ...pipOptions, `${manifest.scansci.package}==${manifest.scansci.recommendedVersion}`, "--index-url", indexURL, "--only-binary=:all:"], {
                 signal: options.signal,
                 timeoutMs: Number(options.packageInstallProcessTimeoutMs || PACKAGE_INSTALL_PROCESS_TIMEOUT_MS)
               });
@@ -355,7 +369,7 @@
       }
         if (!installed || installed.exitCode !== 0) throw new Error(`ScanSci 依赖安装失败：${installErrors.join("；") || `退出码 ${installed?.exitCode ?? "unknown"}`}`);
       const probePath = joinPath(staging, "runtime-probe.json");
-      const probe = await runProcess(executable, ["-c", pythonProbeCode(probePath)], { signal: options.signal });
+      const probe = await runInstaller(executable, ["-c", pythonProbeCode(probePath)], { signal: options.signal });
       if (probe.exitCode !== 0) throw new Error(`ScanSci 运行时健康检查失败（退出码 ${probe.exitCode}）`);
       const versions = await readJSON(storage, probePath);
       if (!versions?.scansciVersion || !versions?.mcpVersion || !isSupportedScanSciVersion(versions.scansciVersion, manifest)) {
@@ -487,6 +501,12 @@
       this.initPromise = (async () => {
         const saved = await this.storage?.readJSON?.(this.statePath, null);
         if (saved && typeof saved === "object") this.state = { ...this.state, ...saved };
+        if (saved?.root && saved.root !== this.root && saved.executable && saved.packageRoot) {
+          this.state.executable = rebaseRuntimePath(saved.root, this.root, saved.executable);
+          this.state.packageRoot = rebaseRuntimePath(saved.root, this.root, saved.packageRoot);
+          this.state.root = this.root;
+          this.state.healthResult = null;
+        }
         this.state.target = String(this.state.target || "");
         if (this.state.target !== this.platform.target || this.state.runtimeVersion !== this.expectedRuntimeVersion()) {
           this.state.healthResult = null;

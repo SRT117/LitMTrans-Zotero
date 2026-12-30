@@ -240,7 +240,7 @@
       "storage-caj-bytes", "storage-caj-count",
       "storage-temp-bytes", "storage-temp-count", "storage-runtime-card", "storage-runtime-bytes", "storage-runtime-count", "storage-local-ocr-card", "storage-local-ocr-bytes", "storage-local-ocr-count", "storage-orphaned-card", "storage-orphaned-bytes", "storage-orphaned-count",
       "storage-expand-all", "storage-collapse-all", "storage-search-input",
-      "storage-open-root", "storage-clean-temp", "storage-clean-orphaned", "storage-refresh", "storage-tree-container",
+      "storage-migrate", "storage-location", "storage-open-root", "storage-clean-temp", "storage-clean-orphaned", "storage-refresh", "storage-tree-container",
       "custom-translation-instruction-dialog", "custom-translation-instruction-input", "save-custom-translation-instruction",
       "clear-chat-button",
       "provider-cards-dialog", "close-provider-cards", "done-provider-cards", "provider-card-list", "new-provider-card",
@@ -768,7 +768,7 @@
     const chip = els["document-state"];
     chip.textContent = text;
     chip.title = text;
-    chip.className = `status-chip status-${kind}`;
+    chip.className = `status-chip status-${kind}${state.layoutPDFAttachmentStatus ? " status-pdf" : ""}`;
   }
 
   function restoreIdleStatus() {
@@ -8951,7 +8951,9 @@
     if (hasExisting) {
       if (!await waitForTableDecisionSlot(documentKey) || !isCurrent()) return null;
       const pages = state.data.layout.model.pages.length;
-      const accepted = await tableDecision(`是否更新条目下的译文PDF和对照PDF？本文共${pages}页，重新生成可能耗时。`, {
+      const previousRevision = Number(state.data.item?.layoutPDFIdentity?.match(/:pdf-(\d+)\b/)?.[1]);
+      const reason = previousRevision < LAYOUT_PDF_EXPORT_REVISION ? "新版本已优化译文排版。" : "";
+      const accepted = await tableDecision(`${reason}是否更新已挂载的译文PDF和对照PDF？\n本文共${pages}页，重新生成可能需要一些时间。`, {
         title: "更新PDF附件", yesLabel: "立即更新", noLabel: "暂不更新",
       });
       if (!isCurrent()) return null;
@@ -15553,11 +15555,17 @@
   let currentStorageSummary = null;
   const storageTreeExpandedMap = new Map();
 
+  function renderStorageLocation({ pending }) {
+    els["storage-location"].textContent = pending;
+    els["storage-migrate"].textContent = pending ? "取消迁移" : "迁移插件数据";
+  }
+
   async function refreshStorageManager() {
     if (!els["storage-tree-container"]) return;
     els["storage-tree-container"].innerHTML = '<div class="storage-loading-hint">正在扫描磁盘占用...</div>';
     try {
       currentStorageSummary = await hostCall("get-storage-summary");
+      renderStorageLocation(currentStorageSummary.storageLocation);
       renderStorageSummary();
       renderStorageTree(els["storage-search-input"]?.value || "");
     } catch (error) {
@@ -16375,6 +16383,11 @@
         if (els["storage-cache-warning-banner"]) els["storage-cache-warning-banner"].hidden = true;
       });
     }
+
+    els["storage-migrate"]?.addEventListener("click", async () => {
+      try { renderStorageLocation(await hostCall("migrate-storage")); }
+      catch (error) { els["storage-location"].textContent = error.message; }
+    });
 
     if (els["storage-open-root"]) {
       els["storage-open-root"].addEventListener("click", async () => {

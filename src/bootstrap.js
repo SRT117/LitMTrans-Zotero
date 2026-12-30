@@ -216,6 +216,38 @@ async function startup({ id, version, rootURI }) {
   LitMTrans.Utils.migrateLegacyPreferences();
   LitMTrans.Utils.migrateChatEngineWebDefault();
   LitMTrans.Utils.repairSharedChatModelPreference();
+  let storage = new LitMTrans.Storage();
+  const prefs = LitMTrans.Utils;
+  const notifyStorage = message => Services.prompt.alert(null, "LitMTrans数据迁移", message);
+  if (prefs.getPref("storageParent", "") && (await storage.stat(storage.documentsRoot))?.type !== "directory") {
+    const win = Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow(null);
+    const message = `无法访问数据目录：\n${storage.root}\n\n是否重新选择已有的litmtrans文件夹？也可以取消，连接存储设备后重启Zotero。`;
+    while (Services.prompt.confirm(win, "LitMTrans数据目录", message)) {
+      const selected = await LitMTrans.Controller.selectDirectoryExportPath(win, "选择已有的litmtrans文件夹");
+      if (!selected) return;
+      try {
+        prefs.setPref("pendingStorageParent", "");
+        storage = await storage.recoverLocation(selected);
+        break;
+      } catch (error) { notifyStorage(error.message || String(error)); }
+    }
+    if ((await storage.stat(storage.documentsRoot))?.type !== "directory") return;
+  }
+  const pending = prefs.getPref("pendingStorageParent", "");
+  if (pending) {
+    prefs.setPref("pendingStorageParent", "");
+    const progress = new Zotero.ProgressWindow({ closeOnClick: false });
+    progress.changeHeadline("正在迁移LitMTrans数据，请勿退出Zotero");
+    progress.show();
+    try {
+      const warnings = await storage.migrateTo(pending);
+      notifyStorage([`已迁移到${pending}。`, ...warnings].join("\n"));
+    } catch (error) {
+      notifyStorage(`迁移失败，继续使用原目录。\n${error.message || error}`);
+    } finally {
+      progress.close();
+    }
+  }
   LitMTransController = LitMTrans.createController({ id, version, rootURI });
   Zotero.LitMTransController = LitMTransController;
   LitMTransController.syncPaddleModel({

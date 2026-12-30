@@ -331,7 +331,7 @@
       this.sourceCode = languageCode(this.sourceLanguage);
       this.log = options.log || null;
       this.downloadConsent = options.downloadConsent || null;
-      this.profileDir = options.profileDir || PathUtils.join(Zotero.Profile.dir, "litmtrans", "edge-local-translation");
+      this.profileDir = options.profileDir || PathUtils.join(LitMTrans.Storage?.parent() || Zotero.Profile.dir, "litmtrans", "edge-local-translation");
       this.subprocess = options.subprocess || null;
       this.fetch = options.fetch || null;
       this.allocatePort = options.allocatePort || null;

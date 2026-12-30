@@ -392,8 +392,8 @@
         command,
         arguments: args,
         workdir: options.cwd || undefined,
-        environment: options.environment,
-        environmentAppend: Boolean(options.environment),
+        environment: { TMPDIR: this.storage.tempRoot, TEMP: this.storage.tempRoot, TMP: this.storage.tempRoot, ...options.environment },
+        environmentAppend: true,
         stdout: "pipe",
         stderr: "pipe"
       });

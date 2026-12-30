@@ -102,6 +102,7 @@
   border-radius: 7px;
   background: linear-gradient(135deg, var(--litmtrans-section-soft), var(--material-background, #fff) 48%);
 }
+#litmtrans-pref-storage-location { overflow-wrap: anywhere; }
 .litmtrans-pref-card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--litmtrans-section); }
 .litmtrans-pref-card-chat { --litmtrans-section: var(--litmtrans-chat); --litmtrans-section-soft: var(--litmtrans-chat-soft); grid-column: 1; grid-row: 2; }
 .litmtrans-pref-card-translation { --litmtrans-section: var(--litmtrans-translation); --litmtrans-section-soft: var(--litmtrans-translation-soft); }

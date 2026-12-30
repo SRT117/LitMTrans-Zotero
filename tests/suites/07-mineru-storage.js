@@ -13,6 +13,68 @@ module.exports = function createSuite(env) {
     ChatService, ChatInternals, ControllerInternals, DocumentPipeline
   } = env;
 
+function migrationFixture() {
+  const { context: host, U: prefs, Storage } = require("../harness").createTestContext();
+  const disk = new MemoryStorage();
+  const source = new Storage();
+  const target = new Storage("/new");
+  const file = "translation.zh.md";
+  disk.text.set(source.path("1-TEST", file), "已有译文");
+  host.IOUtils = {
+    exists: p => disk.exists(p),
+    getChildren: p => disk.list(p),
+    makeDirectory: async () => {},
+    copy: (from, to) => disk.copyTree(from, to),
+    remove: p => disk.remove(p, true),
+    readUTF8: p => disk.readText(p),
+    stat: async p => {
+      const info = await disk.stat(p);
+      if (!info) throw new Error("文件缺失");
+      return info;
+    }
+  };
+  host.Services.prefs.savePrefFile = () => disk.text.set("/profile/prefs.js",
+    'user_pref("extensions.litmtrans.storageParent", ' + JSON.stringify(prefs.getPref("storageParent")) + ');');
+  return { host, prefs, disk, source, target, file };
+}
+
+async function testMigrationPreservesOriginalOnFailure() {
+  const { host, prefs, disk, source, target, file } = migrationFixture();
+  const copy = host.IOUtils.copy;
+  host.IOUtils.copy = async (from, to) => {
+    await copy(from, to);
+    disk.text.set(target.path("1-TEST", file), "短");
+  };
+  await assert.rejects(source.migrateTo("/new"), /校验失败/);
+  host.IOUtils.copy = copy;
+  host.Services.prefs.savePrefFile = () => {};
+  prefs.sleep = async () => { throw new Error("配置未落盘"); };
+  await assert.rejects(source.migrateTo("/new"), /配置未落盘/);
+  assert.equal(await disk.readText(source.path("1-TEST", file)), "已有译文");
+  assert.equal(await disk.exists(target.root), false);
+  assert.equal(prefs.getPref("storageParent", ""), "");
+}
+
+async function testMigrationRelinksCAJAndKeepsOfflineParser() {
+  const { host, prefs, disk, source, target, file } = migrationFixture();
+  const pdf = ["1-TEST", "caj-source", "source.pdf"];
+  const item = { key: "LINK", libraryID: 1, attachmentLinkMode: 2, getFilePath: () => source.path(...pdf), save: async () => {} };
+  host.Zotero.Items = { getAsync: async () => item };
+  host.Zotero.Attachments = { LINK_MODE_LINKED_FILE: 2 };
+  host.Zotero.DB = { executeTransaction: fn => fn() };
+  disk.text.set(source.path(...pdf), "PDF");
+  disk.text.set(source.path("1-TEST", "caj-source", "source.meta.json"), JSON.stringify({
+    readerAttachmentMode: "linked-cache", generatedAttachmentID: 22, generatedAttachmentKey: item.key
+  }));
+  prefs.setPref("babelDocParserDir", "/offline/parser");
+  const warnings = await source.migrateTo("/new");
+  assert.match(warnings.join(""), /BabelDoc/);
+  assert.equal(prefs.getPref("babelDocParserDir"), "/offline/parser");
+  assert.equal(item.attachmentPath, target.path(...pdf));
+  assert.equal(await disk.readText(target.path("1-TEST", file)), "已有译文");
+  assert.equal(await disk.exists(source.root), false);
+}
+
 function testMinerUImageAssetValidation() {
   assert.deepEqual(
     MinerUInternals.localMarkdownImageTargets(
@@ -378,6 +440,8 @@ async function testDeepSeekWebPagesCacheAndClearTemp() {
 }
 
   return {
+    testMigrationPreservesOriginalOnFailure,
+    testMigrationRelinksCAJAndKeepsOfflineParser,
     testMinerUImageAssetValidation,
     testMinerUAutomaticPDFSplit,
     testLegacyStorageMigration,

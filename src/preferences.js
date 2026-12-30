@@ -18,6 +18,11 @@ var LitMTransControllerPreferences = {
       || null;
   },
 
+  renderStorageLocation({ path, pending }) {
+    this.$("storage-location").textContent = pending || path;
+    this.$("storage-migrate").textContent = pending ? "取消迁移" : "迁移插件数据";
+  },
+
   option(value, label = value) {
     const option = document.createElementNS("http://www.w3.org/1999/xhtml", "option");
     option.value = String(value || "");
@@ -206,6 +211,7 @@ var LitMTransControllerPreferences = {
     if (!controller) return this.message("LitMTrans设置暂时无法加载，请关闭设置窗口后重试。", true);
     try {
       const settings = this.settings = controller.getSettings();
+      this.renderStorageLocation(controller.storageLocation());
       document.getElementById("litmtrans-pref-advanced").open = false;
       this.populateProviders(settings);
       this.$("provider").value = settings.translationProvider || settings.provider || "deepseek";
@@ -656,6 +662,10 @@ var LitMTransControllerPreferences = {
     this.$("open-token-guide").addEventListener("click", async () => {
       try { await this.controller().openTokenGuide(); }
       catch (error) { this.message(error.message || "无法打开令牌创建指南", true); }
+    });
+    this.$("storage-migrate").addEventListener("click", async () => {
+      try { this.renderStorageLocation(await this.controller().scheduleStorageMigration(window)); }
+      catch (error) { this.message(error.message, true); }
     });
     this.$("open-feedback")?.addEventListener("click", async () => {
       try {

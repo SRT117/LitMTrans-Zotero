@@ -89,6 +89,18 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .status-chip { display: inline-block; vertical-align: middle; min-height: 22px; line-height: 18px; padding: 1px 7px 2px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(520px, 36vw); flex: 0 1 auto; min-width: 0; }
 .status-chip::before { content: ""; display: inline-block; vertical-align: middle; width: 6px; height: 6px; margin-right: 5px; margin-top: -2px; border-radius: 50%; background: var(--muted); }
 .status-chip.status-running::before { background: var(--warning); animation: pulse 1.3s infinite; }
+.status-chip.status-pdf {
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 3px 10px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  border-color: var(--warning);
+}
+.status-chip.status-pdf::before { width: 9px; height: 9px; margin-right: 7px; }
 .status-chip.status-success::before { background: var(--success); }
 .status-chip.status-error::before { background: var(--danger); }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -1568,7 +1580,7 @@ button.chat-document-record:hover { border-color: var(--accent); background: var
 .tree-sub-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .tree-sub-size { font-family: var(--mono); color: var(--muted); font-size: 11px; }
 
-.storage-footer-note { font-size: 11px; color: var(--muted); flex: 1; line-height: 1.4; margin-right: 12px; }
+.storage-footer-note { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); flex: 1; line-height: 1.4; margin-right: 12px; }
 .button-warning-quiet { color: #d35400; border-color: color-mix(in srgb, #d35400 35%, var(--line)); }
 .button-warning-quiet:hover { background: color-mix(in srgb, #d35400 10%, var(--surface)); }
 .text-warning { color: #d35400 !important; }

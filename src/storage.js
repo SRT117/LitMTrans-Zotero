@@ -117,18 +117,179 @@
     return "other";
   }
 
+  const BABELDOC_PACKAGE_FILES = ["python", "assets", "worker", "licenses", "python-runtime.json", "THIRD_PARTY_NOTICES.md", "package-manifest.json"];
+
+  function storagePath(path) {
+    const value = String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    return Zotero.isWin ? value.toLowerCase() : value;
+  }
+
+  async function copyVerified(from, to) {
+    await IOUtils.copy(from, to, { recursive: true, noOverwrite: true });
+    // 部分平台递归复制会跳过失败的子文件，清理原件前逐项核对。
+    const pending = [[from, to]];
+    while (pending.length) {
+      await Promise.all(pending.splice(-32).map(async ([source, dest]) => {
+        const [a, b] = await Promise.all([IOUtils.stat(source), IOUtils.stat(dest)]);
+        if (a.type !== b.type || (a.type !== "directory" && a.size !== b.size)) {
+          throw new Error("复制校验失败：" + source);
+        }
+        if (a.type === "directory") {
+          for (const child of await IOUtils.getChildren(source)) {
+            pending.push([child, PathUtils.join(dest, PathUtils.filename(child))]);
+          }
+        }
+      }));
+    }
+  }
+
   class Storage {
-    constructor() {
-      this.root = PathUtils.join(Zotero.Profile.dir, "litmtrans");
+    static parent() {
+      return U.getPref?.("storageParent", "") || Zotero.Profile.dir;
+    }
+
+    constructor(parent = Storage.parent()) {
+      this.root = PathUtils.join(parent, "litmtrans");
       this.legacyRoot = PathUtils.join(Zotero.Profile.dir, "ai-literature-translator");
       this.documentsRoot = PathUtils.join(this.root, "documents");
       // ZIP extraction can create deeply nested MinerU asset paths. Keep the
       // transient workspace outside the document hierarchy so Windows path
       // limits do not depend on the user's profile/project location.
-      this.tempRoot = PathUtils.join(Zotero.Profile.dir, "litmtrans-tmp");
+      this.tempRoot = PathUtils.join(parent, "litmtrans-tmp");
       this.runtimeRoot = PathUtils.join(this.root, "runtime");
       this._resourceRegistered = false;
       this._appendQueues = new Map();
+    }
+
+    async checkDestination(parent) {
+      const target = new Storage(parent);
+      for (const source of [this.root, this.tempRoot, this.babelDocParserDir()]) {
+        if ((storagePath(parent) + "/").startsWith(storagePath(source) + "/")) throw new Error("请在原数据目录和解析包目录之外选择文件夹。");
+      }
+      for (const path of [target.root, target.tempRoot]) {
+        if (await IOUtils.exists(path)) throw new Error(`目录已存在，请另选文件夹以免覆盖数据：${path}`);
+      }
+      return target;
+    }
+
+    async relinkCAJ(target) {
+      const links = [];
+      for (const dir of await IOUtils.getChildren(target.documentsRoot)) {
+        const id = PathUtils.filename(dir);
+        const source = this.parseDocumentID(id);
+        if (!source) continue;
+        const meta = await target.readJSON(target.path(id, "caj-source", "source.meta.json"));
+        if (meta?.readerAttachmentMode !== "linked-cache" || !meta.generatedAttachmentID) continue;
+        const item = await Zotero.Items.getAsync(meta.generatedAttachmentID);
+        if (!item || item.deleted || item.libraryID !== source.libraryID || item.key !== meta.generatedAttachmentKey
+          || item.attachmentLinkMode !== Zotero.Attachments.LINK_MODE_LINKED_FILE) continue;
+        const oldPath = this.path(id, "caj-source", "source.pdf");
+        const newPath = target.path(id, "caj-source", "source.pdf");
+        if (storagePath(item.getFilePath()) !== storagePath(oldPath) || !await IOUtils.exists(newPath)) continue;
+        links.push({ item, newPath });
+      }
+      if (!links.length) return;
+      await Zotero.DB.executeTransaction(async () => {
+        for (const { item, newPath } of links) {
+          item.attachmentPath = newPath;
+          await item.save({ skipDateModifiedUpdate: true, skipSyncedUpdate: true });
+        }
+      });
+    }
+
+    async switchLocation(target, parser) {
+      const parent = PathUtils.parent(target.root);
+      const oldParent = U.getPref("storageParent", "");
+      const configured = U.getPref("babelDocParserDir", "");
+      try {
+        U.setPref("babelDocParserDir", parser);
+        U.setPref("storageParent", parent);
+        Services.prefs.savePrefFile(null);
+        // savePrefFile可能异步写盘，确认新路径已保存再改附件和清理旧目录。
+        const path = PathUtils.join(Zotero.Profile.dir, "prefs.js");
+        const expected = 'user_pref("extensions.litmtrans.storageParent", ' + JSON.stringify(parent) + ');';
+        const deadline = Date.now() + 5000;
+        while (!(await IOUtils.readUTF8(path)).includes(expected)) {
+          if (Date.now() >= deadline) throw new Error("未能保存数据目录，请检查Zotero配置目录的可用空间和写入权限。");
+          await U.sleep(100);
+        }
+        await this.relinkCAJ(target);
+      } catch (error) {
+        U.setPref("storageParent", oldParent);
+        U.setPref("babelDocParserDir", configured);
+        Services.prefs.savePrefFile(null);
+        throw error;
+      }
+    }
+
+    relocatedParser(target) {
+      const parser = this.babelDocParserDir();
+      return storagePath(parser).startsWith(storagePath(this.root) + "/")
+        ? target.root + parser.slice(this.root.length) : parser;
+    }
+
+    async recoverLocation(selected) {
+      const parent = PathUtils.filename(selected).toLowerCase() === "litmtrans" ? PathUtils.parent(selected) : selected;
+      const target = new Storage(parent);
+      if ((await target.stat(target.documentsRoot))?.type !== "directory") {
+        throw new Error("未找到已有数据，请选择包含documents的litmtrans文件夹。");
+      }
+      const parser = this.relocatedParser(target);
+      await this.switchLocation(target, parser === target.defaultBabelDocParserDir() ? "" : parser);
+      return target;
+    }
+
+    async migrateTo(parent) {
+      const target = await this.checkDestination(parent);
+      const parser = this.babelDocParserDir();
+      const cleanup = [this.root, this.tempRoot];
+      const created = [];
+      const warnings = [];
+      try {
+        // 启动时尚无服务写入，跨盘直接复制到目标盘，不在原盘创建副本。
+        for (const [from, to] of [[this.root, target.root], [this.tempRoot, target.tempRoot]]) {
+          await IOUtils.makeDirectory(to, { ignoreExisting: false });
+          created.push(to);
+          if (from === this.tempRoot && !await IOUtils.exists(from)) continue;
+          for (const child of await IOUtils.getChildren(from)) {
+            await copyVerified(child, PathUtils.join(to, PathUtils.filename(child)));
+          }
+        }
+        let newParser = this.relocatedParser(target);
+        if (newParser === parser && !Storage.isBabelDocPackageManifest(await this.readJSON(PathUtils.join(parser, "package-manifest.json")))) {
+          warnings.push("未能读取自选BabelDoc解析包，已保留原路径：" + parser);
+        } else if (newParser === parser) {
+          newParser = await IOUtils.exists(target.defaultBabelDocParserDir())
+            ? PathUtils.join(target.root, "babeldoc-custom") : target.defaultBabelDocParserDir();
+          await IOUtils.makeDirectory(newParser, { ignoreExisting: false });
+          // 自选目录可能混有其他文件，只迁移解析包自身的内容。
+          for (const name of BABELDOC_PACKAGE_FILES) {
+            const source = PathUtils.join(parser, name);
+            if (!await IOUtils.exists(source)) continue;
+            await copyVerified(source, PathUtils.join(newParser, name));
+            cleanup.push(source);
+          }
+          for await (const file of Storage.babelDocArchives(this, PathUtils.parent(parser))) {
+            const output = PathUtils.join(target.root, ".babeldoc-downloads", PathUtils.filename(PathUtils.parent(file)));
+            await this.ensureDir(output);
+            const destination = PathUtils.join(output, PathUtils.filename(file));
+            if (await IOUtils.exists(destination)) continue;
+            await copyVerified(file, destination);
+            cleanup.push(file);
+          }
+        }
+        await this.switchLocation(target, newParser === target.defaultBabelDocParserDir() ? "" : newParser);
+      } catch (error) {
+        for (const path of created) await IOUtils.remove(path, { recursive: true, ignoreAbsent: true }).catch(() => {});
+        throw error;
+      }
+      const remaining = [];
+      for (const path of cleanup) {
+        try { await IOUtils.remove(path, { recursive: true, ignoreAbsent: true }); }
+        catch (_) { remaining.push(path); }
+      }
+      if (remaining.length) warnings.push("以下旧文件未能清理：\n" + remaining.join("\n"));
+      return warnings;
     }
 
     beginActivity() {
@@ -144,7 +305,7 @@
     }
 
     async init() {
-      await this.migrateLegacyRoot();
+      if (!U.getPref?.("storageParent", "")) await this.migrateLegacyRoot();
       await this.ensureDir(this.root);
       await this.ensureDir(this.documentsRoot);
       await this.ensureDir(this.tempRoot);
@@ -735,25 +896,30 @@
       return { bytes, files };
     }
 
+    static async *babelDocArchives(storage, parent) {
+      for (const dir of await storage.list(PathUtils.join(parent, ".babeldoc-downloads"))) {
+        if (!/^[a-f0-9]{64}$/i.test(PathUtils.filename(dir))) continue;
+        for (const path of await storage.list(dir)) {
+          if (/^[a-f0-9]{64}\.zip$/i.test(PathUtils.filename(path))) yield path;
+        }
+      }
+    }
+
     static async babelDocDownloads(storage, removeBefore = 0, exclude = "", installParent = "") {
       let bytes = 0, files = 0;
       const parents = new Set([storage.root, PathUtils.parent(storage.babelDocParserDir()), installParent].filter(Boolean));
       for (const parent of parents) {
-        const root = PathUtils.join(parent, ".babeldoc-downloads");
-        for (const dir of await storage.list(root)) {
-          if (!/^[a-f0-9]{64}$/i.test(PathUtils.filename(dir))) continue;
-          for (const path of await storage.list(dir)) {
-            if (path === exclude || !/^[a-f0-9]{64}\.zip$/i.test(PathUtils.filename(path))) continue;
-            const info = await storage.stat(path);
-            if (!info || info.type === "directory") continue;
-            if (removeBefore) {
-              if (removeBefore !== Infinity && !(info.lastModified < removeBefore)) continue;
-              await storage.remove(path, false);
-              if (await storage.exists(path)) continue;
-            }
-            bytes += info.size;
-            files++;
+        for await (const path of Storage.babelDocArchives(storage, parent)) {
+          if (path === exclude) continue;
+          const info = await storage.stat(path);
+          if (!info || info.type === "directory") continue;
+          if (removeBefore) {
+            if (removeBefore !== Infinity && !(info.lastModified < removeBefore)) continue;
+            await storage.remove(path, false);
+            if (await storage.exists(path)) continue;
           }
+          bytes += info.size;
+          files++;
         }
       }
       return { bytes, files };
@@ -764,10 +930,9 @@
       const manifest = PathUtils.join(dir, "package-manifest.json");
       if (!Storage.isBabelDocPackageManifest(await this.readJSON(manifest, null))) throw new Error("未找到本地解析包");
       const before = await this.dirStats(dir);
-      for (const name of ["python", "assets", "worker", "licenses", "python-runtime.json", "THIRD_PARTY_NOTICES.md"]) {
+      for (const name of BABELDOC_PACKAGE_FILES) {
         await IOUtils.remove(PathUtils.join(dir, name), { recursive: true, ignoreAbsent: true });
       }
-      await IOUtils.remove(manifest);
       const remaining = await this.dirStats(dir);
       if (!remaining.files) await this.remove(dir, false);
       const clearedBytes = before.bytes - remaining.bytes;
