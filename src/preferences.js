@@ -89,8 +89,11 @@ var LitMTransControllerPreferences = {
     }
     const providerLinks = {
       deepseek: ["https://platform.deepseek.com/api_keys", "DeepSeek key官网"],
+      openai: ["https://platform.openai.com/api-keys", "OpenAI官网"],
+      anthropic: ["https://console.anthropic.com/settings/keys", "Anthropic官网"],
       gemini: ["https://aistudio.google.com/api-keys", "Google AI Studio官网"],
       openrouter: ["https://openrouter.ai/workspaces/default/keys", "OpenRouter官网"],
+      siliconflow: ["https://cloud.siliconflow.cn/account/ak", "SiliconFlow官网"],
       zai: ["https://open.bigmodel.cn/apikey/platform", "Z.ai key官网"]
     };
     const [href, text] = providerLinks[provider] || [];
@@ -261,7 +264,7 @@ var LitMTransControllerPreferences = {
       this.$("agent-access-mode").value = ["read", "full", "developer"].includes(agent.mode) ? agent.mode : "full";
       this.$("agent-allow-configured-services").checked = agent.allowConfiguredServices !== false;
       this.$("agent-allow-chat-history").checked = agent.allowChatHistory !== false;
-      if (this.$("agent-background-provider")) this.$("agent-background-provider").value = ["auto", "deepseek", "oneapi", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"].includes(agent.backgroundProvider) ? agent.backgroundProvider : "auto";
+      if (this.$("agent-background-provider")) this.$("agent-background-provider").value = ["auto", "deepseek", "oneapi", "openai", "anthropic", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"].includes(agent.backgroundProvider) ? agent.backgroundProvider : "auto";
       const agentStatus = this.$("agent-status");
       const viewModel = window.LitMTrans?.AgentSettingsViewModel;
       if (agentStatus) agentStatus.textContent = viewModel?.statusText?.(agent) || (agent.enabled ? "等待智能体连接" : "未启用");

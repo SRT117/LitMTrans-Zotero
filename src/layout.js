@@ -3181,6 +3181,7 @@
         model: settings.model,
         apiKey: settings.apiKey,
         promptCacheKey: settings.promptCacheKey,
+        cachePolicy: "none",
         engine: settings.engine,
         runtime: settings.runtime,
         emit,
@@ -3375,7 +3376,7 @@
           return lines.join("\n") + "\n";
         })()
         : 'Return ONLY valid JSON with this exact shape:\n{"translations":[{"id":"...","text":"..."}]}\n';
-      const buildPrimaryUser = requestRecords => (
+      const buildPrimaryPrefix = () => (
         `Translate the following academic-paper layout text blocks into ${settings.targetLanguage}.\n` +
         `${U.targetLanguageInstruction(settings.targetLanguage)}\n` +
         "This is a layout-preserving academic-paper translation task. Each block is an isolated physical layout box extracted by visual layout analysis with an id, page, type, and text.\n" +
@@ -3415,7 +3416,9 @@
         (settings.fullMarkdownContext
           ? "\nFull paper Markdown context follows. It is context only: do not translate, repeat, summarize, or return it. Use it to resolve continuations across pages or columns, but translate ONLY the target blocks supplied after this fixed context and never merge their output.\n===== BEGIN FULL PAPER MARKDOWN =====\n" +
             `${settings.fullMarkdownContext}\n===== END FULL PAPER MARKDOWN =====\n`
-          : "") +
+          : "")
+      );
+      const buildPrimarySuffix = requestRecords => (
         // 分组相关的动态指令统一放在全文上下文之后，确保快速模式下各组共享完整的全文 Markdown 前缀缓存。
         (compact.size ? 'Each input "text" string must return a "text" string. Only an input with a "parts" array may return {"id":"...","parts":["...","..."]}. Keep exactly the same id, number and order of parts. Translate each part as a separate table cell, using neighbouring cells for context.\n' : "") +
         (group.some(record => record.babeldocPlaceholders) ? "Preserve every formula placeholder such as [v1] or [v2] exactly as supplied. Read placeholder_hints for context only. Never echo placeholder_hints, page, type, or table_position in the response.\n" : "") +
@@ -3428,6 +3431,7 @@
           : "") +
         "\nInput blocks JSON:\n" + (compact.size ? JSON.stringify({ blocks: requestRecords }) : this.formatRequestBlocks(requestRecords))
       );
+      const buildPrimaryUser = requestRecords => buildPrimaryPrefix() + buildPrimarySuffix(requestRecords);
       const retryPayload = retryDetails
         ? group.map(record => {
           if (["table_cells", "image_labels"].includes(record.type)) {
@@ -3486,9 +3490,20 @@
           ? "This is a surgical formula/JSON-format check. Do not explain your reasoning, retranslate, or polish prose. retry_reasons and retry_details are fallible program guesses, not factual conclusions; independently verify the source, current_translation, and math structure. If normalized math is already equivalent (whitespace, redundant braces, \\mathrm wrappers, or OCR list markers), or you cannot confirm a real error, return current_translation unchanged. Otherwise repair only the named missing/altered delimiter or math token and keep surrounding prose, citations, and identifiers unchanged. Return only JSON with shape {\"translations\":[{\"id\":\"...\",\"text\":\"...\"}],\"formula_replacements\":[]}; use normal JSON escaping.\n\n"
           : `Translate the missing blocks listed below into ${settings.targetLanguage || "Simplified Chinese"}. No nonempty translation has been received for these IDs. Return one nonempty translation for every listed ID. Translate strictly within each visible block's own scope. Never complete sentences prematurely with text from other blocks, never merge blocks, and never duplicate or migrate content between blocks. ${retryShapeInstruction}${retryBodyRules}${retryMediaInstruction}\n`
       ) + (retryFormatOnly ? "" : C.SYMBOL_DEFINITION_LINE_BREAK_RULE.en + "\n\n") + JSON.stringify({ blocks_to_correct: retryPayload }, null, 2) : "";
+      const primaryCachePolicy = retryDetails ? "none" : (count > 1 ? "explicit" : "none");
+      const providerID = U.providerSpec(settings.provider).id;
+      const useExplicitBreakpointParts = primaryCachePolicy === "explicit"
+        && (providerID === "openai" || providerID === "openrouter" || providerID === "anthropic");
+      const primaryUserContent = retryUser
+        || (useExplicitBreakpointParts
+          ? [
+            { type: "text", text: buildPrimaryPrefix(), cacheBreakpoint: true },
+            { type: "text", text: buildPrimarySuffix(source) }
+          ]
+          : buildPrimaryUser(source));
       const primaryMessages = retryDetails && retryContext?.length
         ? [{ role: "system", content: system }, { role: "user", content: buildPrimaryUser(retryContext) }, { role: "user", content: retryUser }]
-        : [{ role: "system", content: system }, { role: "user", content: retryUser || buildPrimaryUser(source) }];
+        : [{ role: "system", content: system }, { role: "user", content: primaryUserContent }];
       await this.storage.writeRequestAudit?.(
         documentID,
         `排版-第${index + 1}组`,
@@ -3517,6 +3532,7 @@
           reasoningEffort: settings.reasoningEffort,
           ...(retryFormatOnly ? { thinkingMode: "disabled", reasoningEffort: "minimal" } : {}),
           promptCacheKey: settings.promptCacheKey,
+          cachePolicy: primaryCachePolicy,
           engine: settings.engine,
           runtime: settings.runtime,
           emit,
@@ -3624,8 +3640,10 @@
             targetLanguage: settings.targetLanguage,
             ...(retryFormatOnly ? { thinkingMode: "disabled", reasoningEffort: "minimal" } : {}),
             promptCacheKey: settings.promptCacheKey,
+            cachePolicy: "none",
             engine: settings.engine,
             runtime: settings.runtime,
+            emit,
             timeout: LAYOUT_REQUEST_TIMEOUT,
             firstEventTimeout: LAYOUT_FIRST_EVENT_TIMEOUT,
             inactivityTimeout: LAYOUT_INACTIVITY_TIMEOUT,

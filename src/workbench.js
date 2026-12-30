@@ -682,7 +682,7 @@
   function appendReasoningLog(event) {
     if (!String(event?.delta || "")) return;
 
-    const label = reasoningLogLabel(event);
+    const label = state.settings?.translationProvider === "openai" ? "思考摘要" : reasoningLogLabel(event);
     const scope = String(event?.scope || "translation");
     const group = event?.group ? String(event.group) : "";
     const key = `reasoning:${scope}:${group}`;
@@ -6879,7 +6879,8 @@
     const messageID = String(message.id || "");
     details.open = streaming || state.expandedReasoningIDs.has(messageID);
     const summary = document.createElement("summary");
-    summary.textContent = "思考过程";
+    const provider = streaming ? state.settings?.chatProvider : message.responseInfo?.provider;
+    summary.textContent = provider === "openai" ? "思考摘要" : "思考过程";
     const content = document.createElement("pre");
     content.textContent = reasoning;
     details.append(summary, content);
@@ -7098,6 +7099,13 @@
       bubble.appendChild(body);
     }
     if (citedGallery) bubble.appendChild(citedGallery);
+    const info = message.responseInfo;
+    if (info?.provider === "openai" && Number.isFinite(info.reasoningTokens)) {
+      const usage = document.createElement("div");
+      usage.className = "chat-fold-note";
+      usage.textContent = `推理消耗${info.reasoningTokens} Token`;
+      bubble.appendChild(usage);
+    }
     if (collapsed) {
       const note = document.createElement("div");
       note.className = "chat-fold-note";
@@ -11931,8 +11939,11 @@
     }
     const providerLinks = {
       deepseek: ["https://platform.deepseek.com/api_keys", "DeepSeek key官网"],
+      openai: ["https://platform.openai.com/api-keys", "OpenAI官网"],
+      anthropic: ["https://console.anthropic.com/settings/keys", "Anthropic官网"],
       gemini: ["https://aistudio.google.com/api-keys", "Google AI Studio官网"],
       openrouter: ["https://openrouter.ai/workspaces/default/keys", "OpenRouter官网"],
+      siliconflow: ["https://cloud.siliconflow.cn/account/ak", "SiliconFlow官网"],
       zai: ["https://open.bigmodel.cn/apikey/platform", "Z.ai key官网"]
     };
     const [href, text] = providerLinks[provider] || [];
@@ -12056,7 +12067,7 @@
     if (els["setting-agent-access-mode"]) els["setting-agent-access-mode"].value = ["read", "full", "developer"].includes(agent.mode) ? agent.mode : "full";
     if (els["setting-agent-allow-configured-services"]) els["setting-agent-allow-configured-services"].checked = agent.allowConfiguredServices !== false;
     if (els["setting-agent-allow-chat-history"]) els["setting-agent-allow-chat-history"].checked = agent.allowChatHistory !== false;
-    if (els["setting-agent-background-provider"]) els["setting-agent-background-provider"].value = ["auto", "deepseek", "oneapi", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"].includes(agent.backgroundProvider) ? agent.backgroundProvider : "auto";
+    if (els["setting-agent-background-provider"]) els["setting-agent-background-provider"].value = ["auto", "deepseek", "oneapi", "openai", "anthropic", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"].includes(agent.backgroundProvider) ? agent.backgroundProvider : "auto";
     const agentViewModel = window.LitMTrans?.AgentSettingsViewModel;
     if (els["setting-agent-status"]) els["setting-agent-status"].textContent = agentViewModel?.statusText?.(agent) || (agent.enabled ? "等待智能体连接" : "未启用");
     if (els["setting-agent-hint"]) els["setting-agent-hint"].textContent = agentViewModel?.statusHint?.(agent) || "打开后，AI助手可以帮你查找和整理Zotero文献。";

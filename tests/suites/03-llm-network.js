@@ -473,6 +473,54 @@ async function testChatImageRoutePropagation() {
   assert.equal(imageOptions.aiMode, "api", "image generation must retain the explicit API mode");
 }
 
+async function testOpenAIResponses() {
+  const llm = new LLMService({ llmKeyName: id => id, has: () => true, getLLMKey: () => "test" });
+  const original = context.fetch;
+  const options = {
+    provider: "openai", baseURL: U.providerSpec("openai").defaultBaseURL, model: "gpt-6-luna",
+    engine: "api", purpose: "layout", thinkingMode: "enabled", reasoningEffort: "high", showReasoning: true
+  };
+  const messages = [{ role: "user", content: [
+    { type: "text", text: "translate" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }
+  ] }];
+  const response = {
+    object: "response", model: options.model,
+    output: [{ type: "reasoning", summary: [{ type: "summary_text", text: "摘要" }] },
+      { type: "message", content: [{ type: "output_text", text: "正文" }] }],
+    usage: { input_tokens: 15, output_tokens: 12, output_tokens_details: { reasoning_tokens: 8 } }
+  };
+  try {
+    context.fetch = async (url, request) => {
+      assert.equal(url, "https://api.openai.com/v1/responses");
+      const body = JSON.parse(request.body);
+      assert.equal(body.input[0].content[1].type, "input_image");
+      assert.equal(body.messages, undefined);
+      if (!body.stream) {
+        assert.deepEqual(body.reasoning, { effort: "none" });
+        return new Response(JSON.stringify({ ...response, output: response.output.slice(1),
+          usage: { output_tokens: 4, output_tokens_details: { reasoning_tokens: 0 } } }));
+      }
+      assert.deepEqual(body.reasoning, { effort: "high", summary: "auto" });
+      const events = [{ type: "response.reasoning_summary_text.delta", delta: "摘要" },
+        { type: "response.output_text.delta", delta: "正文" }, { type: "response.completed", response }];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "content-type": "text/event-stream" } });
+    };
+    const logs = [];
+    const result = await llm.complete(messages, { ...options, emit: event => logs.push(event.message) });
+    assert.equal(result.text, "正文");
+    assert.equal(result.reasoning, "摘要");
+    assert.equal(result.usage.completion_tokens_details.reasoning_tokens, 8);
+    assert.match(logs.at(-1), /8 Token/);
+    const direct = await llm.complete(messages, { ...options, stream: false, thinkingMode: "disabled" });
+    assert.equal(direct.text, "正文");
+    assert.equal(direct.reasoning, "");
+    assert.equal(direct.usage.completion_tokens_details.reasoning_tokens, 0);
+  } finally {
+    context.fetch = original;
+  }
+}
+
 async function testHTTPStreaming() {
   const originalFetch = context.fetch;
   const encoder = new TextEncoder();
@@ -824,6 +872,250 @@ function testOneAPIRequestHeadersKeepCacheSessionStable() {
   const qwenPayload = { messages: [{ role: "system", content: "stable" }, { role: "user", content: "question" }] };
   assert.equal(LLMInternals.applyOpenRouterCacheStrategy(qwenPayload, { provider: "openrouter", model: "qwen/qwen3-coder-plus" }), "explicit-breakpoint");
   assert.deepEqual(qwenPayload.messages[0].content[0].cache_control, { type: "ephemeral" }, "explicit-cache models must mark the stable prompt prefix");
+
+  const anthropicNonePayload = { messages: [{ role: "system", content: "stable" }, { role: "user", content: "single-pass" }] };
+  assert.equal(LLMInternals.applyOpenRouterCacheStrategy(anthropicNonePayload, { provider: "openrouter", model: "anthropic/claude-haiku-5.5" }, "none"), "none");
+  assert.equal(anthropicNonePayload.cache_control, undefined, "single-pass none policy must omit top-level cache_control");
+
+  const anthropicExplicitPayload = {
+    messages: [
+      { role: "system", content: "stable" },
+      { role: "user", content: [{ type: "text", text: "shared prefix", cacheBreakpoint: true }, { type: "text", text: "group 1" }] }
+    ]
+  };
+  assert.equal(LLMInternals.applyOpenRouterCacheStrategy(anthropicExplicitPayload, { provider: "openrouter", model: "anthropic/claude-haiku-5.5" }, "explicit"), "explicit-marked");
+  assert.equal(anthropicExplicitPayload.cache_control, undefined, "explicit policy must not add top-level cache_control");
+  assert.deepEqual(anthropicExplicitPayload.messages[1].content[0].cache_control, { type: "ephemeral" });
+  assert.equal(anthropicExplicitPayload.messages[1].content[0].cacheBreakpoint, undefined);
+  assert.equal(anthropicExplicitPayload.messages[1].content[1].cache_control, undefined);
+
+  const openaiNone = LLMInternals.responsesPayload(
+    { model: "gpt-6-luna", messages: [{ role: "user", content: "single" }], stream: true },
+    { promptCacheKey: "k1" },
+    "none"
+  );
+  assert.deepEqual(openaiNone.prompt_cache_options, { mode: "explicit" });
+  const openaiExplicit = LLMInternals.responsesPayload(
+    {
+      model: "gpt-6-luna",
+      messages: [{ role: "user", content: [{ type: "text", text: "shared", cacheBreakpoint: true }, { type: "text", text: "blk" }] }],
+      stream: true
+    },
+    { promptCacheKey: "k1" },
+    "explicit"
+  );
+  assert.deepEqual(openaiExplicit.prompt_cache_options, { mode: "explicit" });
+  assert.deepEqual(openaiExplicit.input[0].content[0].prompt_cache_breakpoint, { mode: "explicit" });
+  assert.equal(openaiExplicit.input[0].content[1].prompt_cache_breakpoint, undefined);
+
+  // Older OpenAI models must skip prompt_cache_options / prompt_cache_breakpoint
+  const openaiLegacy = LLMInternals.responsesPayload(
+    {
+      model: "gpt-4o",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "shared", cacheBreakpoint: true }, { type: "text", text: "blk" }] },
+        { role: "assistant", content: [{ type: "text", text: "prev answer" }, { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }] }
+      ],
+      stream: true
+    },
+    { promptCacheKey: "k1" },
+    "explicit"
+  );
+  assert.equal(openaiLegacy.prompt_cache_options, undefined, "older OpenAI models must not send prompt_cache_options");
+  assert.equal(openaiLegacy.input[0].content[0].prompt_cache_breakpoint, undefined);
+  assert.deepEqual(openaiLegacy.input[1].content, [{ type: "output_text", text: "prev answer" }], "assistant array content must use output_text and omit input_image");
+
+  assert.equal(
+    LLMInternals.formatUsageLog(
+      {
+        input_tokens: 7485,
+        output_tokens: 120,
+        input_tokens_details: { cached_tokens: 0, cache_write_tokens: 7451 },
+        output_tokens_details: { reasoning_tokens: 107 }
+      },
+      "gpt-6-luna",
+      "openai"
+    ),
+    "gpt-6-luna · 输入7485 · 缓存命中0 · 缓存写入7451 · 输出120 · 推理107 Token"
+  );
+}
+
+async function testAnthropicMessagesProtocol() {
+  const llm = new LLMService({
+    has: () => true,
+    llmKeyName: provider => `llm:${provider}`,
+    getLLMKey: () => "sk-ant-test"
+  });
+  const headers = llm.requestHeaders({
+    provider: "anthropic",
+    baseURL: "https://api.anthropic.com/v1",
+    apiKey: "sk-ant-test"
+  });
+  assert.equal(headers["x-api-key"], "sk-ant-test");
+  assert.equal(headers["anthropic-version"], "2023-06-01");
+
+  const explicitBody = LLMInternals.anthropicPayload(
+    {
+      model: "claude-sonnet-4-6",
+      messages: [
+        { role: "system", content: "You are a translator." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "shared context", cacheBreakpoint: true },
+            { type: "text", text: "group 1 blocks" }
+          ]
+        },
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }]
+        }
+      ],
+      temperature: 0.2,
+      stream: true
+    },
+    { provider: "anthropic", thinkingMode: "enabled", reasoningEffort: "high" },
+    "explicit"
+  );
+  assert.equal(explicitBody.cache_control, undefined, "explicit policy must not set top-level cache_control");
+  assert.deepEqual(explicitBody.system, [{ type: "text", text: "You are a translator." }]);
+  assert.equal(explicitBody.messages.length, 1, "consecutive user messages must merge for Anthropic");
+  assert.deepEqual(explicitBody.messages[0].content[0].cache_control, { type: "ephemeral" });
+  assert.equal(explicitBody.messages[0].content[1].cache_control, undefined);
+  assert.deepEqual(explicitBody.messages[0].content[2], {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "QUJD" }
+  });
+  assert.deepEqual(explicitBody.thinking, { type: "adaptive" });
+  assert.deepEqual(explicitBody.output_config, { effort: "high" });
+  assert.equal(explicitBody.temperature, undefined, "thinking mode must omit temperature");
+
+  const legacyAnthropicBody = LLMInternals.anthropicPayload(
+    { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hello" }], stream: true },
+    { provider: "anthropic", thinkingMode: "enabled", reasoningEffort: "high" },
+    "none"
+  );
+  assert.deepEqual(legacyAnthropicBody.thinking, { type: "enabled", budget_tokens: 8192 });
+  assert.equal(legacyAnthropicBody.output_config, undefined);
+  assert.ok(legacyAnthropicBody.max_tokens > 8192);
+
+  const noneBody = LLMInternals.anthropicPayload(
+    { model: "claude-haiku-4-5", messages: [{ role: "user", content: "hello" }], stream: false },
+    { provider: "anthropic", thinkingMode: "disabled" },
+    "none"
+  );
+  assert.equal(noneBody.cache_control, undefined);
+  assert.equal(noneBody.messages[0].content[0].cache_control, undefined);
+  assert.equal(noneBody.thinking, undefined);
+
+  const autoBody = LLMInternals.anthropicPayload(
+    { model: "claude-sonnet-4-6", messages: [{ role: "user", content: "hello" }], stream: true },
+    { provider: "anthropic", thinkingMode: "disabled" },
+    "auto"
+  );
+  assert.deepEqual(autoBody.cache_control, { type: "ephemeral" });
+
+  // Verify non-streaming Anthropic JSON parsing
+  const nonStreamRes = {
+    type: "message",
+    model: "claude-sonnet-4-6",
+    content: [
+      { type: "thinking", thinking: "Step 1" },
+      { type: "text", text: "译文内容" }
+    ],
+    usage: {
+      input_tokens: 100,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 3000,
+      output_tokens: 50
+    }
+  };
+  assert.equal(H.extractOpenAIText(nonStreamRes), "译文内容");
+  const parsedNonStream = H.extractStreamParts(nonStreamRes);
+  assert.equal(parsedNonStream.reasoning, "Step 1");
+  assert.equal(parsedNonStream.usage.prompt_tokens, 3100);
+  assert.equal(parsedNonStream.usage.total_tokens, 3150);
+  assert.equal(parsedNonStream.usage.prompt_tokens_details.cached_tokens, 3000);
+  assert.equal(parsedNonStream.usage.prompt_tokens_details.cache_write_tokens, 0);
+
+  // Verify Anthropic SSE stream parsing + cross-event usage merge + x-api-key auth
+  const originalFetch = context.fetch;
+  const encoder = new TextEncoder();
+  const sseChunks = [
+    encoder.encode(
+      'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":2000}}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"分析术语"}}\n\n'
+    ),
+    encoder.encode(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"最终译文"}}\n\n' +
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}\n\n' +
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    )
+  ];
+  let capturedURL = "";
+  let capturedHeaders = null;
+  let capturedBody = null;
+  let chunkIndex = 0;
+  context.fetch = async (url, init) => {
+    capturedURL = String(url);
+    capturedHeaders = init.headers;
+    capturedBody = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: { get: name => String(name).toLowerCase() === "content-type" ? "text/event-stream" : "" },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (chunkIndex >= sseChunks.length) return { done: true, value: undefined };
+              return { done: false, value: sseChunks[chunkIndex++] };
+            },
+            async cancel() {}
+          };
+        }
+      }
+    };
+  };
+  const emittedLogs = [];
+  try {
+    const res = await llm.complete(
+      [
+        { role: "system", content: "sys" },
+        { role: "user", content: [{ type: "text", text: "prefix", cacheBreakpoint: true }, { type: "text", text: "blk" }] }
+      ],
+      {
+        purpose: "layout",
+        engine: "api",
+        aiMode: "api",
+        provider: "anthropic",
+        baseURL: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-4-6",
+        apiKey: "sk-ant-test",
+        cachePolicy: "explicit",
+        responseFormat: "json_object",
+        emit: ev => { if (ev?.type === "log") emittedLogs.push(ev.message); }
+      }
+    );
+    assert.equal(capturedURL, "https://api.anthropic.com/v1/messages");
+    assert.equal(capturedHeaders["x-api-key"], "sk-ant-test");
+    assert.equal(capturedHeaders["anthropic-version"], "2023-06-01");
+    assert.equal(capturedHeaders.Authorization, undefined, "Anthropic must not send Bearer Authorization header");
+    assert.equal(capturedBody.response_format, undefined);
+    assert.equal(res.text, "最终译文");
+    assert.equal(res.reasoning, "分析术语");
+    assert.equal(res.model, "claude-sonnet-4-6");
+    assert.equal(res.usage.prompt_tokens, 2050);
+    assert.equal(res.usage.completion_tokens, 42);
+    assert.equal(res.usage.total_tokens, 2092);
+    assert.equal(res.usage.prompt_tokens_details.cached_tokens, 2000);
+    assert.equal(res.usage.prompt_tokens_details.cache_write_tokens, 0);
+    assert.ok(emittedLogs.some(msg => msg.includes("输入2050") && msg.includes("缓存命中2000") && msg.includes("输出42")));
+  }
+  finally {
+    context.fetch = originalFetch;
+  }
 }
 
   return {
@@ -835,6 +1127,7 @@ function testOneAPIRequestHeadersKeepCacheSessionStable() {
     testExplicitAPIRoutePropagation,
     testChatImageRoutePropagation,
     testHTTPStreaming,
+    testOpenAIResponses,
     testGeminiQuotaCooldownUsesRetryAfter,
     testDeepSeekGlobalConcurrencyLimit,
     testPresignedUploadHeaders,
@@ -843,5 +1136,6 @@ function testOneAPIRequestHeadersKeepCacheSessionStable() {
     testProviderCardsApplyToSelectedPurpose,
     testGeminiRequestHeadersDoNotImpersonateGoogleSDK,
     testOneAPIRequestHeadersKeepCacheSessionStable,
+    testAnthropicMessagesProtocol,
   };
 };

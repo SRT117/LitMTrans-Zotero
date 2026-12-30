@@ -297,6 +297,14 @@
       if (content) return String(content).trim();
     }
     if (result?.output_text) return String(result.output_text).trim();
+    if (Array.isArray(result?.content)) {
+      const anthropicText = result.content
+        .filter(block => block && typeof block === "object" && String(block.type || "").toLowerCase() === "text")
+        .map(block => String(block.text || ""))
+        .join("")
+        .trim();
+      if (anthropicText) return anthropicText;
+    }
     const parts = [];
     for (const item of Array.isArray(result?.output) ? result.output : []) {
       if (String(item?.type || "").toLowerCase() === "reasoning") continue;
@@ -334,6 +342,64 @@
     return "";
   }
 
+  function normalizeUsage(usage) {
+    if (!usage || typeof usage !== "object") return null;
+    const hasAnthropicCache = usage.cache_creation_input_tokens !== undefined
+      || usage.cache_read_input_tokens !== undefined;
+    if (hasAnthropicCache) {
+      const baseInput = Number(usage.input_tokens || 0);
+      const cacheWrite = Number(usage.cache_creation_input_tokens || 0);
+      const cacheRead = Number(usage.cache_read_input_tokens || 0);
+      const totalInput = baseInput + cacheWrite + cacheRead;
+      const output = usage.output_tokens !== undefined ? Number(usage.output_tokens) : usage.completion_tokens;
+      const total = totalInput + (Number.isFinite(Number(output)) ? Number(output) : 0);
+      return {
+        ...usage,
+        prompt_tokens: totalInput,
+        ...(output !== undefined ? { completion_tokens: output } : {}),
+        total_tokens: usage.total_tokens ?? total,
+        prompt_tokens_details: {
+          ...(usage.prompt_tokens_details || {}),
+          cached_tokens: cacheRead,
+          cache_write_tokens: cacheWrite
+        }
+      };
+    }
+    if (usage.output_tokens === undefined || usage.completion_tokens !== undefined) return usage;
+    return {
+      ...usage,
+      prompt_tokens: usage.input_tokens,
+      completion_tokens: usage.output_tokens,
+      prompt_tokens_details: usage.input_tokens_details,
+      completion_tokens_details: usage.output_tokens_details
+    };
+  }
+
+  function mergeUsage(previous, incoming) {
+    if (!previous) return incoming;
+    if (!incoming) return previous;
+    const promptTokens = incoming.prompt_tokens ?? previous.prompt_tokens;
+    const completionTokens = incoming.completion_tokens ?? previous.completion_tokens;
+    const totalTokens = (Number.isFinite(Number(promptTokens)) && Number.isFinite(Number(completionTokens)))
+      ? Number(promptTokens) + Number(completionTokens)
+      : (incoming.total_tokens ?? previous.total_tokens);
+    return {
+      ...previous,
+      ...incoming,
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      ...(totalTokens !== undefined ? { total_tokens: totalTokens } : {}),
+      input_tokens: incoming.input_tokens ?? previous.input_tokens,
+      output_tokens: incoming.output_tokens ?? previous.output_tokens,
+      prompt_tokens_details: (previous.prompt_tokens_details || incoming.prompt_tokens_details)
+        ? { ...(previous.prompt_tokens_details || {}), ...(incoming.prompt_tokens_details || {}) }
+        : undefined,
+      completion_tokens_details: (previous.completion_tokens_details || incoming.completion_tokens_details)
+        ? { ...(previous.completion_tokens_details || {}), ...(incoming.completion_tokens_details || {}) }
+        : undefined
+    };
+  }
+
   function extractStreamParts(event) {
     let text = "";
     let reasoning = "";
@@ -348,7 +414,7 @@
       text += String(content || "");
       reasoning += firstReasoningValue(delta) || firstReasoningValue(message) || firstReasoningValue(choice);
     }
-    if (!reasoning) reasoning = firstReasoningValue(event);
+    if (event?.object !== "response" && !reasoning) reasoning = firstReasoningValue(event);
     if (!text && ["response.output_text.delta", "output_text_delta", "text_delta"].includes(event?.type) && event?.delta) {
       text = String(event.delta);
     }
@@ -362,8 +428,23 @@
       if (event.delta.type === "text_delta") text = String(event.delta.text || "");
       if (!reasoning && event.delta.type === "thinking_delta") reasoning = String(event.delta.thinking || "");
     }
+    if (event?.type === "message" && Array.isArray(event.content)) {
+      const textParts = [];
+      const thinkingParts = [];
+      for (const block of event.content) {
+        if (!block || typeof block !== "object") continue;
+        if (block.type === "text" && block.text) textParts.push(String(block.text));
+        else if (block.type === "thinking" && block.thinking) thinkingParts.push(String(block.thinking));
+      }
+      if (!text && textParts.length) text = textParts.join("");
+      if (!reasoning && thinkingParts.length) reasoning = thinkingParts.join("\n\n");
+    }
     for (const output of Array.isArray(event?.output) ? event.output : []) {
       const isReasoning = String(output?.type || "").toLowerCase() === "reasoning";
+      if (isReasoning && Array.isArray(output.summary)) {
+        reasoning = [reasoning, ...output.summary.map(part => part.text)].filter(Boolean).join("\n\n");
+        continue;
+      }
       for (const block of Array.isArray(output?.content) ? output.content : []) {
         const value = block?.text ?? block?.summary ?? block?.content ?? "";
         if (!reasoning && (isReasoning || String(block?.type || "").toLowerCase().includes("reason"))) reasoning = stringifyReasoning(value);
@@ -378,8 +459,8 @@
     return {
       text,
       reasoning,
-      usage: event?.usage || choices[0]?.usage || null,
-      model: String(event?.model || choices[0]?.model || event?.response?.model || "").trim()
+      usage: normalizeUsage(event?.response?.usage || event?.message?.usage || event?.usage || choices[0]?.usage),
+      model: String(event?.model || event?.message?.model || choices[0]?.model || event?.response?.model || "").trim()
     };
   }
 
@@ -451,12 +532,12 @@
         });
         if (taggedReasoning.length) onReasoning?.(taggedReasoning.join(""));
         if (visible) onText?.(visible);
-        if (result?.usage) onUsage?.(result.usage);
+        if (parsed.usage) onUsage?.(parsed.usage);
         if (!visible) throw new Error("模型接口没有返回正文");
         return {
           text: visible,
           reasoning: taggedReasoning.join(""),
-          usage: result?.usage || null,
+          usage: parsed.usage,
           model: String(result?.model || result?.response?.model || "").trim()
         };
       }
@@ -529,7 +610,18 @@
         let event;
         try { event = JSON.parse(data); }
         catch (_) { return false; }
+        if (payload.input && ["error", "response.failed"].includes(event.type)) {
+          throw new Error(event.response?.error?.message || event.message || "OpenAI请求失败");
+        }
+        if (event.type === "error" && event.error) {
+          throw new Error(event.error?.message || event.message || "模型流式请求失败");
+        }
         const parts = extractStreamParts(event);
+        if (event.type === "response.completed") {
+          if (!fullReasoning) parts.reasoning = extractStreamParts(event.response).reasoning;
+          if (!fullText) parts.text = extractOpenAIText(event.response);
+        }
+        if (event.type === "response.reasoning_summary_part.added" && fullReasoning) appendReasoning("\n\n");
         if (parts.model) actualModel = parts.model;
         if (parts.reasoning) {
           appendReasoning(parts.reasoning);
@@ -538,8 +630,8 @@
           processTaggedText(parts.text);
         }
         if (parts.usage) {
-          finalUsage = parts.usage;
-          onUsage?.(parts.usage);
+          finalUsage = mergeUsage(finalUsage, parts.usage);
+          onUsage?.(finalUsage);
         }
         return false;
       };

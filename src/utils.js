@@ -163,6 +163,24 @@
       supportsReasoning: true,
       supportsImages: true
     },
+    openai: {
+      id: "openai",
+      name: "OpenAI官方接口",
+      defaultBaseURL: "https://api.openai.com/v1",
+      defaultModel: "gpt-6-luna",
+      appendV1: true,
+      supportsReasoning: true,
+      supportsImages: true
+    },
+    anthropic: {
+      id: "anthropic",
+      name: "Anthropic官方接口",
+      defaultBaseURL: "https://api.anthropic.com/v1",
+      defaultModel: "claude-sonnet-4-6",
+      appendV1: true,
+      supportsReasoning: true,
+      supportsImages: true
+    },
     openai_compatible: {
       id: "openai_compatible",
       name: "OpenAI 兼容接口",
@@ -646,6 +664,8 @@
     const preferred = {
       deepseek: ["deepseek-flash"],
       oneapi: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
+      openai: ["gpt-6-luna", "gpt-6.1-terra"],
+      anthropic: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5", "claude-sonnet-4-5"],
       openai_compatible: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       gemini: [
         "gemini-3.5-flash",

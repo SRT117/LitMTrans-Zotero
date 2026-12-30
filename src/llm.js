@@ -172,7 +172,7 @@
   function safeChatProvider(provider, profiles = {}) {
     const requested = U.providerSpec(provider).id;
     if (!U.isWebMachineProvider?.(requested)) return requested;
-    const preferred = ["oneapi", "openai_compatible", "openrouter", "deepseek", "gemini", "siliconflow", "zai"];
+    const preferred = ["oneapi", "openai", "anthropic", "openai_compatible", "openrouter", "deepseek", "gemini", "siliconflow", "zai"];
     const available = Object.keys(profiles || {})
       .map(id => U.providerSpec(id).id)
       .filter(id => !U.isWebMachineProvider?.(id));
@@ -237,9 +237,59 @@
     return false;
   }
 
-  function applyOpenRouterCacheStrategy(payload, config) {
+  function normalizeCachePolicy(value) {
+    const mode = String(value || "auto").trim().toLowerCase();
+    return ["none", "explicit", "auto"].includes(mode) ? mode : "auto";
+  }
+
+  function stripInternalCacheMarkers(messages, { flattenPureText = false } = {}) {
+    const rows = Array.isArray(messages) ? messages : [];
+    for (const message of rows) {
+      if (!message || typeof message !== "object" || !Array.isArray(message.content)) continue;
+      let hadMarker = false;
+      const cleaned = message.content.map(part => {
+        if (!part || typeof part !== "object" || !part.cacheBreakpoint) return part;
+        hadMarker = true;
+        const copy = { ...part };
+        delete copy.cacheBreakpoint;
+        return copy;
+      });
+      if (
+        flattenPureText
+        && hadMarker
+        && cleaned.every(part => part && typeof part === "object" && (part.type === "text" || part.type === "input_text") && !part.cache_control && !part.prompt_cache_breakpoint)
+      ) {
+        message.content = cleaned.map(part => String(part.text || "")).join("");
+      }
+      else {
+        message.content = cleaned;
+      }
+    }
+  }
+
+  function applyOpenRouterCacheStrategy(payload, config, cachePolicy = "auto") {
     if (String(config?.provider || "").toLowerCase() !== "openrouter") return "";
+    const policy = normalizeCachePolicy(cachePolicy);
+    if (policy === "none") {
+      stripInternalCacheMarkers(payload.messages, { flattenPureText: true });
+      return "none";
+    }
     const mode = openRouterCacheMode(config.model);
+    if (policy === "explicit" && (mode === "anthropic-auto" || mode === "explicit-breakpoint")) {
+      let marked = false;
+      for (const message of (Array.isArray(payload.messages) ? payload.messages : [])) {
+        if (!message || typeof message !== "object" || !Array.isArray(message.content)) continue;
+        message.content = message.content.map(part => {
+          if (!part || typeof part !== "object" || !part.cacheBreakpoint) return part;
+          marked = true;
+          const copy = { ...part, cache_control: { type: "ephemeral" } };
+          delete copy.cacheBreakpoint;
+          return copy;
+        });
+      }
+      if (marked) return "explicit-marked";
+    }
+    stripInternalCacheMarkers(payload.messages, { flattenPureText: true });
     if (mode === "anthropic-auto") {
       payload.cache_control = { type: "ephemeral" };
     }
@@ -269,6 +319,8 @@
     const preferred = {
       deepseek: ["deepseek-flash"],
       oneapi: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
+      openai: ["gpt-6-luna", "gpt-6.1-terra"],
+      anthropic: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5", "claude-sonnet-4-5"],
       openai_compatible: ["gpt-5-pro", "gpt-5", "gpt-4.1", "gpt-4o"],
       gemini: [
         "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
@@ -284,7 +336,7 @@
       if (!id || seen.has(id)) continue;
       seen.add(id);
       const pricing = item.pricing && typeof item.pricing === "object" ? item.pricing : {};
-      const officialName = String(item.name || "").trim()
+      const officialName = String(item.display_name || item.name || "").trim()
         || (providerID === "zai" ? id.replace(/^glm/i, "GLM") : id);
       const free = (
         (pricing.prompt !== undefined && pricing.completion !== undefined
@@ -564,6 +616,187 @@
     return readObjectPref(`${scope === "chat" ? "chat" : "translation"}ReasoningPreferences`);
   }
 
+  function supportsResponsesExplicitCache(model) {
+    return /^gpt-(?:5\.[6-9]|[6-9])(?:$|[.-])/i.test(String(model || "").trim());
+  }
+
+  function anthropicUsesAdaptiveThinking(model) {
+    return /claude-(?:opus|sonnet|haiku)-(?:4[.-][6-9]|[5-9])(?=$|[.-])/i.test(String(model || "").trim());
+  }
+
+  function anthropicAdaptiveEffort(effort) {
+    const map = { minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "max", max: "max" };
+    return map[String(effort || "").toLowerCase()] || "";
+  }
+
+  function responsesPayload(chat, config, cachePolicy = "auto") {
+    const policy = normalizeCachePolicy(cachePolicy);
+    const canExplicitCache = supportsResponsesExplicitCache(chat.model);
+    const input = chat.messages.map(({ role, content }) => {
+      const isAssistant = String(role || "").toLowerCase() === "assistant";
+      if (!Array.isArray(content)) return { role, content };
+      const blocks = [];
+      for (const part of content) {
+        if (part && typeof part === "object" && part.type === "image_url") {
+          if (!isAssistant && part.image_url?.url) {
+            blocks.push({ type: "input_image", image_url: part.image_url.url, detail: "auto" });
+          }
+          continue;
+        }
+        const text = typeof part === "string" ? part : String(part?.text || "");
+        if (!text) continue;
+        const block = { type: isAssistant ? "output_text" : "input_text", text };
+        if (!isAssistant && canExplicitCache && policy === "explicit" && part && typeof part === "object" && part.cacheBreakpoint) {
+          block.prompt_cache_breakpoint = { mode: "explicit" };
+        }
+        blocks.push(block);
+      }
+      return { role, content: blocks };
+    });
+    const payload = { model: chat.model, input, stream: chat.stream, store: false };
+    const effort = chat.reasoning_effort;
+    if (effort || /^(gpt-[56]|o[134])/.test(chat.model)) {
+      const reasoning = {};
+      if (effort) reasoning.effort = effort;
+      if (config.showReasoning && effort !== "none") reasoning.summary = "auto";
+      if (Object.keys(reasoning).length) payload.reasoning = reasoning;
+    }
+    if (chat.max_tokens) payload.max_output_tokens = chat.max_tokens;
+    if (chat.response_format) payload.text = { format: chat.response_format };
+    if (config.promptCacheKey) payload.prompt_cache_key = config.promptCacheKey;
+    if (canExplicitCache && (policy === "none" || policy === "explicit")) {
+      payload.prompt_cache_options = { mode: "explicit" };
+    }
+    return payload;
+  }
+
+  function anthropicImageBlock(url) {
+    const raw = String(url || "").trim();
+    const match = raw.match(/^data:([^;,]+);base64,(.+)$/i);
+    if (match) {
+      return {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: match[1].toLowerCase().trim(),
+          data: match[2].replace(/\s+/g, "")
+        }
+      };
+    }
+    return { type: "image", source: { type: "url", url: raw } };
+  }
+
+  function anthropicContentBlocks(content, policy) {
+    if (typeof content === "string") {
+      return content ? [{ type: "text", text: content }] : [];
+    }
+    if (!Array.isArray(content)) return [];
+    const blocks = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        if (part) blocks.push({ type: "text", text: part });
+        continue;
+      }
+      if (!part || typeof part !== "object") continue;
+      if (part.type === "image_url" && part.image_url?.url) {
+        blocks.push(anthropicImageBlock(part.image_url.url));
+        continue;
+      }
+      const text = String(part.text || "");
+      if (!text) continue;
+      const block = { type: "text", text };
+      if (policy === "explicit" && part.cacheBreakpoint) {
+        block.cache_control = { type: "ephemeral" };
+      }
+      blocks.push(block);
+    }
+    return blocks;
+  }
+
+  function anthropicPayload(chat, config, cachePolicy = "auto") {
+    const policy = normalizeCachePolicy(cachePolicy);
+    const systemBlocks = [];
+    const messages = [];
+    for (const row of (Array.isArray(chat.messages) ? chat.messages : [])) {
+      const role = String(row?.role || "user").toLowerCase();
+      const blocks = anthropicContentBlocks(row?.content, policy);
+      if (!blocks.length) continue;
+      if (role === "system") {
+        systemBlocks.push(...blocks);
+        continue;
+      }
+      const mappedRole = role === "assistant" ? "assistant" : "user";
+      const prev = messages[messages.length - 1];
+      if (prev && prev.role === mappedRole) {
+        prev.content.push(...blocks);
+      }
+      else {
+        messages.push({ role: mappedRole, content: blocks });
+      }
+    }
+    let maxTokens = Number(chat.max_tokens) > 0 ? Number(chat.max_tokens) : 16384;
+    const payload = {
+      model: chat.model,
+      max_tokens: maxTokens,
+      messages,
+      stream: chat.stream !== false
+    };
+    if (systemBlocks.length) payload.system = systemBlocks;
+    if (chat.temperature !== undefined && chat.temperature !== null) {
+      payload.temperature = Number(chat.temperature);
+    }
+    const thinkingMode = normalizeThinkingMode(config?.thinkingMode);
+    const effort = normalizeReasoningEffort(config?.provider, config?.reasoningEffort, chat.model, config?.baseURL);
+    const enableThinking = thinkingMode === "enabled"
+      || (thinkingMode === "default" && effort !== "default" && effort !== "none");
+    if (enableThinking && thinkingMode !== "disabled" && effort !== "none") {
+      if (anthropicUsesAdaptiveThinking(chat.model)) {
+        payload.thinking = { type: "adaptive" };
+        const adaptiveEffort = anthropicAdaptiveEffort(effort);
+        if (adaptiveEffort) payload.output_config = { effort: adaptiveEffort };
+      }
+      else {
+        const budgets = { minimal: 1024, low: 2048, medium: 4096, high: 8192, xhigh: 16384, max: 32768 };
+        const budgetTokens = budgets[effort] || 4096;
+        payload.thinking = { type: "enabled", budget_tokens: budgetTokens };
+        if (payload.max_tokens <= budgetTokens) payload.max_tokens = budgetTokens + 4096;
+      }
+      delete payload.temperature;
+    }
+    if (policy === "auto") {
+      payload.cache_control = { type: "ephemeral" };
+    }
+    return payload;
+  }
+
+  function formatUsageLog(usage, model, provider) {
+    if (!usage || typeof usage !== "object") return "";
+    const normalizedProvider = String(provider || "").toLowerCase();
+    if (!["openai", "openrouter", "anthropic"].includes(normalizedProvider)) return "";
+    const inputDetails = usage.input_tokens_details || usage.prompt_tokens_details || {};
+    const outputDetails = usage.output_tokens_details || usage.completion_tokens_details || {};
+    const input = Number(usage.prompt_tokens ?? usage.input_tokens);
+    const output = Number(usage.completion_tokens ?? usage.output_tokens);
+    const cached = Number(inputDetails.cached_tokens);
+    const cacheWrite = Number(inputDetails.cache_write_tokens);
+    const reasoning = Number(outputDetails.reasoning_tokens);
+    const parts = [];
+    if (Number.isFinite(input) && input > 0) parts.push(`输入${input}`);
+    if (Number.isFinite(cached) && (cached > 0 || (Number.isFinite(cacheWrite) && cacheWrite > 0))) {
+      parts.push(`缓存命中${cached}`);
+    }
+    if (Number.isFinite(cacheWrite) && (cacheWrite > 0 || normalizedProvider === "openai" || normalizedProvider === "anthropic")) {
+      parts.push(`缓存写入${cacheWrite}`);
+    }
+    if (Number.isFinite(output) && output > 0) parts.push(`输出${output}`);
+    if (Number.isFinite(reasoning) && (reasoning > 0 || normalizedProvider === "openai")) {
+      parts.push(`推理${reasoning}`);
+    }
+    if (!parts.length) return "";
+    const label = String(model || "").trim();
+    return `${label ? `${label} · ` : ""}${parts.join(" · ")} Token`;
+  }
+
   function sanitizeContentForAPI(content) {
     if (typeof content === "string") return U.redactLocalPaths(content);
     if (Array.isArray(content)) {
@@ -576,7 +809,9 @@
         if (!part || typeof part !== "object") continue;
         const type = String(part.type || "");
         if (type === "text" || type === "input_text") {
-          output.push({ type, text: U.redactLocalPaths(String(part.text || "")) });
+          const item = { type, text: U.redactLocalPaths(String(part.text || "")) };
+          if (part.cacheBreakpoint) item.cacheBreakpoint = true;
+          output.push(item);
         }
         else if (type === "image_url") {
           const imageURL = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
@@ -780,7 +1015,7 @@
         deepseekFastLayoutTranslation: Boolean(U.getPref("deepseekFastLayoutTranslation", true)),
         translationReferencePaths: readStringArrayPref("translationReferencePaths"),
         customTranslationInstruction: String(U.getPref("customTranslationInstruction", "") || "").trim(),
-        showReasoning: true,
+        showReasoning: provider === "openai" && scope === "chat" ? reasoningPreference.showReasoning ?? true : true,
         chatContextChars: 0,
         chunkChars: INTERNAL_TRANSLATION_DEFAULTS.chunkChars,
         layoutChunkChars: INTERNAL_TRANSLATION_DEFAULTS.layoutChunkChars,
@@ -1031,6 +1266,10 @@
       if (isGeminiProvider(config.provider, config.baseURL)) {
         if (config.apiKey) headers["x-goog-api-key"] = config.apiKey;
       }
+      if (String(config.provider || "").toLowerCase() === "anthropic") {
+        if (config.apiKey) headers["x-api-key"] = config.apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+      }
       return headers;
     }
 
@@ -1047,10 +1286,15 @@
       if (!baseURL) throw new Error("尚未配置API地址");
       if (!apiKey) throw new Error("尚未配置API密钥");
       const gemini = isGeminiProvider(provider, baseURL);
-      const result = await H.requestJSON("GET", gemini && P.geminiModelsURL
+      const anthropic = provider === "anthropic";
+      let modelsURL = gemini && P.geminiModelsURL
         ? P.geminiModelsURL(baseURL)
-        : U.endpointURL(baseURL, "models", provider), {
-        token: gemini ? "" : apiKey,
+        : U.endpointURL(baseURL, "models", provider);
+      if (anthropic && !/[?&]limit=/.test(modelsURL)) {
+        modelsURL += `${modelsURL.includes("?") ? "&" : "?"}limit=100`;
+      }
+      const result = await H.requestJSON("GET", modelsURL, {
+        token: (gemini || anthropic) ? "" : apiKey,
         headers: this.requestHeaders({ provider, baseURL, apiKey }, false),
         timeout: overrides.purpose === "chat" ? 30000 : 60000,
         signal
@@ -1222,20 +1466,32 @@
       ) {
         payload.stream_options = { include_usage: true };
       }
-      applyOpenRouterCacheStrategy(payload, config);
-      if (options.responseFormat === "json_object" && config.provider !== "gemini") {
+      const cachePolicy = normalizeCachePolicy(options.cachePolicy);
+      applyOpenRouterCacheStrategy(payload, config, cachePolicy);
+      const official = config.provider === "openai";
+      const anthropic = config.provider === "anthropic";
+      if (options.responseFormat === "json_object" && config.provider !== "gemini" && !anthropic) {
         payload.response_format = { type: "json_object" };
       }
+      if (!official && !anthropic && String(config.provider || "").toLowerCase() !== "openrouter") {
+        stripInternalCacheMarkers(payload.messages, { flattenPureText: true });
+      }
+      const body = official
+        ? responsesPayload(payload, config, cachePolicy)
+        : anthropic
+          ? anthropicPayload(payload, config, cachePolicy)
+          : payload;
       const endpoint = geminiCompatibility
         ? geminiOpenAIChatURL(config.baseURL)
-        : U.endpointURL(config.baseURL, "chat/completions", config.provider);
+        : U.endpointURL(config.baseURL, official ? "responses" : anthropic ? "messages" : "chat/completions", config.provider);
       const extraHeaders = geminiCompatibility
         ? {}
         : this.requestHeaders(config, payload.stream);
+      const requestToken = anthropic ? "" : config.apiKey;
       const request = async () => {
         if (payload.stream) {
-          return H.streamOpenAI(endpoint, payload, {
-            token: config.apiKey,
+          return H.streamOpenAI(endpoint, body, {
+            token: requestToken,
             headers: extraHeaders,
             timeout: requestTimeout(options),
             signal: options.signal || null,
@@ -1247,9 +1503,9 @@
           });
         }
         const result = await H.requestJSON("POST", endpoint, {
-          token: config.apiKey,
+          token: requestToken,
           headers: extraHeaders,
-          json: payload,
+          json: body,
           timeout: requestTimeout(options),
           signal: options.signal || null
         });
@@ -1258,17 +1514,23 @@
         if (!text) throw new Error("模型接口没有返回正文");
         options.onText?.(text);
         if (extracted.reasoning) options.onReasoning?.(extracted.reasoning);
-        if (result?.usage) options.onUsage?.(result.usage);
+        if (extracted.usage) options.onUsage?.(extracted.usage);
         return {
           text,
           reasoning: extracted.reasoning,
-          usage: result?.usage || null,
+          usage: extracted.usage,
           model: String(result?.model || result?.response?.model || "").trim()
         };
       };
-      return isDeepSeekProvider(config.provider, config.baseURL)
-        ? this.deepSeekLimiter.run(request, options.signal || null)
-        : request();
+      if (isDeepSeekProvider(config.provider, config.baseURL)) {
+        return this.deepSeekLimiter.run(request, options.signal || null);
+      }
+      const result = await request();
+      const usageLog = formatUsageLog(result.usage, result.model || config.model, config.provider);
+      if (usageLog && options.purpose !== "chat") {
+        options.emit?.({ type: "log", message: usageLog });
+      }
+      return result;
     }
 
     async complete(messages, options = {}) {
@@ -1465,6 +1727,9 @@
     openRouterCacheMode,
     addOpenRouterCacheBreakpoint,
     applyOpenRouterCacheStrategy,
+    responsesPayload,
+    anthropicPayload,
+    formatUsageLog,
     shouldSendTemperature,
     applyReasoningPayload,
     sanitizeContentForAPI,

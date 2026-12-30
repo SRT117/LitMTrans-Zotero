@@ -9394,7 +9394,7 @@
           name: spec.name,
           defaultBaseURL: spec.defaultBaseURL,
           defaultModel: spec.defaultModel,
-          chatDefaultModel: spec.id === "deepseek" ? spec.defaultModel : "",
+          chatDefaultModel: ["deepseek", "openai", "anthropic"].includes(spec.id) ? spec.defaultModel : "",
           supportsImages: spec.supportsImages !== false,
           supportsChat: spec.supportsChat !== false && !U.isWebMachineProvider(spec.id),
           webDriver: spec.webDriver === true
@@ -9680,7 +9680,7 @@
       }
       if (Object.prototype.hasOwnProperty.call(values || {}, "agentBackgroundProvider")) {
         const provider = String(values.agentBackgroundProvider || "auto").trim().toLowerCase();
-        const allowed = new Set(["auto", "deepseek", "oneapi", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"]);
+        const allowed = new Set(["auto", "deepseek", "oneapi", "openai", "anthropic", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"]);
         U.setPref("agentBackgroundProvider", allowed.has(provider) ? provider : "auto");
       }
       if (Object.prototype.hasOwnProperty.call(values || {}, "agentPort")) {
@@ -9776,7 +9776,7 @@
           name: spec.name,
           defaultBaseURL: spec.defaultBaseURL,
           defaultModel: spec.defaultModel,
-          chatDefaultModel: spec.id === "deepseek" ? spec.defaultModel : "",
+          chatDefaultModel: ["deepseek", "openai", "anthropic"].includes(spec.id) ? spec.defaultModel : "",
           supportsImages: spec.supportsImages !== false,
           supportsChat: spec.supportsChat !== false && !U.isWebMachineProvider(spec.id),
           webDriver: spec.webDriver === true
@@ -10199,6 +10199,8 @@
       const size = bytes ? `（共约${Math.ceil(bytes / 1048576)} MB）` : "";
       const keyURLs = {
         deepseek: "https://platform.deepseek.com/api_keys",
+        openai: "https://platform.openai.com/api-keys",
+        anthropic: "https://console.anthropic.com/settings/keys",
         gemini: "https://aistudio.google.com/api-keys",
         openrouter: "https://openrouter.ai/workspaces/default/keys",
         zai: "https://open.bigmodel.cn/apikey/platform",

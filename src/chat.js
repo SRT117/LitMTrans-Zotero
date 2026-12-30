@@ -557,7 +557,7 @@ flowchart LR
           inputTokens: Number(message.responseInfo.inputTokens || 0),
           outputTokens: Number(message.responseInfo.outputTokens || 0),
           totalTokens: Number(message.responseInfo.totalTokens || 0),
-          reasoningTokens: Number(message.responseInfo.reasoningTokens || 0),
+          reasoningTokens: message.responseInfo.reasoningTokens ?? null,
           cachedTokens: Number(message.responseInfo.cachedTokens || 0),
           cacheWriteTokens: Number(message.responseInfo.cacheWriteTokens || 0),
           cacheDiscount: Number(message.responseInfo.cacheDiscount || 0)
@@ -581,7 +581,7 @@ flowchart LR
       inputTokens: number(usage.prompt_tokens),
       outputTokens: number(usage.completion_tokens),
       totalTokens: number(usage.total_tokens),
-      reasoningTokens: number(completionDetails.reasoning_tokens),
+      reasoningTokens: completionDetails.reasoning_tokens ?? null,
       cachedTokens: number(promptDetails.cached_tokens ?? usage.cached_input_tokens ?? usage.prompt_cache_hit_tokens),
       cacheWriteTokens: number(promptDetails.cache_write_tokens),
       cacheDiscount: number(usage.cache_discount)

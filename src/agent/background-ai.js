@@ -5,7 +5,7 @@
   const Agent = LitMTrans.Agent = LitMTrans.Agent || {};
 
   const API_PROVIDERS = new Set([
-    "deepseek", "oneapi", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"
+    "deepseek", "oneapi", "openai", "anthropic", "openai_compatible", "gemini", "siliconflow", "zai", "openrouter"
   ]);
 
   function normalizedProvider(value) {
