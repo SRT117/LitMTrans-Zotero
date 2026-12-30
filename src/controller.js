@@ -9832,8 +9832,50 @@
         const parent = await this.selectDirectoryExportPath(win, "选择插件数据保存位置");
         if (!parent) return this.storageLocation();
         const target = await this.storage.checkDestination(parent);
-        const message = `下次启动Zotero时，将译文、解析包、模型和缓存迁移到以下目录，之后也保存在这里。\n\n${target.root}\n${target.tempRoot}\n\n迁移成功后会清理旧数据。Zotero原始附件不受影响。是否继续？`;
-        if (Services.prompt.confirm(win, "迁移插件数据", message)) U.setPref("pendingStorageParent", parent);
+        let summary;
+        const scanning = new Zotero.ProgressWindow({ closeOnClick: false });
+        scanning.changeHeadline("LitMTrans 数据迁移");
+        scanning.addDescription("正在统计待迁移数据，请稍候...");
+        scanning.show();
+        try {
+          summary = await this.storage.getStorageSummary();
+        } finally {
+          scanning.close();
+        }
+        const fmt = bytes => this.storage.formatBytes(bytes);
+        const totalBytes = Number(summary.totalBytes || 0);
+        const babelDocBytes = Number(summary.babelDocTotalBytes || 0);
+        const edgeBytes = Number(summary.edgeLocalTotalBytes || 0);
+        const documentsBytes = Number(summary.documentsTotalBytes || 0);
+        const otherBytes = Math.max(0, totalBytes - babelDocBytes - edgeBytes - documentsBytes);
+        const sourceParent = PathUtils.parent(this.storage.root);
+        const targetParent = PathUtils.parent(target.root);
+        const message = [
+          `待迁移的数据共 ${fmt(totalBytes)}，其中本地解析包 ${fmt(babelDocBytes)}、翻译引擎 ${fmt(edgeBytes)}、文献数据 ${fmt(documentsBytes)}、其他文件 ${fmt(otherBytes)}。`,
+          `将从 ${sourceParent} 迁移到 ${targetParent}，重启Zotero后自动迁移。`,
+          "迁移成功后会清理旧数据，Zotero原始附件不受影响。是否继续？"
+        ].join("\n\n");
+        if (Services.prompt.confirm(win, "迁移插件数据", message)) {
+          U.setPref("pendingStorageParent", parent);
+          Services.prefs.savePrefFile(null);
+          const flags = Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING
+            + Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_IS_STRING;
+          const choice = Services.prompt.confirmEx(
+            win,
+            "已预约数据迁移",
+            `已预约迁移到：\n${targetParent}\n\n重启 Zotero 后将自动开始迁移。是否立即重启 Zotero？`,
+            flags,
+            "立即重启",
+            "稍后重启",
+            null,
+            null,
+            {}
+          );
+          if (choice === 0) {
+            Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit | Ci.nsIAppStartup.eRestart);
+          }
+          return this.storageLocation();
+        }
       }
       Services.prefs.savePrefFile(null);
       return this.storageLocation();

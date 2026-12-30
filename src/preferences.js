@@ -667,8 +667,17 @@ var LitMTransControllerPreferences = {
       catch (error) { this.message(error.message || "无法打开令牌创建指南", true); }
     });
     this.$("storage-migrate").addEventListener("click", async () => {
+      const btn = this.$("storage-migrate");
+      const prevLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "处理中...";
       try { this.renderStorageLocation(await this.controller().scheduleStorageMigration(window)); }
-      catch (error) { this.message(error.message, true); }
+      catch (error) {
+        this.message(error.message, true);
+        btn.textContent = prevLabel;
+      } finally {
+        btn.disabled = false;
+      }
     });
     this.$("open-feedback")?.addEventListener("click", async () => {
       try {

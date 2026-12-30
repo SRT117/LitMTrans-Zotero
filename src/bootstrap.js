@@ -238,10 +238,24 @@ async function startup({ id, version, rootURI }) {
     prefs.setPref("pendingStorageParent", "");
     const progress = new Zotero.ProgressWindow({ closeOnClick: false });
     progress.changeHeadline("正在迁移LitMTrans数据，请勿退出Zotero");
+    const progressItem = new progress.ItemProgress("", "正在准备迁移...");
+    progressItem.setProgress(0);
     progress.show();
     try {
-      const warnings = await storage.migrateTo(pending);
-      notifyStorage([`已迁移到${pending}。`, ...warnings].join("\n"));
+      const warnings = await storage.migrateTo(pending, ({ label, percent }) => {
+        progressItem.setText(label);
+        progressItem.setProgress(percent);
+      });
+      if (warnings.length) {
+        notifyStorage([`已迁移到${pending}。`, ...warnings].join("\n"));
+      } else {
+        const done = new Zotero.ProgressWindow({ closeOnClick: true });
+        done.changeHeadline("LitMTrans 数据迁移完成");
+        const doneItem = new done.ItemProgress("chrome://zotero/skin/tick.png", `已迁移到 ${pending}`);
+        doneItem.setProgress(100);
+        done.show();
+        done.startCloseTimer(10000);
+      }
     } catch (error) {
       notifyStorage(`迁移失败，继续使用原目录。\n${error.message || error}`);
     } finally {

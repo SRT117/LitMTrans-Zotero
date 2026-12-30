@@ -67,7 +67,10 @@ async function testMigrationRelinksCAJAndKeepsOfflineParser() {
     readerAttachmentMode: "linked-cache", generatedAttachmentID: 22, generatedAttachmentKey: item.key
   }));
   prefs.setPref("babelDocParserDir", "/offline/parser");
-  const warnings = await source.migrateTo("/new");
+  const progressEvents = [];
+  const warnings = await source.migrateTo("/new", event => progressEvents.push(event));
+  assert.ok(progressEvents.length >= 2);
+  assert.equal(progressEvents.at(-1).percent, 100);
   assert.match(warnings.join(""), /BabelDoc/);
   assert.equal(prefs.getPref("babelDocParserDir"), "/offline/parser");
   assert.equal(item.attachmentPath, target.path(...pdf));

@@ -124,21 +124,45 @@
     return Zotero.isWin ? value.toLowerCase() : value;
   }
 
-  async function copyVerified(from, to) {
-    await IOUtils.copy(from, to, { recursive: true, noOverwrite: true });
-    // 部分平台递归复制会跳过失败的子文件，清理原件前逐项核对。
-    const pending = [[from, to]];
-    while (pending.length) {
-      await Promise.all(pending.splice(-32).map(async ([source, dest]) => {
-        const [a, b] = await Promise.all([IOUtils.stat(source), IOUtils.stat(dest)]);
-        if (a.type !== b.type || (a.type !== "directory" && a.size !== b.size)) {
+  async function copyVerified(from, to, onProgress = null) {
+    const rootInfo = await IOUtils.stat(from);
+    if (rootInfo.type !== "directory") {
+      await IOUtils.copy(from, to, { noOverwrite: true });
+      const destInfo = await IOUtils.stat(to);
+      if (destInfo.type !== rootInfo.type || destInfo.size !== rootInfo.size) {
+        throw new Error("复制校验失败：" + from);
+      }
+      if (onProgress) onProgress(rootInfo.size || 0);
+      return;
+    }
+    const dirs = [to];
+    const files = [];
+    const stack = [[from, to]];
+    while (stack.length) {
+      const [srcDir, destDir] = stack.pop();
+      for (const child of await IOUtils.getChildren(srcDir)) {
+        const destChild = PathUtils.join(destDir, PathUtils.filename(child));
+        const info = await IOUtils.stat(child);
+        if (info.type === "directory") {
+          dirs.push(destChild);
+          stack.push([child, destChild]);
+        } else {
+          files.push([child, destChild, info.size || 0]);
+        }
+      }
+    }
+    for (const dir of dirs) {
+      await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true });
+    }
+    // 批量复制并逐项核对大小，同时回调实时进度。
+    for (let i = 0; i < files.length; i += 16) {
+      await Promise.all(files.slice(i, i + 16).map(async ([source, dest, size]) => {
+        await IOUtils.copy(source, dest, { noOverwrite: true });
+        const destInfo = await IOUtils.stat(dest);
+        if (destInfo.type === "directory" || destInfo.size !== size) {
           throw new Error("复制校验失败：" + source);
         }
-        if (a.type === "directory") {
-          for (const child of await IOUtils.getChildren(source)) {
-            pending.push([child, PathUtils.join(dest, PathUtils.filename(child))]);
-          }
-        }
+        if (onProgress) onProgress(size);
       }));
     }
   }
@@ -239,20 +263,61 @@
       return target;
     }
 
-    async migrateTo(parent) {
+    async migrateTo(parent, onProgress = null) {
       const target = await this.checkDestination(parent);
       const parser = this.babelDocParserDir();
       const cleanup = [this.root, this.tempRoot];
       const created = [];
       const warnings = [];
+      const report = typeof onProgress === "function" ? onProgress : null;
+      let totalBytes = 0;
+      let copiedBytes = 0;
+      let lastReportAt = 0;
+      const emitProgress = (label, percent, force = false) => {
+        if (!report) return;
+        const now = Date.now();
+        if (!force && now - lastReportAt < 100) return;
+        lastReportAt = now;
+        try { report({ label, percent: Math.max(0, Math.min(100, Math.round(percent))) }); }
+        catch (_) {}
+      };
+      const addBytes = delta => {
+        copiedBytes += delta;
+        const ratio = totalBytes > 0 ? Math.min(1, copiedBytes / totalBytes) : 0;
+        const text = totalBytes > 0
+          ? `正在复制并校验：${this.formatBytes(copiedBytes)} / ${this.formatBytes(totalBytes)}`
+          : "正在复制并校验文件...";
+        emitProgress(text, 5 + ratio * 85);
+      };
       try {
+        emitProgress("正在统计待迁移文件...", 2, true);
+        if (report) {
+          const calcSize = async p => {
+            if (!await IOUtils.exists(p)) return 0;
+            const info = await IOUtils.stat(p);
+            if (info.type !== "directory") return info.size || 0;
+            let sum = 0;
+            const stack = [p];
+            while (stack.length) {
+              const dir = stack.pop();
+              for (const child of await IOUtils.getChildren(dir)) {
+                const st = await IOUtils.stat(child);
+                if (st.type === "directory") stack.push(child);
+                else sum += st.size || 0;
+              }
+            }
+            return sum;
+          };
+          totalBytes += await calcSize(this.root);
+          totalBytes += await calcSize(this.tempRoot);
+        }
         // 启动时尚无服务写入，跨盘直接复制到目标盘，不在原盘创建副本。
         for (const [from, to] of [[this.root, target.root], [this.tempRoot, target.tempRoot]]) {
           await IOUtils.makeDirectory(to, { ignoreExisting: false });
           created.push(to);
           if (from === this.tempRoot && !await IOUtils.exists(from)) continue;
           for (const child of await IOUtils.getChildren(from)) {
-            await copyVerified(child, PathUtils.join(to, PathUtils.filename(child)));
+            await copyVerified(child, PathUtils.join(to, PathUtils.filename(child)), addBytes);
           }
         }
         let newParser = this.relocatedParser(target);
@@ -262,6 +327,7 @@
           newParser = await IOUtils.exists(target.defaultBabelDocParserDir())
             ? PathUtils.join(target.root, "babeldoc-custom") : target.defaultBabelDocParserDir();
           await IOUtils.makeDirectory(newParser, { ignoreExisting: false });
+          emitProgress("正在迁移自选 BabelDoc 解析包...", 91, true);
           // 自选目录可能混有其他文件，只迁移解析包自身的内容。
           for (const name of BABELDOC_PACKAGE_FILES) {
             const source = PathUtils.join(parser, name);
@@ -278,17 +344,20 @@
             cleanup.push(file);
           }
         }
+        emitProgress("正在切换数据目录并更新附件链接...", 94, true);
         await this.switchLocation(target, newParser === target.defaultBabelDocParserDir() ? "" : newParser);
       } catch (error) {
         for (const path of created) await IOUtils.remove(path, { recursive: true, ignoreAbsent: true }).catch(() => {});
         throw error;
       }
+      emitProgress("正在清理旧数据...", 97, true);
       const remaining = [];
       for (const path of cleanup) {
         try { await IOUtils.remove(path, { recursive: true, ignoreAbsent: true }); }
         catch (_) { remaining.push(path); }
       }
       if (remaining.length) warnings.push("以下旧文件未能清理：\n" + remaining.join("\n"));
+      emitProgress("迁移完成", 100, true);
       return warnings;
     }
 

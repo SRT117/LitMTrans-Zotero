@@ -16396,8 +16396,17 @@
     }
 
     els["storage-migrate"]?.addEventListener("click", async () => {
+      const btn = els["storage-migrate"];
+      const prevLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "处理中...";
       try { renderStorageLocation(await hostCall("migrate-storage")); }
-      catch (error) { els["storage-location"].textContent = error.message; }
+      catch (error) {
+        els["storage-location"].textContent = error.message;
+        btn.textContent = prevLabel;
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     if (els["storage-open-root"]) {

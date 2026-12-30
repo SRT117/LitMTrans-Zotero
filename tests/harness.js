@@ -134,7 +134,9 @@ class MemoryStorage {
     const destPrefix = destDir.endsWith("/") ? destDir : `${destDir}/`;
     for (const store of [this.json, this.text, this.bytes]) {
       for (const key of [...store.keys()]) {
-        if (key.startsWith(prefix)) {
+        if (key === srcDir) {
+          store.set(destDir, store.get(key));
+        } else if (key.startsWith(prefix)) {
           const relative = key.slice(prefix.length);
           store.set(destPrefix + relative, store.get(key));
         }
