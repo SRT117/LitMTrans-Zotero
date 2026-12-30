@@ -18,6 +18,15 @@
   });
 
   LitMTrans.ReleaseNotes = Object.freeze({
+    "2.2.0": Object.freeze({
+      title: "LitMTrans 2.2.0",
+      entries: Object.freeze([
+        Object.freeze({ title: "新增数据迁移功能", detail: "设置-存储数据管理-迁移插件数据，可将插件的所有数据迁移到更宽裕的磁盘；" }),
+        "新增OpenAI与Anthropic官方API接口；",
+        "优化大模型缓存命中策略；",
+        "修复一些bug；"
+      ])
+    }),
     "2.1.11": Object.freeze({
       title: "LitMTrans 2.1.11",
       entries: Object.freeze([
