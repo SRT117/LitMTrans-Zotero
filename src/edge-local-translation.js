@@ -12,7 +12,8 @@
   const U = LitMTrans.Utils;
   const PROVIDER = "edge_local";
   const MAX_CHARS = 3000;
-  const START_TIMEOUT = 8000;
+  const START_TIMEOUT = 30000;
+  const CONNECT_TIMEOUT = 8000;
   const COMMAND_TIMEOUT = 30000;
   const LONG_TRANSLATION_TIMEOUT = 90000;
   const PROCESS_EXIT_GRACE = 5000;
@@ -226,15 +227,15 @@
         catch (error) { reject(new EdgeLocalTranslationError(`无法连接Edge本地翻译：${error?.message || error}`, error)); return; }
         const timer = setTimeout(() => {
           try { socket.close(); } catch (_) {}
-          reject(new EdgeLocalTranslationError("连接Edge本地翻译超时。"));
-        }, Number(options.timeout || START_TIMEOUT));
+          reject(new EdgeLocalTranslationError("Edge翻译页面已打开，但连接超时。请重启Zotero，并检查代理是否绕过127.0.0.1。"));
+        }, Number(options.timeout || CONNECT_TIMEOUT));
         socket.addEventListener("open", () => {
           clearTimeout(timer);
           resolve(new DevToolsConnection(socket, options));
         }, { once: true });
         socket.addEventListener("error", () => {
           clearTimeout(timer);
-          reject(new EdgeLocalTranslationError("无法建立Edge本地翻译WebSocket连接。"));
+          reject(new EdgeLocalTranslationError("无法建立Edge本地翻译WebSocket连接。请检查代理或安全软件是否拦截了127.0.0.1的本地连接。"));
         }, { once: true });
       });
     }
@@ -364,7 +365,7 @@
           return candidate;
         }
       }
-      throw new EdgeLocalTranslationError("未检测到Microsoft Edge。");
+      throw new EdgeLocalTranslationError("未检测到Microsoft Edge。请安装或修复Edge后重试。");
     }
 
     allocateDebugPort() {
@@ -461,6 +462,55 @@
       }
     }
 
+    async waitForHostPage(port, signal) {
+      const request = this.fetchFunction();
+      const controller = U.newAbortController();
+      const cancel = () => controller.abort();
+      const timer = setTimeout(cancel, START_TIMEOUT);
+      signal?.addEventListener("abort", cancel);
+      let failure = "";
+      let cause = null;
+      try {
+        while (!controller.signal.aborted) {
+          abort(signal);
+          try {
+            const response = await request(`http://127.0.0.1:${port}/json`, {
+              cache: "no-store", signal: controller.signal
+            });
+            failure = response.ok
+              ? "Edge本地接口返回的页面列表格式异常。请检查代理是否绕过127.0.0.1，并更新Edge。"
+              : `Edge本地接口返回HTTP ${response.status}。请检查代理或安全软件是否拦截了127.0.0.1的本地连接。`;
+            if (response.ok) {
+              const tabs = await response.json();
+              if (Array.isArray(tabs)) {
+                const tab = tabs.find(item => item?.title === HOST_TITLE);
+                if (tab?.webSocketDebuggerUrl) return tab;
+                failure = tab
+                  ? "Edge翻译页面未提供调试连接地址。请更新Edge，并检查edge://policy中是否禁用了远程调试。"
+                  : "Edge已启动，但翻译页面未加载。请重启Zotero，并检查Edge是否允许打开本地文件。";
+              }
+            }
+          }
+          catch (error) {
+            if (!controller.signal.aborted) cause = error;
+          }
+          if (!controller.signal.aborted) await sleep(100, signal);
+        }
+        abort(signal);
+        // Edge可能自行重启，只有始终未收到响应时才报告启动进程退出。
+        const code = this.process.exitCode;
+        if (!failure && code != null) {
+          failure = `Edge启动进程已退出（退出码${code}），未连接到翻译服务。请重启电脑后重试，若仍失败请修复Edge。`;
+        }
+        throw new EdgeLocalTranslationError(`Edge本地翻译启动超时（${START_TIMEOUT / 1000}秒）。` +
+          (failure || "无法连接Edge本地端口。请让代理绕过127.0.0.1，并检查edge://policy中的RemoteDebuggingAllowed是否被禁用。"), cause);
+      }
+      finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+      }
+    }
+
     async start(signal = null) {
       if (this.connection) return;
       abort(signal);
@@ -471,51 +521,44 @@
       if (!this.targetCode) throw new EdgeLocalTranslationError("Edge本地翻译需要指定目标语言。");
       const executable = await this.resolveEdgeExecutable();
       const port = this.allocateDebugPort();
-      const page = await this.hostPage();
+      let page;
+      try { page = await this.hostPage(); }
+      catch (error) {
+        throw new EdgeLocalTranslationError("无法创建Edge翻译页面。请检查Zotero配置目录的写入权限和磁盘剩余空间。", error);
+      }
       const subprocess = this.subprocess || subprocessModule();
-      this.process = await subprocess.call({
-        command: executable,
-        arguments: [
-          "--headless=new",
-          `--remote-debugging-port=${port}`,
-          "--remote-debugging-address=127.0.0.1",
-          "--remote-allow-origins=*",
-          `--user-data-dir=${this.profileDir}`,
-          "--no-first-run",
-          "--no-default-browser-check",
-          "--disable-extensions",
-          "--disable-background-mode",
-          "--no-sandbox",
-          U.fileURI(page)
-        ],
-        stderr: "ignore"
-      });
-      this.debugPort = port;
-      const deadline = Date.now() + START_TIMEOUT;
-      let tab = null;
-      const fetchFunction = this.fetchFunction();
       try {
-        while (Date.now() < deadline) {
-          abort(signal);
-          try {
-            const response = await fetchFunction(`http://127.0.0.1:${port}/json`, { cache: "no-store" });
-            if (response.ok) {
-              const tabs = await response.json();
-              tab = (Array.isArray(tabs) ? tabs : []).find(item => item?.title === HOST_TITLE);
-              if (tab?.webSocketDebuggerUrl) break;
-            }
-          }
-          catch (_) {}
-          await sleep(100, signal);
-        }
-        if (!tab?.webSocketDebuggerUrl) throw new EdgeLocalTranslationError("Edge本地翻译启动超时。");
+        this.process = await subprocess.call({
+          command: executable,
+          arguments: [
+            "--headless=new",
+            `--remote-debugging-port=${port}`,
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-allow-origins=*",
+            `--user-data-dir=${this.profileDir}`,
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-mode",
+            "--no-sandbox",
+            U.fileURI(page)
+          ],
+          stderr: "ignore"
+        });
+      }
+      catch (error) {
+        throw new EdgeLocalTranslationError("无法启动Edge进程。请确认Edge能正常打开，并检查安全软件是否阻止Zotero启动Edge。", error);
+      }
+      this.debugPort = port;
+      try {
+        const tab = await this.waitForHostPage(port, signal);
         // Edge may relaunch itself and let the original Subprocess handle exit.
         // The process listening on this job's private DevTools port is the
         // reliable owner to wait for and, if necessary, terminate as a tree.
         this.edgeProcessPID = await this.edgePIDForDebugPort(port);
         this.connection = this.connectDevTools
           ? await this.connectDevTools(tab.webSocketDebuggerUrl, { signal })
-          : await DevToolsConnection.connect(tab.webSocketDebuggerUrl, { timeout: START_TIMEOUT });
+          : await DevToolsConnection.connect(tab.webSocketDebuggerUrl);
       }
       catch (error) {
         await this.close();

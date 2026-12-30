@@ -4272,12 +4272,6 @@
       return path;
     }
 
-    async selectedAttachment(win) {
-      const items = win?.ZoteroPane?.getSelectedItems?.() || [];
-      if (!items.length) throw new Error(localize("请先选择一个带有附件的条目", "Select an item with an attachment first"));
-      return this.getCAJAttachment(items[0]) || this.resolveAttachment(items[0]);
-    }
-
     async selectReferenceFiles(win = null, currentPaths = []) {
       const target = win?.document ? win : Zotero.getMainWindow?.() || Services.wm.getMostRecentWindow("navigator:browser");
       let selected = [];
@@ -5553,8 +5547,9 @@
 
     async openFromCurrentSelection(win) {
       try {
-        const attachment = await this.selectedAttachment(win);
-        return await this.openWorkbench(attachment, { window: win });
+        const item = win?.ZoteroPane?.getSelectedItems?.()[0];
+        if (!item) throw new Error(localize("请先选择一个带有附件的条目", "Select an item with an attachment first"));
+        return await this.openWorkbench(item, { window: win });
       }
       catch (error) {
         this.alert(error.message, win);
@@ -5946,7 +5941,10 @@
     }
 
     async generatedPDFReaderKind(itemID) {
-      const item = Zotero.Items.get(itemID);
+      return (await this.generatedPDFOrigin(Zotero.Items.get(itemID)))?.kind || false;
+    }
+
+    async generatedPDFOrigin(item) {
       if (!item || item.deleted || !item.isAttachment?.()
         || String(item.attachmentContentType || "").toLowerCase() !== "application/pdf") return false;
       const parent = item.parentID ? Zotero.Items.get(item.parentID) : null;
@@ -5962,8 +5960,8 @@
           || source.libraryID !== item.libraryID || (source.parentID || false) !== (item.parentID || false)) continue;
         const registry = await this.storage.readJSON(this.storage.path(this.storage.documentID(source), "generated-pdfs.json"), []);
         if (!Array.isArray(registry)) continue;
-        if (registry.some(entry => entry?.comparisonKey === item.key)) return "comparison";
-        if (registry.some(entry => entry?.translationKey === item.key)) return "translation";
+        if (registry.some(entry => entry?.comparisonKey === item.key)) return { source, kind: "comparison" };
+        if (registry.some(entry => entry?.translationKey === item.key)) return { source, kind: "translation" };
       }
       return false;
     }
@@ -6451,7 +6449,7 @@
             body.appendChild(wrap);
             void (async () => {
               try {
-                const attachment = await this.resolveAttachment(item);
+                const attachment = await this.workbenchAttachment(item);
                 const documentID = this.storage.documentID(attachment);
                 const parsed = await this.parser.loadParsed(documentID);
                 const [stream, layout] = await Promise.all([
@@ -6485,18 +6483,61 @@
       return `litmtrans-${Number(attachmentID)}`;
     }
 
+    async cachedParentPDF(item, preferred, options) {
+      const sources = item.getAttachments().map(id => Zotero.Items.get(id))
+        .filter(att => att && !att.deleted && att.attachmentContentType === "application/pdf"
+          && !this.isGeneratedExportAttachment(att));
+      if (!sources.length || (sources.length === 1 && sources[0].id === preferred.id)) return preferred;
+
+      // 只读检查当前目标语言的缓存。同级优先保留Zotero选中的原文。
+      const language = options.targetLanguage || this.getSettings().targetLanguage;
+      const scores = await Promise.all(sources.map(async source => {
+        const id = this.storage.documentID(source);
+        if (!(await this.storage.stat(this.storage.path(id, "full.cleaned.md")))?.size) return 0;
+        const [stream, layout] = await Promise.all([
+          this.storage.stat(this.translation.paths(id, language).final),
+          this.storage.stat(this.layout.paths(id, language).translations)
+        ]);
+        const hasStream = stream?.size > 0;
+        const hasLayout = layout?.size > 2;
+        if ((options.mode === "stream" && hasStream) || (options.mode === "layout" && hasLayout)) return 3;
+        return hasStream || hasLayout ? 2 : 1;
+      }));
+      const best = Math.max(...scores);
+      if (!best || sources.some((source, i) => source.id === preferred.id && scores[i] === best)) return preferred;
+      return sources[scores.indexOf(best)];
+    }
+
+    async workbenchAttachment(item, options = {}) {
+      const caj = this.getCAJAttachment(item);
+      if (caj) return caj;
+      const pdf = await this.resolveAttachment(item);
+      const cajSource = await this.findCAJSourceAttachmentForGeneratedPDF(pdf);
+      if (cajSource) return cajSource;
+      if (!pdf.parentID && !this.isGeneratedExportAttachment(pdf)) return pdf;
+      const origin = await this.generatedPDFOrigin(pdf);
+      if (item.isRegularItem?.()) return this.cachedParentPDF(item, origin?.source || pdf, options);
+      if (origin) return origin.source;
+
+      // 老版本没有归属记录时，仅对成对挂载且原文唯一的条目回到已有解析缓存。
+      const title = String(pdf.getField?.("title") || "");
+      const match = title.match(/^(.+?)-译文(对照版)?-(.+)$/);
+      if (!match || !pdf.parentID || pdf.attachmentContentType !== "application/pdf") return pdf;
+      const siblingTitle = match[1] + (match[2] ? "-译文-" : "-译文对照版-") + match[3];
+      const siblings = Zotero.Items.get(pdf.parentID).getAttachments().map(id => Zotero.Items.get(id))
+        .filter(att => att && !att.deleted && att.attachmentContentType === "application/pdf");
+      if (!siblings.some(att => att.getField("title") === siblingTitle)) return pdf;
+      const sources = siblings.filter(att => !this.isGeneratedExportAttachment(att));
+      if (sources.length === 1 && await this.storage.exists(
+        this.storage.path(this.storage.documentID(sources[0]), "full.cleaned.md"))) return sources[0];
+      return pdf;
+    }
+
     async openWorkbench(itemOrID, options = {}) {
       const rawItem = typeof itemOrID === "number" || typeof itemOrID === "string"
         ? Zotero.Items.get(Number(itemOrID))
         : itemOrID;
-      // 选中文献条目时优先使用 CAJ 子附件。Zotero 的 getBestAttachment()
-      // 可能在同一条目同时存在 PDF 和 CAJ 时返回 PDF，导致 CAJ 入口被绕过。
-      const cajAttachment = this.getCAJAttachment(rawItem);
-      let attachment = cajAttachment || await this.resolveAttachment(rawItem);
-      if (!cajAttachment) {
-        const sourceAttachment = await this.findCAJSourceAttachmentForGeneratedPDF(attachment);
-        if (sourceAttachment) attachment = sourceAttachment;
-      }
+      const attachment = await this.workbenchAttachment(rawItem);
       const win = options.window?.Zotero_Tabs?.add ? options.window : this.activeMainWindow();
       if (!win?.Zotero_Tabs?.add) throw new Error(localize("当前Zotero窗口无法打开LitMTrans标签页", "This Zotero window cannot open a LitMTrans tab"));
       const tabID = this.tabIDForAttachment(attachment.id);
@@ -9283,6 +9324,7 @@
         translationProvider: translation.provider,
         translationBaseURL: translation.baseURL,
         translationModel: translation.model,
+        deepseekModelOptions: this.llm.deepseekModelOptions,
         translationThinkingMode: translation.thinkingMode,
         translationReasoningEffort: translation.reasoningEffort,
         translationProviderProfiles: translation.providerProfiles || {},
@@ -10383,7 +10425,7 @@
         const label = displayTitle(item);
         let attachment = null;
         try {
-          attachment = this.getCAJAttachment(item) || await this.resolveAttachment(item);
+          attachment = await this.workbenchAttachment(item, options);
         }
         catch (error) {
           skipped.push({ itemID: item.id, title: label, reason: error?.message || "无可用附件" });

@@ -29,7 +29,7 @@ var LitMTransControllerPreferences = {
     const wanted = String(selected || "").trim();
     const rows = (values || []).map(value => typeof value === "string" ? { id: value, label: value } : value)
       .filter(value => String(value?.id || "").trim());
-    if (wanted && !rows.length) rows.push({ id: wanted, label: wanted });
+    if (wanted && !rows.some(row => row.id === wanted)) rows.push({ id: wanted, label: wanted });
     select.replaceChildren(...rows.map(value => this.option(value.id, value.label || value.id)));
     select.value = wanted;
   },
@@ -211,7 +211,7 @@ var LitMTransControllerPreferences = {
       this.$("provider").value = settings.translationProvider || settings.provider || "deepseek";
       this.$("provider").dataset.activeProvider = this.$("provider").value;
       this.$("base-url").value = settings.translationBaseURL || settings.baseURL || "";
-      this.setSelectOptions(this.$("model"), [], settings.translationModel || settings.model || "");
+      this.setSelectOptions(this.$("model"), this.isOfficialDeepSeekTranslation() ? settings.deepseekModelOptions : [], settings.translationModel || settings.model || "");
       this.$("thinking-mode").value = settings.translationThinkingMode || settings.thinkingMode || "default";
       this.setSelectValue(this.$("reasoning-effort"), settings.translationReasoningEffort || settings.reasoningEffort || "default");
       this.$("deepseek-fast-layout").checked = Boolean(settings.deepseekFastLayoutTranslation);
@@ -556,6 +556,7 @@ var LitMTransControllerPreferences = {
       if (provider !== this.$(`${prefix}provider`).value || baseURL !== this.$(`${prefix}base-url`).value.trim()) return;
       const current = input.value;
       const selected = this.controller().chooseListedModel(provider, models, current, purpose);
+      if (!chat && this.isOfficialDeepSeekTranslation()) this.settings.deepseekModelOptions = models;
       this.setSelectOptions(input, models, selected);
       if (selected !== current) this.scheduleAutoSave(50);
       this.message(`模型列表已更新，共${models.length}个`);
@@ -614,7 +615,7 @@ var LitMTransControllerPreferences = {
     const profile = this.settings?.[profilesKey]?.[provider.value] || {};
     const selected = provider.selectedOptions[0];
     this.$(`${prefix}base-url`).value = profile.baseURL || selected?.dataset.baseURL || "";
-    this.setSelectOptions(this.$(`${prefix}model`), [], profile.model || (chat ? selected?.dataset.chatModel : selected?.dataset.model) || "");
+    this.setSelectOptions(this.$(`${prefix}model`), !chat && this.isOfficialDeepSeekTranslation() ? this.settings.deepseekModelOptions : [], profile.model || (chat ? selected?.dataset.chatModel : selected?.dataset.model) || "");
     this.$(`${prefix}thinking-mode`).value = profile.thinkingMode || "default";
     this.setSelectValue(this.$(`${prefix}reasoning-effort`), profile.reasoningEffort || "default");
     provider.dataset.activeProvider = provider.value;
@@ -768,6 +769,7 @@ var LitMTransControllerPreferences = {
 
     // 自动保存绑定：各类离散开关与下拉选项
     const discreteControls = [
+      "model", "chat-model",
       "target-language", "machine-source-language", "translation-mode",
       "thinking-mode", "reasoning-effort", "show-reasoning",
       "delete-web-translation-sessions",
@@ -781,7 +783,7 @@ var LitMTransControllerPreferences = {
       this.$(id)?.addEventListener("change", () => this.scheduleAutoSave(50));
     }
 
-    const textControls = ["model", "chat-base-url", "chat-model", "key-points-prompt"];
+    const textControls = ["chat-base-url", "key-points-prompt"];
     for (const id of textControls) {
       const el = this.$(id);
       if (el) {

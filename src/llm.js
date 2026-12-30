@@ -98,8 +98,9 @@
   }
 
   function officialDeepSeekModel(model) {
-    return !model || model === "deepseek-chat" || model === "deepseek-v4-flash"
-      ? U.providerSpec("deepseek").defaultModel : model;
+    if (model && model !== "deepseek-chat" && model !== "deepseek-v4-flash") return model;
+    if (model && readObjectPref("deepseekModelList").options?.some(option => option.id === model)) return model;
+    return U.providerSpec("deepseek").defaultModel;
   }
 
   function providerConcurrencyLimit(provider, fallback, baseURL = "") {
@@ -1033,6 +1034,10 @@
       return headers;
     }
 
+    get deepseekModelOptions() {
+      return readObjectPref("deepseekModelList").options || [];
+    }
+
     async listModels(overrides = {}, signal = null) {
       const settings = this.getSettings(overrides.purpose === "chat" ? "chat" : "translation");
       const spec = U.providerSpec(String(overrides.provider || settings.provider).toLowerCase());
@@ -1058,7 +1063,12 @@
           .filter(item => !/(?:embed|embedding|imagen|veo|lyria|tts|speech|audio|live)/i.test(typeof item === "string" ? item : item.id));
       }
       if (overrides.details && overrides.purpose !== "chat") {
-        return translationModelOptions(provider, source, String(overrides.currentModel || ""));
+        const options = translationModelOptions(provider, source, String(overrides.currentModel || ""));
+        if (options.length && isOfficialDeepSeekProvider(provider, baseURL)) {
+          // 官方模型名称可能随版本变化，选项值仍使用请求ID。
+          U.setPref("deepseekModelList", JSON.stringify({ options: options.map(({ id, label }) => ({ id, label })) }));
+        }
+        return options;
       }
       const models = [];
       for (const item of source) {

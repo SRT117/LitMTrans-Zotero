@@ -11866,7 +11866,7 @@
     const normalized = options
       .map(option => typeof option === "string" ? { id: option, label: option } : option)
       .filter(option => String(option?.id || "").trim());
-    if (selectedValue && !normalized.length) {
+    if (selectedValue && !normalized.some(option => option.id === selectedValue)) {
       normalized.unshift({ id: selectedValue, label: selectedValue });
     }
     select.replaceChildren(...normalized.map(model => {
@@ -12003,7 +12003,7 @@
     els["setting-provider"].value = settings.translationProvider || settings.provider || "deepseek";
     els["setting-provider"].dataset.activeProvider = els["setting-provider"].value;
     els["setting-base-url"].value = settings.translationBaseURL || settings.baseURL || "";
-    setSelectOptions(els["setting-model"], [], settings.translationModel || settings.model || "");
+    setSelectOptions(els["setting-model"], isOfficialDeepSeekTranslation() ? settings.deepseekModelOptions || [] : [], settings.translationModel || settings.model || "");
     els["setting-thinking-mode"].value = settings.translationThinkingMode || settings.thinkingMode || "default";
     setSelectValue(els["setting-reasoning-effort"], settings.translationReasoningEffort || settings.reasoningEffort || "default");
     els["setting-deepseek-fast-layout"].checked = Boolean(settings.deepseekFastLayoutTranslation);
@@ -15251,7 +15251,7 @@
         const option = els[providerID].selectedOptions[0];
         const profile = state.settings?.[profilesKey]?.[els[providerID].value] || {};
         els[baseID].value = profile.baseURL || option?.dataset.baseURL || "";
-        setSelectOptions(els[modelID], [], profile.model ?? (chat ? option?.dataset.chatModel : option?.dataset.model) ?? "");
+        setSelectOptions(els[modelID], !chat && isOfficialDeepSeekTranslation() ? state.settings.deepseekModelOptions || [] : [], profile.model ?? (chat ? option?.dataset.chatModel : option?.dataset.model) ?? "");
         setSelectValue(els[thinkingModeID], profile.thinkingMode || "default");
         setSelectValue(els[reasoningEffortID], profile.reasoningEffort || "default");
         if (chat) restoreChatReasoningPreference("setting-chat");
@@ -15327,6 +15327,7 @@
         const selected = chat
           ? U.chooseChatModel(models, requested)
           : U.chooseTranslationModel(provider, models, requested);
+        if (!chat && isOfficialDeepSeekTranslation()) state.settings.deepseekModelOptions = modelOptions;
         setSelectOptions(modelInput, modelOptions, selected);
         if (selected !== requested) scheduleSettingsAutoSave(50);
         probeSiliconflowModel(purpose);
@@ -15432,6 +15433,7 @@
 
     // 自动保存绑定：工作台离散设置控件
     const discreteSettingIDs = [
+      "setting-model", "setting-chat-model",
       "setting-thinking-mode", "setting-reasoning-effort",
       "setting-chat-thinking-mode", "setting-chat-reasoning-effort",
       "setting-chat-image-size", "setting-chat-image-quality", "setting-chat-image-format",
@@ -15446,7 +15448,7 @@
     }
 
     const textSettingIDs = [
-      "setting-model", "setting-chat-base-url", "setting-chat-model", "setting-key-points-prompt"
+      "setting-chat-base-url", "setting-key-points-prompt"
     ];
     for (const id of textSettingIDs) {
       const el = els[id];

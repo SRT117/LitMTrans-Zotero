@@ -6,6 +6,8 @@ module.exports = function(env) {
   const source = ts.createSourceFile("controller.js", fs.readFileSync(path.join(root, "src/controller.js"), "utf8"), ts.ScriptTarget.Latest, true);
   const methods = [];
   const names = new Set(["generatedPDFReaderKind", "ensureReaderComparisonDarkSupport", "patchReaderViewerWindow", "patchReaderPageContext", "patchReaderComparisonBlender", "readerItemID"]);
+  for (const name of ["generatedPDFOrigin", "workbenchAttachment", "cachedParentPDF", "resolveAttachment",
+    "isGeneratedExportAttachment", "openFromCurrentSelection", "collectBatchCandidates", "itemCouldHaveAttachment"]) names.add(name);
   function visit(node) {
     if (ts.isMethodDeclaration(node) && names.has(node.name.getText(source))) methods.push(node.getText(source));
     ts.forEachChild(node, visit);
@@ -83,6 +85,12 @@ module.exports = function(env) {
     c.storage = { documentID: item => item.key, path: (...args) => args.join("/"), readJSON: async p => p.startsWith("SOURCE/") ? [{ comparisonKey: "COMPARE", translationKey: "TRANSLATE" }] : [] };
     assert.equal(await c.generatedPDFReaderKind(2), "comparison");
     assert.equal(await c.generatedPDFReaderKind(3), "translation");
+    c.getCAJAttachment = () => null;
+    c.findCAJSourceAttachmentForGeneratedPDF = async () => null;
+    items.get(10).getBestAttachment = async () => items.get(2);
+    assert.equal(await c.workbenchAttachment(items.get(10)), items.get(1));
+    assert.equal(await c.workbenchAttachment(items.get(3)), items.get(1));
+    assert.equal(await c.workbenchAttachment(items.get(4)), items.get(4));
     for (const id of [1, 4]) {
       const reader = { itemID: id, _internalReader: { _primaryView: { _iframeWindow: {} } } };
       c.patchReaderViewerWindow = () => { throw new Error("must not patch other readers"); };
@@ -99,6 +107,60 @@ module.exports = function(env) {
     assert.equal(c.readerComparisonBindings.size, 0);
     items.get(1).libraryID = 2;
     assert.equal(await c.generatedPDFReaderKind(2), false);
+    items.get(1).libraryID = 1;
+    c.storage.readJSON = async () => [];
+    c.storage.exists = async path => path === "SOURCE/full.cleaned.md";
+    for (const [id, title] of [[1, "原文"], [2, "简体中文-译文对照版-论文"], [3, "简体中文-译文-论文"], [4, "附录"]]) {
+      items.get(id).getField = () => title;
+    }
+    assert.equal(await c.workbenchAttachment(items.get(2)), items.get(2));
+    items.get(4).deleted = true;
+    assert.equal(await c.workbenchAttachment(items.get(2)), items.get(1));
+    assert.equal(await c.generatedPDFReaderKind(2), false);
+    c.storage.exists = async () => false;
+    assert.equal(await c.workbenchAttachment(items.get(2)), items.get(2));
+  }
+
+  async function parentUsesCachedSourceAcrossCollections() {
+    const pdf = id => ({ id, key: "PDF" + id, libraryID: 1, parentID: 10,
+      attachmentContentType: "application/pdf", isAttachment: () => true });
+    const parent = { id: 10, isRegularItem: () => true, getAttachments: () => [1, 2, 3],
+      getBestAttachment: async () => 1 };
+    const items = new Map([[1, pdf(1)], [2, pdf(2)], [3, pdf(3)], [10, parent]]);
+    items.get(3).getField = () => "简体中文-译文-论文";
+    const collections = new Map([[20, { id: 20, getChildItems: () => [10], getChildCollections: () => [21] }],
+      [21, { id: 21, getChildItems: () => [10] }]]);
+    const c = controller({ Zotero: { Items: { get: id => items.get(id) }, Collections: { get: id => collections.get(id) } },
+      U: { extension: () => ".pdf" }, LitMTrans: {}, displayTitle: () => "论文" });
+    const files = new Map();
+    c.storage = { documentID: item => item.libraryID + "-" + item.key, path: (...args) => args.join("/"),
+      stat: async path => files.get(path), readJSON: async () => [] };
+    c.translation = { paths: (id, lang) => ({ final: id + "/" + lang + ".md" }) };
+    c.layout = { paths: (id, lang) => ({ translations: id + "/" + lang + ".json" }) };
+    c.getSettings = () => ({ targetLanguage: "zh" });
+    c.getCAJAttachment = () => null;
+    c.findCAJSourceAttachmentForGeneratedPDF = async () => null;
+    c.attachmentPath = async item => item.key + ".pdf";
+    c.openWorkbench = item => c.workbenchAttachment(item);
+    const select = id => c.openFromCurrentSelection({ ZoteroPane: { getSelectedItems: () => [items.get(id)] } });
+    assert.equal(await select(10), items.get(1));
+    files.set("1-PDF2/full.cleaned.md", { size: 100 });
+    assert.equal(await select(10), items.get(2));
+    files.set("1-PDF1/full.cleaned.md", { size: 100 });
+    files.set("1-PDF2/zh.json", { size: 60 });
+    assert.equal(await select(10), items.get(2));
+    assert.equal(await select(1), items.get(1));
+    for (const collectionID of [20, 21]) {
+      const batch = await c.collectBatchCandidates({ source: "collection", collectionID }, { includeSubcollections: true });
+      assert.equal(batch.entries.length, 1);
+      assert.equal(batch.entries[0].documentID, "1-PDF2");
+    }
+    files.set("1-PDF1/zh.md", { size: 40 });
+    assert.equal(await select(10), items.get(1));
+    assert.equal(await c.workbenchAttachment(parent, { mode: "layout" }), items.get(2));
+    files.delete("1-PDF2/zh.json");
+    parent.getBestAttachment = async () => 2;
+    assert.equal(await select(10), items.get(1));
   }
 
   function backgroundDrawPreservesBookkeepingAndDrawingChain() {
@@ -899,7 +961,7 @@ module.exports = function(env) {
     assert.deepEqual(paraMatches.map(hits => hits.length), [1, 1]);
   }
 
-  return { onlyRegisteredComparisonReadersAreAttached, backgroundDrawPreservesBookkeepingAndDrawingChain,
+  return { onlyRegisteredComparisonReadersAreAttached, parentUsesCachedSourceAcrossCollections, backgroundDrawPreservesBookkeepingAndDrawingChain,
     privateRenderTaskRecolorsRescaledTranslationImages,
     rotatedComparisonPagesKeepHostRendering,
     uncertainImagesAndHostModesKeepOriginalBehavior, grayscaleFastPathPreservesEveryShadeAndAlpha,

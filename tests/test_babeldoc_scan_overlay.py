@@ -22,6 +22,8 @@ def test_scanned_page_preserves_original_and_uncovers_translation():
     image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 100, 100), False)
     image.clear_with(0)
     page.insert_image(page.rect, pixmap=image)
+    page.insert_text((5, 12), "header")
+    page.clean_contents()
     original = pymupdf.open()
     source = original.new_page(width=100, height=100)
     source.insert_text((25, 50), "original")

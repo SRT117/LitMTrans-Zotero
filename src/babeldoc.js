@@ -8,6 +8,7 @@
   const SCHEMA = P?.SCHEMA || "litmtrans-document-v1";
   const DEFAULT_MODEL = "babeldoc-0.6.4-doclayout-yolo";
   const RUNTIME_VERSION = "0.6.4";
+  const SCAN_OVERLAY_VERSION = 3;
   const PACKAGE_SOURCES = [
     "https://gitcode.com/SRT117/LitMTrans-Zotero-data/releases/download/",
     "https://github.com/SRT117/LitMTrans-Zotero/releases/download/"
@@ -447,7 +448,7 @@
       const native = await this.loadNativeArtifact(documentID, relative.split("/").pop());
       if (!native) return null;
       const summary = await this.storage.readJSON(joinPath(native.root, "native-result.json"), {});
-      if (summary.scanOverlayChecked) return native;
+      if (summary.scanOverlayVersion === SCAN_OVERLAY_VERSION) return native;
       const key = `${documentID}:${native.revision}`;
       this.scanCompatibilityJobs ||= new Map();
       if (!this.scanCompatibilityJobs.has(key)) {
@@ -473,10 +474,10 @@
     }
 
     async adaptScannedNativePDF(documentID, native, meta, translations) {
-      const revision = `babeldoc-v1-${U.hashString(`scan-overlay-v2:${native.revision}`)}`;
+      const revision = `babeldoc-v1-${U.hashString(`scan-overlay-v${SCAN_OVERLAY_VERSION}:${native.revision}`)}`;
       const output = this.storage.path(documentID, "layout-translation", revision);
       const cached = await this.storage.readJSON(joinPath(output, "native-result.json"), null);
-      if (cached?.scanOverlayChecked) return cached.scanOverlays ? await this.loadNativeArtifact(documentID, revision) || native : native;
+      if (cached?.scanOverlayVersion === SCAN_OVERLAY_VERSION) return cached.scanOverlays ? await this.loadNativeArtifact(documentID, revision) || native : native;
       const status = await this.getStatus();
       if (!status.ready) return native;
       const raw = await BabelDocAdapter.readRawResult(this.storage, documentID);
@@ -492,7 +493,7 @@
           "--native-translation", input, "--output-dir", staging, "--assets-dir", status.assetsDir], { cwd: status.dir });
         if (result.exitCode !== 0) return native;
         const summary = await this.storage.readJSON(joinPath(staging, "native-result.json"), null);
-        if (!summary?.scanOverlayChecked) return native;
+        if (summary?.scanOverlayVersion !== SCAN_OVERLAY_VERSION) return native;
         if (summary.scanOverlays && await this.storage.exists(joinPath(native.root, "figures"))) {
           await this.storage.copyTree(joinPath(native.root, "figures"), joinPath(staging, "figures"));
         }

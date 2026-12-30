@@ -1830,7 +1830,8 @@ def uncover_scanned_translations(mono, dual, request: dict, missing_blocks: list
             if image["transform"][1] or image["transform"][2] or image["transform"][0] <= 0 or image["transform"][3] <= 0:
                 continue
             names = [entry[7] for entry in page.get_images(full=True) if entry[0] == image["xref"] and not entry[1]]
-            if not any(re.search(rb"/" + re.escape(name.encode()) + rb"\s+Do\s+Q\s*$", mono.xref_stream(xref) or b"")
+            # 扫描底图之后还可能绘制译文和期刊角标。
+            if not any(re.search(rb"/" + re.escape(name.encode()) + rb"\s+Do\s+Q\b", mono.xref_stream(xref) or b"")
                        for name in names for xref in page.get_contents()):
                 continue
             width, height = image["width"], image["height"]
@@ -1877,6 +1878,18 @@ def prepare_native_render(high_level, pdf, onnx, layout_path):
     from babeldoc.format.pdf.document_il.backend import pdf_creater
     from babeldoc.format.pdf.document_il.midend import paragraph_finder
     from babeldoc.format.pdf.document_il.utils.fontmap import FontMapper
+
+    if sys.platform == "win32":
+        # BabelDOC修复字体映射和写入元数据后，需先关闭原PDF再替换。
+        safe_save = high_level.safe_save
+
+        def save_and_release(doc, *args, **kwargs):
+            if not args or not str(args[0]).endswith(".cmap.pdf"):
+                return safe_save(doc, *args, **kwargs)
+            with doc:
+                return safe_save(doc, *args, **kwargs)
+
+        high_level.safe_save = save_and_release
 
     # 同一次排版的各处理阶段使用相同的字体配置。
     init_fonts = FontMapper.__init__
@@ -2175,7 +2188,7 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
             missing_blocks.extend(row["id"] for blocks in by_text.values() for row in blocks if row["id"] not in used)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="litmtrans-babeldoc-") as working_dir:
+    with tempfile.TemporaryDirectory(prefix="litmtrans-babeldoc-", ignore_cleanup_errors=True) as working_dir:
         base = Path(request["baseCache"]) if request.get("baseCache") else None
         key = native_body_key(input_pdf, request) if base else None
         cached = load_native_body(base, key, Path(working_dir)) if base else None
@@ -2238,8 +2251,13 @@ def render_native_pdf(input_pdf: Path, output_dir: Path, assets_dir: Path, reque
             else:
                 shutil.copyfile(mono_path, output_dir / "translated.pdf")
                 shutil.copyfile(dual_path, output_dir / "bilingual.pdf")
+    # 临时文件仍被占用时只重试清理，不让清理失败覆盖排版结果。
+    if os.path.exists(working_dir):
+        import time
+        time.sleep(0.25)
+        shutil.rmtree(working_dir, ignore_errors=True)
     return {"ok": True, "matched": matched, "restored": restored, "partial": partial, "joined": joined, "missingBlocks": missing_blocks,
-            "mediaCount": media_count, "pageCount": page_count, "figures": previews, "scanOverlayChecked": True}
+            "mediaCount": media_count, "pageCount": page_count, "figures": previews, "scanOverlayVersion": 3}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2279,7 +2297,7 @@ def main(argv: list[str] | None = None) -> int:
                     Path(args.output_dir).mkdir(parents=True, exist_ok=True)
                     mono.save(Path(args.output_dir) / "translated.pdf", garbage=3, deflate=True)
                     dual.save(Path(args.output_dir) / "bilingual.pdf", garbage=3, deflate=True)
-            summary["scanOverlayChecked"] = True
+            summary["scanOverlayVersion"] = 3
             summary["scanOverlays"] = count
             atomic_write_json(Path(args.output_dir) / "native-result.json", summary)
             print(json.dumps(summary, ensure_ascii=False))
